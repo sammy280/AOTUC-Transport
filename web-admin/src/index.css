@@ -228,14 +228,16 @@
      document surfaces, text contrast, national tricolor bands, or QR codes.
      ============================================================================== */
   .aotuc-official-document,
-  .dark .aotuc-official-document {
+  .dark .aotuc-official-document,
+  .aotuc-cr80-card,
+  .dark .aotuc-cr80-card {
     color-scheme: light !important;
-    background-color: #ffffff !important;
-    color: #0f172a !important;
   }
 
   .aotuc-official-document *,
-  .dark .aotuc-official-document * {
+  .dark .aotuc-official-document *,
+  .aotuc-cr80-card *,
+  .dark .aotuc-cr80-card * {
     color-scheme: light !important;
   }
 

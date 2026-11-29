@@ -15,6 +15,7 @@ import ThemeSelector from '../../components/ThemeSelector';
 import DualBranding from '../../components/DualBranding';
 import { buildApiUrl } from '../../utils/api';
 import { resolveSectorConfig } from '../../utils/sectorColors';
+import ChauffeurBadgeCard from '../badges/ChauffeurBadgeCard';
 
 interface VerificationResult {
   success: boolean;
@@ -466,148 +467,32 @@ export const PublicVerificationView: React.FC<{
                               </span>
                             </div>
 
-                            <div
-                              className="aotuc-official-document relative w-full max-w-[400px] mx-auto aspect-[85.6/53.98] rounded-xl p-3 shadow-2xl border-2 flex flex-col justify-between overflow-hidden select-none"
-                              data-official-document="true"
-                              style={{
-                                backgroundColor: '#0B1E36',
-                                backgroundImage:
-                                  'linear-gradient(135deg, #0B1E36 0%, #0F172A 50%, #0B1E36 100%)',
-                                borderColor: activeSectorColor,
-                                color: '#FFFFFF',
-                                colorScheme: 'light',
-                              }}
-                            >
-                              {/* National Tricolor Top Stripe */}
-                              <div className="absolute top-0 left-0 right-0 h-1 flex z-10">
-                                <div className="flex-1" style={{ backgroundColor: '#CE1126' }} />
-                                <div className="flex-1" style={{ backgroundColor: '#FCD116' }} />
-                                <div className="flex-1" style={{ backgroundColor: '#009460' }} />
-                              </div>
-
-                              {/* Header */}
-                              <div className="flex items-center justify-between mt-0.5">
-                                <div className="flex items-center space-x-1.5 min-w-0">
-                                  <img
-                                    src="/logo-guinee.png"
-                                    alt="Guinée"
-                                    className="w-5 h-5 rounded-full bg-white/10 p-0.5 object-contain flex-shrink-0"
-                                  />
-                                  <div className="leading-tight min-w-0">
-                                    <div className="text-[6px] uppercase tracking-wider text-slate-300 font-bold truncate">
-                                      RÉPUBLIQUE DE GUINÉE • MINISTÈRE DES TRANSPORTS
-                                    </div>
-                                    <div className="text-[7.5px] font-black text-[#FCD116] tracking-wide truncate">
-                                      AOTUC • CARTE PROFESSIONNELLE DE CONDUCTEUR
-                                    </div>
-                                  </div>
-                                </div>
-                                <img
-                                  src="/aotuc-logo.png"
-                                  alt="AOTUC"
-                                  className="w-5 h-5 rounded-full bg-white p-0.5 object-contain border border-slate-600 shadow flex-shrink-0"
-                                />
-                              </div>
-
-                              {/* Priority GRAND Sector Banner */}
-                              <div
-                                className="w-full py-0.5 px-2 rounded-md text-center font-black uppercase tracking-widest shadow-md border border-white/25"
-                                style={{
-                                  backgroundColor: activeSectorColor,
-                                  color: activeSectorTextColor,
-                                }}
-                              >
-                                <span
-                                  className={`${
-                                    activeSectorTitle.length > 18
-                                      ? 'text-[10px]'
-                                      : 'text-[12px]'
-                                  } font-black tracking-widest`}
-                                >
-                                  {activeSectorTitle}
-                                </span>
-                              </div>
-
-                              {/* Driver Body */}
-                              <div className="flex items-center space-x-2.5 my-auto">
-                                <div
-                                  className="w-14 h-16 rounded bg-slate-800 border-2 flex flex-col items-center justify-center text-slate-400 overflow-hidden shadow-inner flex-shrink-0"
-                                  style={{ borderColor: activeSectorColor }}
-                                >
-                                  {portraitSrc ? (
-                                    <img
-                                      src={portraitSrc}
-                                      alt={displayDriverName}
-                                      className="w-full h-full object-cover object-center"
-                                    />
-                                  ) : (
-                                    <>
-                                      <User className="w-6 h-6 text-slate-400" />
-                                      <span className="text-[5px] text-amber-300 font-bold mt-0.5">
-                                        AUCUNE PHOTO
-                                      </span>
-                                    </>
-                                  )}
-                                </div>
-
-                                <div className="flex-1 text-[8.5px] space-y-0.5 min-w-0">
-                                  <div className="font-black text-white text-[10.5px] truncate">
-                                    {displayDriverName}
-                                  </div>
-                                  <div className="text-[#FCD116] font-mono font-bold text-[8px]">
-                                    N° {displayBadgeNumber}
-                                  </div>
-                                  <div className="text-slate-200 text-[7.5px] font-semibold truncate">
-                                    Secteur : {activeSectorLabel}
-                                  </div>
-                                  {result.licenseNumber && (
-                                    <div className="text-slate-300 text-[7.5px] truncate">
-                                      Permis : {result.licenseNumber} (Cat.{' '}
-                                      {result.licenseCategory || 'B'})
-                                    </div>
-                                  )}
-                                  <div className="text-slate-300 text-[7.5px] truncate">
-                                    Commune : {result.commune || 'Conakry'}
-                                  </div>
-                                </div>
-
-                                {/* Scannable QR Code */}
-                                <div
-                                  className="w-14 h-14 bg-white p-1 rounded-lg border-2 flex flex-col items-center justify-center flex-shrink-0 shadow-md"
-                                  style={{ borderColor: activeSectorColor }}
-                                >
-                                  {result.qrCodeDataUrl ? (
-                                    <img
-                                      src={result.qrCodeDataUrl}
-                                      alt="QR Code Ed25519"
-                                      className="w-11 h-11 object-contain"
-                                    />
-                                  ) : (
-                                    <QrCode className="w-10 h-10 text-slate-950" />
-                                  )}
-                                </div>
-                              </div>
-
-                              {/* Footer */}
-                              <div>
-                                <div
-                                  className="h-0.5 w-full mb-0.5"
-                                  style={{ backgroundColor: activeSectorColor }}
-                                />
-                                <div className="flex items-center justify-between text-[7px]">
-                                  <div className="text-slate-400">
-                                    Expire :{' '}
-                                    <span className="text-white font-mono font-bold">
-                                      {result.expiresAt
-                                        ? new Date(result.expiresAt).toLocaleDateString('fr-FR')
-                                        : 'N/A'}
-                                    </span>
-                                  </div>
-                                  <span className="font-bold text-emerald-400">
-                                    {statusBanner.label} • Ed25519
-                                  </span>
-                                </div>
-                              </div>
+                            <div className="max-w-[410px] mx-auto">
+                              <ChauffeurBadgeCard
+                                badgeNumber={displayBadgeNumber}
+                                driverName={displayDriverName}
+                                firstName={result.firstName}
+                                lastName={result.lastName}
+                                licenseNumber={result.licenseNumber || 'Certifié AOTUC'}
+                                categories={result.licenseCategory || 'B'}
+                                commune={result.commune || 'Conakry'}
+                                expiryDate={
+                                  result.expiresAt
+                                    ? new Date(result.expiresAt).toLocaleDateString('fr-FR')
+                                    : 'En cours'
+                                }
+                                sectorCode={result.sectorCode}
+                                sectorLabel={activeSectorLabel}
+                                sectorBadgeTitle={activeSectorTitle}
+                                sectorColorHex={activeSectorColor}
+                                sectorTextColorHex={activeSectorTextColor}
+                                photoUrl={portraitSrc}
+                                qrCodeDataUrl={result.qrCodeDataUrl}
+                                hasIssuedBadge={result.status === 'VALID'}
+                                status={result.status}
+                                isPaymentConfirmed={true}
+                                side="recto"
+                              />
                             </div>
                           </div>
                         )}
