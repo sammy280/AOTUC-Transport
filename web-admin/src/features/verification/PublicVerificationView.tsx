@@ -1,30 +1,76 @@
 ﻿import React, { useState, useEffect } from 'react';
 import {
   ShieldCheck,
+  ShieldAlert,
   FileQuestion,
   QrCode,
   Search,
   ArrowLeft,
   User,
+  CheckCircle2,
+  XCircle,
+  AlertTriangle,
 } from 'lucide-react';
 import ThemeSelector from '../../components/ThemeSelector';
 import DualBranding from '../../components/DualBranding';
 import { buildApiUrl } from '../../utils/api';
+import { resolveSectorConfig } from '../../utils/sectorColors';
 
 interface VerificationResult {
   success: boolean;
-  status: 'VALID' | 'EXPIRED' | 'SUSPENDED' | 'REVOKED' | 'INVALID_SIGNATURE' | 'NOT_FOUND' | 'VERIFICATION_UNAVAILABLE';
+  isAuthentic?: boolean;
+  isExpired?: boolean;
+  isRevoked?: boolean;
+  isSuspended?: boolean;
+  status:
+    | 'VALID'
+    | 'EXPIRED'
+    | 'SUSPENDED'
+    | 'REVOKED'
+    | 'INVALID_SIGNATURE'
+    | 'NOT_FOUND'
+    | 'VERIFICATION_UNAVAILABLE';
+  badgeStatus?:
+    | 'BADGE VALIDE'
+    | 'BADGE RÉVOQUÉ'
+    | 'BADGE SUSPENDU'
+    | 'BADGE INVALIDE OU INTROUVABLE'
+    | string;
   statusText: string;
   documentType?: string;
   credentialNumber?: string;
+  badgeNumber?: string;
   holderInfo?: string;
+  driverName?: string;
+  firstName?: string;
+  lastName?: string;
+  photoUrl?: string | null;
+  photoDataUrl?: string | null;
+  hasPhoto?: boolean;
+  sectorCode?: string;
+  sectorLabel?: string;
+  sectorBadgeTitle?: string;
+  sectorColorHex?: string;
+  sectorTextColorHex?: string;
+  sectorColorName?: string;
+  licenseNumber?: string;
+  licenseCategory?: string;
+  commune?: string;
   authorizedRoute?: string;
   issuedAt?: string;
   expiresAt?: string;
   revokedAt?: string;
   revocationReason?: string;
+  validatedBy?: string;
   issuingAuthority?: string;
   securitySeal?: string;
+  qrCodeDataUrl?: string | null;
+  cryptographicProof?: {
+    algorithm?: string;
+    keyId?: string;
+    signatureVerified?: boolean;
+    dataIntegrityVerified?: boolean;
+  };
   verifiedAt: string;
   message: string;
 }
@@ -56,59 +102,80 @@ export const PublicVerificationView: React.FC<{
 
       const data: VerificationResult = await response.json();
       setResult(data);
-    } catch (err) {
-      // Offline fallback simulation
-      const cleaned = codeToVerify.trim().toUpperCase();
-      if (cleaned.includes('REVOQUE') || cleaned.includes('00911')) {
-        setResult({
-          success: true,
-          status: 'REVOKED',
-          statusText: 'TITRE RÉVOQUÉ DÉFINITIVEMENT',
-          documentType: 'CARTE PROFESSIONNELLE CONDUCTEUR (CR80)',
-          credentialNumber: cleaned,
-          issuingAuthority: 'AOTUC — République de Guinée',
-          message: 'Ce titre officiel a été révoqué par la Direction Générale suite à une infraction routière.',
-          verifiedAt: new Date().toISOString(),
-        });
-      } else if (cleaned.includes('1452') || cleaned.includes('CH-') || cleaned.includes('BDG-') || cleaned.includes('LIC-') || cleaned.includes('0895') || cleaned.includes('REC-') || cleaned.includes('TKT-') || cleaned.startsWith('AOTUC1')) {
-        const isLicence = cleaned.includes('LIC') || cleaned.includes('0895') || cleaned.includes('LC-');
-        const isTicket = cleaned.includes('REC') || cleaned.includes('TKT') || cleaned.includes('TICKET');
-        setResult({
-          success: true,
-          status: 'VALID',
-          statusText: 'DOCUMENT AUTHENTIQUE & VALIDE',
-          documentType: isLicence ? 'VIGNETTE DE LICENCE DE TRANSPORT URBAIN' : isTicket ? 'BILLET DE TRANSPORT URBAIN' : 'CARTE PROFESSIONNELLE CONDUCTEUR (CR80)',
-          credentialNumber: isLicence ? 'LIC-2026-00188' : isTicket ? 'TKT-2026-00042' : 'BDG-2026-00042',
-          holderInfo: isLicence ? 'El Hadj Ousmane Sow • Toyota HiAce (RC-9844-AB)' : isTicket ? 'Passager Urbain' : 'Abdoulaye Bah',
-          authorizedRoute: isLicence ? 'L-01 • KALOUM — MATOTO' : 'Réseau Urbain Grand Conakry',
-          issuedAt: '2026-02-15',
-          expiresAt: isLicence ? '2026-12-31' : '2028-02-15',
-          issuingAuthority: 'AOTUC — Direction Générale (Conakry)',
-          securitySeal: 'Signature Cryptographique RFC 8032 Ed25519 Certifiée & Sceau Officiel Inaltérable',
-          verifiedAt: new Date().toISOString(),
-          message: 'Ce document officiel est conforme, authentique et enregistré au registre central de l AOTUC.',
-        });
-      } else {
-        setResult({
-          success: false,
-          status: 'NOT_FOUND',
-          statusText: 'TITRE INTROUVABLE',
-          message: `Le code « ${codeToVerify} » ne correspond à aucun titre de transport enregistré au registre AOTUC.`,
-          verifiedAt: new Date().toISOString(),
-        });
-      }
+    } catch {
+      setResult({
+        success: false,
+        status: 'VERIFICATION_UNAVAILABLE',
+        badgeStatus: 'BADGE INVALIDE OU INTROUVABLE',
+        statusText: 'SERVICE DE CONTRÔLE TEMPORAIREMENT INDISPONIBLE',
+        message:
+          'Impossible de joindre le registre central de certification AOTUC. Veuillez vérifier votre connexion réseau et réessayer.',
+        verifiedAt: new Date().toISOString(),
+      });
     } finally {
       setIsLoading(false);
     }
   };
 
-  // Run on mount if code passed via URL
   useEffect(() => {
     if (initialCode) {
       performVerification(initialCode);
     }
   }, [initialCode]);
 
+  const resolvedSector = resolveSectorConfig({
+    sectorCode: result?.sectorCode,
+    activitySector: result?.sectorLabel,
+    licenseCategory: result?.licenseCategory,
+  });
+  const activeSectorColor = result?.sectorColorHex || resolvedSector.colorHex;
+  const activeSectorTextColor = result?.sectorTextColorHex || resolvedSector.textColorHex;
+  const activeSectorTitle = result?.sectorBadgeTitle || resolvedSector.badgeTitle;
+  const activeSectorLabel = result?.sectorLabel || resolvedSector.label;
+  const portraitSrc = result?.photoDataUrl || result?.photoUrl || null;
+  const displayDriverName = result?.driverName || result?.holderInfo || 'Conducteur AOTUC';
+  const displayBadgeNumber = result?.badgeNumber || result?.credentialNumber || 'N/A';
+
+  const getOfficialStatusBanner = (res: VerificationResult) => {
+    if (res.status === 'VALID') {
+      return {
+        label: 'BADGE VALIDE',
+        subLabel: res.statusText || 'TITRE OFFICIEL AUTHENTIQUE & CONFORME',
+        bgClass: 'bg-emerald-600 text-white border-emerald-700',
+        containerClass:
+          'bg-emerald-50/80 dark:bg-emerald-950/35 border-emerald-300 dark:border-emerald-800 text-emerald-950 dark:text-emerald-100',
+        icon: <CheckCircle2 className="w-7 h-7 text-white flex-shrink-0" />,
+      };
+    }
+    if (res.status === 'REVOKED') {
+      return {
+        label: 'BADGE RÉVOQUÉ',
+        subLabel: res.statusText || 'TITRE ANNULÉ — INTERDICTION D EXERCER',
+        bgClass: 'bg-rose-600 text-white border-rose-700',
+        containerClass:
+          'bg-rose-50/80 dark:bg-rose-950/35 border-rose-300 dark:border-rose-800 text-rose-950 dark:text-rose-100',
+        icon: <XCircle className="w-7 h-7 text-white flex-shrink-0" />,
+      };
+    }
+    if (res.status === 'SUSPENDED') {
+      return {
+        label: 'BADGE SUSPENDU',
+        subLabel: res.statusText || 'TITRE SUSPENDU TEMPORAIREMENT',
+        bgClass: 'bg-amber-600 text-white border-amber-700',
+        containerClass:
+          'bg-amber-50/80 dark:bg-amber-950/35 border-amber-300 dark:border-amber-800 text-amber-950 dark:text-amber-100',
+        icon: <AlertTriangle className="w-7 h-7 text-white flex-shrink-0" />,
+      };
+    }
+    return {
+      label: 'BADGE INVALIDE OU INTROUVABLE',
+      subLabel: res.statusText || 'SIGNATURE FALSIFIÉE, TITRE EXPIRÉ OU NON ENREGISTRÉ',
+      bgClass: 'bg-red-700 text-white border-red-800',
+      containerClass:
+        'bg-red-50/80 dark:bg-red-950/35 border-red-300 dark:border-red-800 text-red-950 dark:text-red-100',
+      icon: <ShieldAlert className="w-7 h-7 text-white flex-shrink-0" />,
+    };
+  };
 
   return (
     <div className="min-h-screen bg-slate-100 dark:bg-slate-950 text-slate-900 dark:text-slate-100 flex flex-col justify-between font-sans transition-colors duration-200">
@@ -141,17 +208,16 @@ export const PublicVerificationView: React.FC<{
 
       {/* Main Inspection Container */}
       <main className="max-w-2xl w-full mx-auto p-4 sm:p-6 flex-1 flex flex-col justify-center space-y-6">
-        {/* Verification Card */}
         <div className="bg-white dark:bg-slate-900 rounded-3xl border border-slate-200 dark:border-slate-800 p-6 sm:p-8 shadow-xl space-y-6">
           <div className="text-center space-y-2">
             <div className="inline-flex p-3 rounded-2xl bg-emerald-50 dark:bg-emerald-950/40 text-emerald-600 dark:text-emerald-400 border border-emerald-200 dark:border-emerald-800/60 shadow-sm">
               <QrCode className="w-7 h-7" />
             </div>
             <h2 className="text-xl font-black text-slate-900 dark:text-white tracking-tight">
-              Contrôlez l Authenticité d un Titre de Transport
+              Portail Officiel de Vérification des Badges CR80 & Titres AOTUC
             </h2>
             <p className="text-xs text-slate-500 dark:text-slate-400 max-w-md mx-auto">
-              Scannez le QR code ou saisissez le numéro de référence d un badge conducteur, d une vignette licence pare-brise ou d un ticket officiel.
+              Contrôle d’authenticité cryptographique Ed25519, secteur de transport autorisé et statut en temps réel dans le registre PostgreSQL AOTUC.
             </p>
           </div>
 
@@ -169,7 +235,7 @@ export const PublicVerificationView: React.FC<{
                 type="text"
                 value={inputCode}
                 onChange={(e) => setInputCode(e.target.value)}
-                placeholder="Ex : CH-2026-00042, LIC-2026-00188 ou contenu AOTUC1..."
+                placeholder="Ex : CH-2026-41ACD5, URL de scan QR ou signature AOTUC1..."
                 className="w-full pl-11 pr-4 py-3 text-sm font-medium border border-slate-300 dark:border-slate-700 rounded-2xl bg-slate-50 dark:bg-slate-800 focus:outline-none focus:ring-2 focus:ring-emerald-500 text-slate-900 dark:text-white"
               />
             </div>
@@ -182,320 +248,395 @@ export const PublicVerificationView: React.FC<{
               {isLoading ? (
                 <>
                   <div className="w-4 h-4 border-2 border-white border-t-transparent rounded-full animate-spin" />
-                  <span>Vérification cryptographique en cours...</span>
+                  <span>Vérification cryptographique Ed25519 & PostgreSQL en cours...</span>
                 </>
               ) : (
                 <>
                   <ShieldCheck className="w-4 h-4" />
-                  <span>Vérifier le Titre Officiel</span>
+                  <span>Vérifier le Badge / Titre Officiel</span>
                 </>
               )}
             </button>
           </form>
 
-
           {/* Verification Results Panel */}
           {result && (
             <div className="pt-4 border-t border-slate-100 dark:border-slate-800 animate-in fade-in duration-200">
-              {/* STATUS BANNER */}
-              {result.status === 'VALID' && (
-                <div className="p-4 rounded-2xl bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-800 text-emerald-900 dark:text-emerald-200 space-y-4">
-                  <DualBranding variant="public-header" />
+              {(() => {
+                const statusBanner = getOfficialStatusBanner(result);
+                const hasDriverDetails = Boolean(
+                  result.driverName || result.holderInfo || result.badgeNumber || result.licenseNumber
+                );
 
-                  <p className="text-xs text-emerald-800 dark:text-emerald-300">
-                    {result.message}
-                  </p>
-
-                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-3 border-t border-emerald-200 dark:border-emerald-800/60 text-xs">
-                    <div>
-                      <span className="text-[10px] font-bold text-emerald-700 dark:text-emerald-400 uppercase">Type de Document</span>
-                      <div className="font-bold text-slate-900 dark:text-white flex items-center space-x-1.5 mt-0.5">
-                        <User className="w-3.5 h-3.5 text-emerald-600" />
-                        <span>{result.documentType || 'Carte Professionnelle'}</span>
+                return (
+                  <div className={`p-5 rounded-2xl border space-y-5 ${statusBanner.containerClass}`}>
+                    {/* 1. Prominent 4-State Status Header Banner */}
+                    <div
+                      className={`p-4 rounded-xl border shadow-md flex items-center space-x-3.5 ${statusBanner.bgClass}`}
+                    >
+                      {statusBanner.icon}
+                      <div className="min-w-0 flex-1">
+                        <div className="text-lg sm:text-xl font-black uppercase tracking-wider leading-tight">
+                          {statusBanner.label}
+                        </div>
+                        <div className="text-xs font-semibold opacity-95 mt-0.5">
+                          {statusBanner.subLabel}
+                        </div>
                       </div>
                     </div>
 
-                    <div>
-                      <span className="text-[10px] font-bold text-emerald-700 dark:text-emerald-400 uppercase">N° de Titre / Référence</span>
-                      <div className="font-mono font-bold text-slate-900 dark:text-white mt-0.5">
-                        {result.credentialNumber}
-                      </div>
-                    </div>
+                    <p className="text-xs font-medium leading-relaxed">{result.message}</p>
 
-                    <div>
-                      <span className="text-[10px] font-bold text-emerald-700 dark:text-emerald-400 uppercase">Titulaire Autorisé</span>
-                      <div className="font-semibold text-slate-900 dark:text-white mt-0.5">
-                        {result.holderInfo || 'Transporteur Officiel'}
-                      </div>
-                    </div>
-
-                    <div>
-                      <span className="text-[10px] font-bold text-emerald-700 dark:text-emerald-400 uppercase">Ligne / Périmètre</span>
-                      <div className="font-semibold text-slate-900 dark:text-white mt-0.5">
-                        {result.authorizedRoute || 'Région Spéciale de Conakry'}
-                      </div>
-                    </div>
-
-                    <div>
-                      <span className="text-[10px] font-bold text-emerald-700 dark:text-emerald-400 uppercase">Date d Expiration</span>
-                      <div className="font-bold text-emerald-700 dark:text-emerald-400 mt-0.5">
-                        {result.expiresAt ? new Date(result.expiresAt).toLocaleDateString('fr-FR') : 'En cours de validité'}
-                      </div>
-                    </div>
-
-                    <div>
-                      <span className="text-[10px] font-bold text-emerald-700 dark:text-emerald-400 uppercase">Autorité Émettrice</span>
-                      <div className="font-semibold text-slate-900 dark:text-white mt-0.5">
-                        {result.issuingAuthority || 'AOTUC Guinée'}
-                      </div>
-                    </div>
-                  </div>
-
-                  {/* Physical Document Authentic Reproduction (Theme Immune) */}
-                  <div className="pt-3 border-t border-emerald-200 dark:border-emerald-800/60">
-                    <div className="text-[10px] font-bold text-emerald-800 dark:text-emerald-300 uppercase tracking-wider mb-2 flex items-center justify-between">
-                      <span>Rendu du Titre Physique Officiel :</span>
-                      <span className="text-[9px] text-emerald-600 dark:text-emerald-400 font-mono">Modèle AOTUC Certifié</span>
-                    </div>
-
-                    {result.credentialNumber?.includes('LIC-') || result.credentialNumber?.includes('LC-') || (result.documentType && (result.documentType.includes('LICENCE') || result.documentType.includes('VIGNETTE') || result.documentType.includes('ÉCUSSON'))) ? (
-                      /* Windshield Sticker Official Visual Reproduction (Strictly Theme Immune) */
-                      <div
-                        className="aotuc-official-document relative w-full aspect-square max-w-[260px] mx-auto rounded-2xl p-4 shadow-xl border-4 flex flex-col justify-between overflow-hidden select-none"
-                        data-official-document="true"
-                        style={{
-                          backgroundColor: '#FCD116',
-                          borderColor: '#0F172A',
-                          color: '#020617',
-                          colorScheme: 'light',
-                        }}
-                      >
-                        {/* Header */}
-                        <div className="flex items-center space-x-2 border-b-2 border-slate-900 pb-1.5">
-                          <div className="flex items-center space-x-1 flex-shrink-0">
-                            <img
-                              src="/aotuc-logo.png"
-                              alt="Sceau Officiel AOTUC"
-                              className="w-8 h-8 rounded-full bg-white p-0.5 object-contain border border-slate-900 shadow-sm"
-                            />
-                            <img
-                              src="/aotuc-logo.png"
-                              alt="Sceau République de Guinée"
-                              className="w-7 h-7 rounded-full bg-white p-0.5 object-contain border border-slate-900 shadow-sm"
-                            />
+                    {/* Revocation / Suspension Official Reason Box */}
+                    {(result.status === 'REVOKED' || result.status === 'SUSPENDED') &&
+                      result.revocationReason && (
+                        <div className="p-3.5 rounded-xl bg-white/90 dark:bg-slate-900/90 border border-rose-300 dark:border-rose-800 text-xs space-y-1">
+                          <div className="font-bold text-rose-700 dark:text-rose-400 uppercase text-[10px]">
+                            Motif Officiel Enregistré :
                           </div>
-                          <div className="text-left flex-1 leading-tight">
-                            <div className="text-[7.5px] uppercase font-bold tracking-wider text-slate-900">
-                              RÉPUBLIQUE DE GUINÉE • MINISTÈRE DES TRANSPORTS
+                          <div className="font-semibold text-slate-900 dark:text-white">
+                            « {result.revocationReason} »
+                          </div>
+                          {result.revokedAt && (
+                            <div className="text-[11px] text-slate-500">
+                              Date de décision :{' '}
+                              {new Date(result.revokedAt).toLocaleString('fr-FR')}
                             </div>
-                            <div className="text-[10px] font-black uppercase text-slate-950">
-                              AOTUC • VIGNETTE DE TRANSPORT URBAIN
-                            </div>
-                          </div>
+                          )}
                         </div>
+                      )}
 
-                        {/* Central Plate */}
-                        <div className="text-center my-auto space-y-1">
-                          <div className="text-[9px] font-bold text-slate-900 uppercase">
-                            IMMATRICULATION AUTORISÉE
+                    {/* 2. Authorized Chauffeur & Badge Verification Sheet */}
+                    {hasDriverDetails && (
+                      <>
+                        {/* GRAND Sector Identification Banner */}
+                        <div className="space-y-1.5">
+                          <div className="text-[10px] font-bold uppercase tracking-wider opacity-75">
+                            Secteur de Transport Officiel Autorisé :
                           </div>
-                          <div className="text-xl font-black font-mono tracking-wider bg-white text-slate-950 py-1 px-3 rounded-lg border-2 border-slate-900 inline-block shadow-sm">
-                            {result.holderInfo?.match(/\(([^)]+)\)/)?.[1] || 'RC-9844-AB'}
-                          </div>
-                          <div className="text-[10px] font-bold text-slate-900">
-                            {result.holderInfo?.split('•')?.[1] || 'Toyota HiAce Minibus'}
-                          </div>
-                          <div className="text-[9px] text-slate-800">
-                            Ligne : <b>{result.authorizedRoute || 'Grand Conakry'}</b>
-                          </div>
-                        </div>
-
-                        {/* Footer with Big Year & QR Code */}
-                        <div className="flex items-center justify-between pt-2 border-t-2 border-slate-900">
-                          <div>
-                            <div className="text-[8px] font-bold uppercase text-slate-900">EXERCICE</div>
-                            <div className="text-xl font-black text-slate-950">2026</div>
-                          </div>
-
-                          <div className="w-12 h-12 bg-white p-1 rounded-lg border-2 border-slate-900 flex items-center justify-center shadow-sm">
-                            <QrCode className="w-10 h-10 text-slate-950" />
-                          </div>
-                        </div>
-                      </div>
-                    ) : result.documentType?.includes('BILLET') ? (
-                      /* Thermal Transport Ticket Preview (Theme Immune) */
-                      <div
-                        className="aotuc-official-document max-w-[240px] mx-auto p-3 border-2 border-dashed border-slate-400 rounded-xl space-y-2 bg-white text-slate-900 shadow-md font-mono text-[10px]"
-                        data-official-document="true"
-                        style={{ backgroundColor: '#FFFFFF', color: '#0F172A', colorScheme: 'light' }}
-                      >
-                        <div className="text-center border-b border-slate-300 pb-1">
-                          <div className="font-bold">AOTUC • BILLET DE TRANSPORT</div>
-                          <div className="text-[8px] text-slate-500">Pour une Mobilité Urbaine Participative & Durable</div>
-                        </div>
-                        <div className="flex justify-between">
-                          <span>N° Billet :</span>
-                          <span className="font-bold">{result.credentialNumber}</span>
-                        </div>
-                        <div className="flex justify-between">
-                          <span>Trajet :</span>
-                          <span className="font-bold">{result.authorizedRoute}</span>
-                        </div>
-                        <div className="flex justify-between font-bold text-[#009460]">
-                          <span>Tarif :</span>
-                          <span>2 500 GNF</span>
-                        </div>
-                        <div className="flex justify-center pt-1">
-                          <QrCode className="w-16 h-16 text-slate-900" />
-                        </div>
-                      </div>
-                    ) : (
-                      /* CR80 Badge Visual Preview (Authentic Slate-Navy - Strictly Theme Immune) */
-                      <div
-                        className="aotuc-official-document relative w-full aspect-[85.6/53.98] rounded-xl p-3 shadow-xl border flex flex-col justify-between overflow-hidden select-none"
-                        data-official-document="true"
-                        style={{
-                          backgroundColor: '#0F172A',
-                          backgroundImage: 'linear-gradient(135deg, #0F172A 0%, #1E293B 50%, #0B1E36 100%)',
-                          borderColor: '#334155',
-                          color: '#FFFFFF',
-                          colorScheme: 'light',
-                        }}
-                      >
-                        {/* National Tricolor Top Stripe */}
-                        <div className="absolute top-0 left-0 right-0 h-1 flex z-10">
-                          <div className="flex-1" style={{ backgroundColor: '#CE1126' }} />
-                          <div className="flex-1" style={{ backgroundColor: '#FCD116' }} />
-                          <div className="flex-1" style={{ backgroundColor: '#009460' }} />
-                        </div>
-
-                        {/* Header */}
-                        <div className="flex items-center justify-between mt-1">
-                          <div className="flex items-center space-x-1.5">
-                            <div className="flex items-center space-x-1 flex-shrink-0">
-                              <img
-                                src="/aotuc-logo.png"
-                                alt="Sceau Officiel AOTUC"
-                                className="w-6 h-6 rounded-full bg-white p-0.5 object-contain shadow-sm border border-slate-600"
-                              />
-                              <img
-                                src="/aotuc-logo.png"
-                                alt="Sceau Guinée"
-                                className="w-5 h-5 rounded-full bg-white p-0.5 object-contain shadow-sm border border-slate-600"
-                              />
-                            </div>
-                            <div>
-                              <div className="text-[6.5px] uppercase tracking-wider text-slate-300 font-bold">
-                                RÉPUBLIQUE DE GUINÉE • MINISTÈRE DES TRANSPORTS
-                              </div>
-                              <div className="text-[8.5px] font-black text-[#FCD116] tracking-wide">
-                                AOTUC • CARTE PROFESSIONNELLE DE CONDUCTEUR
-                              </div>
-                            </div>
-                          </div>
-                          <div className="text-[8px] font-mono bg-slate-800/90 px-1.5 py-0.5 rounded border border-slate-600 text-slate-200">
-                            {result.credentialNumber}
-                          </div>
-                        </div>
-
-                        {/* Driver Body */}
-                        <div className="flex items-center space-x-2 my-1">
-                          <div className="w-12 h-14 rounded bg-slate-800 border border-slate-600 flex flex-col items-center justify-center text-slate-400 overflow-hidden shadow-inner flex-shrink-0">
-                            <User className="w-6 h-6 text-slate-400" />
-                            <span className="text-[6px] text-slate-300 font-semibold mt-0.5">PHOTO</span>
-                          </div>
-
-                          <div className="flex-1 text-[9.5px] space-y-0.5 min-w-0">
-                            <div className="font-bold text-white text-[11px] truncate">{result.holderInfo}</div>
-                            <div className="text-slate-300 text-[8.5px]">
-                              Ligne : <span className="font-semibold text-slate-200">{result.authorizedRoute}</span>
-                            </div>
-                            <div className="text-slate-300 text-[8.5px]">
-                              Statut : <span className="font-bold text-emerald-400">CERTIFIÉ CONFORME</span>
-                            </div>
-                          </div>
-
-                          {/* Scannable QR Code */}
-                          <div className="w-12 h-12 bg-white p-1 rounded-lg border border-slate-700 flex items-center justify-center flex-shrink-0 shadow-md">
-                            <QrCode className="w-10 h-10 text-slate-950" />
-                          </div>
-                        </div>
-
-                        {/* Footer */}
-                        <div className="flex items-center justify-between pt-1 border-t border-slate-700 text-[7.5px]">
-                          <div className="text-slate-400">
-                            Expire : <span className="text-white font-mono font-bold">{result.expiresAt ? new Date(result.expiresAt).toLocaleDateString('fr-FR') : '31/12/2028'}</span>
-                          </div>
-                          <div className="flex items-center space-x-1">
-                            <span className="px-1.5 py-0.2 rounded text-[7px] font-bold bg-emerald-500/20 text-emerald-400 border border-emerald-500/30">
-                              VALIDE
+                          <div
+                            className="w-full py-2.5 px-4 rounded-xl text-center font-black uppercase tracking-widest shadow-md border-2 border-white/30 flex items-center justify-between"
+                            style={{
+                              backgroundColor: activeSectorColor,
+                              color: activeSectorTextColor,
+                            }}
+                          >
+                            <span className="text-base sm:text-lg font-black tracking-widest">
+                              {activeSectorTitle}
                             </span>
-                            <span className="text-slate-400 text-[7px]">Ed25519 Certifié</span>
+                            <span className="text-xs font-mono font-bold px-2 py-0.5 rounded bg-black/20 text-white">
+                              {activeSectorColor}
+                            </span>
                           </div>
                         </div>
+
+                        {/* Chauffeur Portrait + Authorized Fields Grid */}
+                        <div className="p-4 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-sm flex flex-col sm:flex-row gap-4 items-start">
+                          {/* Portrait Photo */}
+                          <div className="flex flex-col items-center space-y-1.5 mx-auto sm:mx-0 flex-shrink-0">
+                            <div
+                              className="w-24 h-28 rounded-xl bg-slate-800 border-3 overflow-hidden shadow-md flex items-center justify-center"
+                              style={{ borderColor: activeSectorColor, borderWidth: '3px' }}
+                            >
+                              {portraitSrc ? (
+                                <img
+                                  src={portraitSrc}
+                                  alt={displayDriverName}
+                                  className="w-full h-full object-cover object-center"
+                                />
+                              ) : (
+                                <div className="flex flex-col items-center justify-center p-2 text-center text-slate-400">
+                                  <User className="w-9 h-9" />
+                                  <span className="text-[8px] font-bold mt-1">
+                                    PHOTO NON ENREGISTRÉE
+                                  </span>
+                                </div>
+                              )}
+                            </div>
+                            <span className="text-[10px] font-bold uppercase text-slate-500">
+                              Photo Portrait
+                            </span>
+                          </div>
+
+                          {/* Authorized Verification Details */}
+                          <div className="flex-1 grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs w-full">
+                            <div>
+                              <span className="text-[10px] font-bold text-slate-400 uppercase">
+                                Nom Complet du Chauffeur
+                              </span>
+                              <div className="font-black text-sm text-slate-900 dark:text-white mt-0.5">
+                                {displayDriverName}
+                              </div>
+                            </div>
+
+                            <div>
+                              <span className="text-[10px] font-bold text-slate-400 uppercase">
+                                N° Officiel du Badge
+                              </span>
+                              <div className="font-mono font-black text-sm text-slate-900 dark:text-white mt-0.5">
+                                {displayBadgeNumber}
+                              </div>
+                            </div>
+
+                            <div>
+                              <span className="text-[10px] font-bold text-slate-400 uppercase">
+                                Secteur de Transport
+                              </span>
+                              <div className="font-bold text-slate-900 dark:text-white mt-0.5 flex items-center space-x-1.5">
+                                <span
+                                  className="w-3 h-3 rounded-full inline-block flex-shrink-0"
+                                  style={{ backgroundColor: activeSectorColor }}
+                                />
+                                <span>
+                                  {activeSectorLabel} ({activeSectorTitle})
+                                </span>
+                              </div>
+                            </div>
+
+                            <div>
+                              <span className="text-[10px] font-bold text-slate-400 uppercase">
+                                N° Permis de Conduire
+                              </span>
+                              <div className="font-mono font-bold text-slate-900 dark:text-white mt-0.5">
+                                {result.licenseNumber || 'Certifié AOTUC'}
+                                {result.licenseCategory ? ` (Cat. ${result.licenseCategory})` : ''}
+                              </div>
+                            </div>
+
+                            <div>
+                              <span className="text-[10px] font-bold text-slate-400 uppercase">
+                                Commune d’Affectation
+                              </span>
+                              <div className="font-bold text-slate-900 dark:text-white mt-0.5">
+                                {result.commune || 'Conakry'}
+                              </div>
+                            </div>
+
+                            <div>
+                              <span className="text-[10px] font-bold text-slate-400 uppercase">
+                                Statut Actuel du Badge
+                              </span>
+                              <div className="font-black text-slate-900 dark:text-white mt-0.5">
+                                {statusBanner.label}
+                              </div>
+                            </div>
+
+                            <div>
+                              <span className="text-[10px] font-bold text-slate-400 uppercase">
+                                Date de Validation & Émission
+                              </span>
+                              <div className="font-semibold text-slate-900 dark:text-white mt-0.5">
+                                {result.issuedAt
+                                  ? new Date(result.issuedAt).toLocaleDateString('fr-FR')
+                                  : 'Enregistrée'}
+                              </div>
+                            </div>
+
+                            <div>
+                              <span className="text-[10px] font-bold text-slate-400 uppercase">
+                                Date d’Expiration / Validité
+                              </span>
+                              <div className="font-bold text-emerald-700 dark:text-emerald-400 mt-0.5">
+                                {result.expiresAt
+                                  ? new Date(result.expiresAt).toLocaleDateString('fr-FR')
+                                  : 'En cours de validité'}
+                              </div>
+                            </div>
+
+                            <div className="sm:col-span-2 pt-2 border-t border-slate-100 dark:border-slate-800">
+                              <span className="text-[10px] font-bold text-slate-400 uppercase">
+                                Autorité Émettrice & Validation
+                              </span>
+                              <div className="font-semibold text-slate-900 dark:text-white mt-0.5">
+                                {result.issuingAuthority ||
+                                  'Autorité Organisatrice des Transports Urbains de Conakry (AOTUC)'}
+                                {result.validatedBy ? ` • Validé par : ${result.validatedBy}` : ''}
+                              </div>
+                            </div>
+                          </div>
+                        </div>
+
+                        {/* 3. Authentic CR80 Card Visual Reproduction */}
+                        {(!result.documentType || result.documentType === 'DRIVER_BADGE') && (
+                          <div className="pt-2">
+                            <div className="text-[10px] font-bold uppercase tracking-wider mb-2 flex items-center justify-between opacity-80">
+                              <span>Reproduction Officielle du Badge CR80 :</span>
+                              <span className="font-mono">
+                                {activeSectorTitle} • {activeSectorColor}
+                              </span>
+                            </div>
+
+                            <div
+                              className="aotuc-official-document relative w-full max-w-[400px] mx-auto aspect-[85.6/53.98] rounded-xl p-3 shadow-2xl border-2 flex flex-col justify-between overflow-hidden select-none"
+                              data-official-document="true"
+                              style={{
+                                backgroundColor: '#0B1E36',
+                                backgroundImage:
+                                  'linear-gradient(135deg, #0B1E36 0%, #0F172A 50%, #0B1E36 100%)',
+                                borderColor: activeSectorColor,
+                                color: '#FFFFFF',
+                                colorScheme: 'light',
+                              }}
+                            >
+                              {/* National Tricolor Top Stripe */}
+                              <div className="absolute top-0 left-0 right-0 h-1 flex z-10">
+                                <div className="flex-1" style={{ backgroundColor: '#CE1126' }} />
+                                <div className="flex-1" style={{ backgroundColor: '#FCD116' }} />
+                                <div className="flex-1" style={{ backgroundColor: '#009460' }} />
+                              </div>
+
+                              {/* Header */}
+                              <div className="flex items-center justify-between mt-0.5">
+                                <div className="flex items-center space-x-1.5 min-w-0">
+                                  <img
+                                    src="/logo-guinee.png"
+                                    alt="Guinée"
+                                    className="w-5 h-5 rounded-full bg-white/10 p-0.5 object-contain flex-shrink-0"
+                                  />
+                                  <div className="leading-tight min-w-0">
+                                    <div className="text-[6px] uppercase tracking-wider text-slate-300 font-bold truncate">
+                                      RÉPUBLIQUE DE GUINÉE • MINISTÈRE DES TRANSPORTS
+                                    </div>
+                                    <div className="text-[7.5px] font-black text-[#FCD116] tracking-wide truncate">
+                                      AOTUC • CARTE PROFESSIONNELLE DE CONDUCTEUR
+                                    </div>
+                                  </div>
+                                </div>
+                                <img
+                                  src="/aotuc-logo.png"
+                                  alt="AOTUC"
+                                  className="w-5 h-5 rounded-full bg-white p-0.5 object-contain border border-slate-600 shadow flex-shrink-0"
+                                />
+                              </div>
+
+                              {/* Priority GRAND Sector Banner */}
+                              <div
+                                className="w-full py-0.5 px-2 rounded-md text-center font-black uppercase tracking-widest shadow-md border border-white/25"
+                                style={{
+                                  backgroundColor: activeSectorColor,
+                                  color: activeSectorTextColor,
+                                }}
+                              >
+                                <span
+                                  className={`${
+                                    activeSectorTitle.length > 18
+                                      ? 'text-[10px]'
+                                      : 'text-[12px]'
+                                  } font-black tracking-widest`}
+                                >
+                                  {activeSectorTitle}
+                                </span>
+                              </div>
+
+                              {/* Driver Body */}
+                              <div className="flex items-center space-x-2.5 my-auto">
+                                <div
+                                  className="w-14 h-16 rounded bg-slate-800 border-2 flex flex-col items-center justify-center text-slate-400 overflow-hidden shadow-inner flex-shrink-0"
+                                  style={{ borderColor: activeSectorColor }}
+                                >
+                                  {portraitSrc ? (
+                                    <img
+                                      src={portraitSrc}
+                                      alt={displayDriverName}
+                                      className="w-full h-full object-cover object-center"
+                                    />
+                                  ) : (
+                                    <>
+                                      <User className="w-6 h-6 text-slate-400" />
+                                      <span className="text-[5px] text-amber-300 font-bold mt-0.5">
+                                        AUCUNE PHOTO
+                                      </span>
+                                    </>
+                                  )}
+                                </div>
+
+                                <div className="flex-1 text-[8.5px] space-y-0.5 min-w-0">
+                                  <div className="font-black text-white text-[10.5px] truncate">
+                                    {displayDriverName}
+                                  </div>
+                                  <div className="text-[#FCD116] font-mono font-bold text-[8px]">
+                                    N° {displayBadgeNumber}
+                                  </div>
+                                  <div className="text-slate-200 text-[7.5px] font-semibold truncate">
+                                    Secteur : {activeSectorLabel}
+                                  </div>
+                                  {result.licenseNumber && (
+                                    <div className="text-slate-300 text-[7.5px] truncate">
+                                      Permis : {result.licenseNumber} (Cat.{' '}
+                                      {result.licenseCategory || 'B'})
+                                    </div>
+                                  )}
+                                  <div className="text-slate-300 text-[7.5px] truncate">
+                                    Commune : {result.commune || 'Conakry'}
+                                  </div>
+                                </div>
+
+                                {/* Scannable QR Code */}
+                                <div
+                                  className="w-14 h-14 bg-white p-1 rounded-lg border-2 flex flex-col items-center justify-center flex-shrink-0 shadow-md"
+                                  style={{ borderColor: activeSectorColor }}
+                                >
+                                  {result.qrCodeDataUrl ? (
+                                    <img
+                                      src={result.qrCodeDataUrl}
+                                      alt="QR Code Ed25519"
+                                      className="w-11 h-11 object-contain"
+                                    />
+                                  ) : (
+                                    <QrCode className="w-10 h-10 text-slate-950" />
+                                  )}
+                                </div>
+                              </div>
+
+                              {/* Footer */}
+                              <div>
+                                <div
+                                  className="h-0.5 w-full mb-0.5"
+                                  style={{ backgroundColor: activeSectorColor }}
+                                />
+                                <div className="flex items-center justify-between text-[7px]">
+                                  <div className="text-slate-400">
+                                    Expire :{' '}
+                                    <span className="text-white font-mono font-bold">
+                                      {result.expiresAt
+                                        ? new Date(result.expiresAt).toLocaleDateString('fr-FR')
+                                        : 'N/A'}
+                                    </span>
+                                  </div>
+                                  <span className="font-bold text-emerald-400">
+                                    {statusBanner.label} • Ed25519
+                                  </span>
+                                </div>
+                              </div>
+                            </div>
+                          </div>
+                        )}
+                      </>
+                    )}
+
+                    {result.status === 'NOT_FOUND' && (
+                      <div className="flex items-center space-x-2 text-xs font-semibold">
+                        <FileQuestion className="w-4 h-4 flex-shrink-0" />
+                        <span>
+                          Aucun badge ni titre officiel ne correspond à cette référence dans la base PostgreSQL AOTUC.
+                        </span>
                       </div>
                     )}
-                  </div>
 
-                  <div className="text-[10px] text-emerald-700 dark:text-emerald-400 pt-2 border-t border-emerald-200 dark:border-emerald-800/60 flex items-center justify-between">
-                    <span>Sceau Cryptographique : Ed25519 Intègre</span>
-                    <span>Horodatage : {new Date(result.verifiedAt).toLocaleTimeString('fr-FR')}</span>
-                  </div>
-                </div>
-              )}
-
-              {(result.status === 'REVOKED' || result.status === 'SUSPENDED') && (
-                <div className="p-4 rounded-2xl bg-rose-50 dark:bg-rose-950/40 border border-rose-200 dark:border-rose-800 text-rose-900 dark:text-rose-200 space-y-3">
-                  <DualBranding variant="public-header" />
-
-                  <p className="text-xs text-rose-800 dark:text-rose-300 font-medium">
-                    {result.message}
-                  </p>
-
-                  <div className="p-3 bg-white dark:bg-slate-900 rounded-xl border border-rose-200 dark:border-rose-900 text-xs space-y-1">
-                    <div className="text-slate-700 dark:text-slate-300">
-                      N° de Document : <b className="font-mono text-slate-900 dark:text-white">{result.credentialNumber}</b>
+                    <div className="text-[10px] opacity-80 pt-2 border-t border-current/15 flex flex-wrap items-center justify-between gap-2">
+                      <span>
+                        Sceau Cryptographique :{' '}
+                        {result.isAuthentic !== false
+                          ? 'RFC 8032 Ed25519 Authentifié & Intègre'
+                          : 'Échec de vérification Ed25519'}
+                      </span>
+                      <span>
+                        Horodatage contrôle : {new Date(result.verifiedAt).toLocaleString('fr-FR')}
+                      </span>
                     </div>
-                    {result.revocationReason && (
-                      <div className="text-rose-700 dark:text-rose-400 font-semibold">
-                        Motif officiel : « {result.revocationReason} »
-                      </div>
-                    )}
                   </div>
-                </div>
-              )}
-
-              {result.status === 'EXPIRED' && (
-                <div className="p-4 rounded-2xl bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800 text-amber-900 dark:text-amber-200 space-y-3">
-                  <DualBranding variant="public-header" />
-
-                  <p className="text-xs text-amber-800 dark:text-amber-300">
-                    {result.message}
-                  </p>
-                </div>
-              )}
-
-              {result.status === 'INVALID_SIGNATURE' && (
-                <div className="p-4 rounded-2xl bg-red-50 dark:bg-red-950/40 border border-red-300 dark:border-red-800 text-red-900 dark:text-red-200 space-y-3">
-                  <DualBranding variant="public-header" />
-
-                  <p className="text-xs text-red-800 dark:text-red-300 font-medium">
-                    {result.message}
-                  </p>
-                </div>
-              )}
-
-              {result.status === 'NOT_FOUND' && (
-                <div className="p-4 rounded-2xl bg-slate-100 dark:bg-slate-800 border border-slate-300 dark:border-slate-700 text-slate-800 dark:text-slate-200 space-y-2">
-                  <div className="flex items-center space-x-2 font-bold text-sm">
-                    <FileQuestion className="w-5 h-5 text-slate-500" />
-                    <span>Titre non répertorié</span>
-                  </div>
-                  <p className="text-xs text-slate-600 dark:text-slate-400">
-                    {result.message}
-                  </p>
-                </div>
-              )}
+                );
+              })()}
             </div>
           )}
         </div>

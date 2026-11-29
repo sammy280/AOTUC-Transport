@@ -63,6 +63,7 @@ export const registerDriverSchema = z
 
     drivingLicenseNumber: z.string().min(4, 'Le numéro de permis de conduire est obligatoire.'),
     licenseCategory: z.enum(['A', 'B', 'C', 'C1', 'D', 'E']).default('B'),
+    transportSector: z.string().max(80).optional().nullable(),
     licenseExpirationDate: z.string({
       required_error: 'La date d expiration du permis est obligatoire.',
     }),
@@ -105,6 +106,7 @@ export const registerOwnerSchema = z.object({
 export const updateDriverSchema = z.object({
   unionId: z.string().uuid('Syndicat invalide.').optional().nullable(),
   licenseCategory: z.string().optional(),
+  transportSector: z.string().max(80).optional().nullable(),
   licenseExpirationDate: z.string().optional(),
   emergencyContactName: z.string().optional().nullable(),
   emergencyContactPhone: z.string().optional().nullable(),

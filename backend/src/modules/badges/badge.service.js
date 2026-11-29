@@ -1,10 +1,16 @@
 import crypto from 'crypto';
+import QRCode from 'qrcode';
 import prisma from '../../utils/prisma.js';
 import logger from '../../utils/logger.js';
 import { AppError } from '../../middlewares/errorHandler.js';
 import CryptoSignatureService from '../../services/cryptoSignatureService.js';
 import PdfBadgeService from '../../services/pdfBadgeService.js';
 import DocumentStorageService from '../../services/documentStorageService.js';
+import {
+  AOTUC_SECTOR_LIST,
+  matchTransportSector,
+  resolveDriverTransportSector,
+} from '../../config/sectorColors.js';
 
 export class BadgeService {
   /**
@@ -194,6 +200,14 @@ export class BadgeService {
         ? latestBadge.badgeNumber
         : `EN-ATTENTE (${driver.drivingLicenseNumber})`;
 
+    const sector = resolveDriverTransportSector(driver);
+    const rawQrPayload =
+      activeBadge?.qrPayload ||
+      `APERÇU_NON_SIGNÉ.ed25519_2026_01.DRV_${driver.id.slice(0, 8)}.${driver.drivingLicenseNumber}`;
+    const verificationUrl = activeBadge
+      ? CryptoSignatureService.buildVerificationUrl(activeBadge.qrPayload)
+      : null;
+
     return {
       id: latestBadge?.id || driver.id,
       badgeId: latestBadge?.id || null,
@@ -214,9 +228,14 @@ export class BadgeService {
       licenseExpirationDate: driver.licenseExpirationDate
         ? new Date(driver.licenseExpirationDate).toISOString().slice(0, 10)
         : '',
-      activitySector: driver.union?.name
-        ? `Transport Urbain — ${driver.union.name}`
-        : 'Transport Urbain — Taxi Communal',
+      transportSector: sector.code,
+      sectorCode: sector.code,
+      sectorLabel: sector.label,
+      sectorBadgeTitle: sector.badgeTitle,
+      sectorColorHex: sector.colorHex,
+      sectorTextColorHex: sector.textColorHex,
+      sectorColorName: sector.colorName,
+      activitySector: sector.label,
       unionName: driver.union?.name || 'Indépendant',
       commune: driver.person?.commune?.name || 'Conakry',
       communeId: driver.person?.communeId || null,
@@ -239,9 +258,8 @@ export class BadgeService {
           : null) ||
         null,
       eligibilityReason,
-      signaturePreview:
-        activeBadge?.qrPayload ||
-        `APERÇU_NON_SIGNÉ.ed25519_2026_01.DRV_${driver.id.slice(0, 8)}.${driver.drivingLicenseNumber}`,
+      signaturePreview: rawQrPayload,
+      verificationUrl,
       photoDocumentId: portraitDoc?.id || null,
       hasPhoto: Boolean(photoDataUrl),
       photoMissingOnDisk: Boolean(portraitDoc && !photoDataUrl),
@@ -253,6 +271,26 @@ export class BadgeService {
       createdAt: driver.createdAt,
       updatedAt: latestBadge?.updatedAt || driver.updatedAt,
     };
+  }
+
+  /**
+   * Attaches a scannable QR code PNG Data URL to a formatted badge record.
+   */
+  static async attachQrCodeDataUrl(record) {
+    if (!record) return record;
+    const targetPayload = record.verificationUrl || record.signaturePreview;
+    if (!targetPayload) return record;
+    try {
+      const qrCodeDataUrl = await QRCode.toDataURL(targetPayload, {
+        errorCorrectionLevel: 'M',
+        margin: 1,
+        width: 220,
+        color: { dark: '#000000', light: '#FFFFFF' },
+      });
+      return { ...record, qrCodeDataUrl };
+    } catch (_) {
+      return record;
+    }
   }
 
   /**
@@ -317,6 +355,10 @@ export class BadgeService {
           },
         },
         union: true,
+        assignments: {
+          where: { isActive: true },
+          include: { vehicle: true },
+        },
         badges: {
           orderBy: { createdAt: 'desc' },
         },
@@ -405,9 +447,14 @@ export class BadgeService {
       );
     }
 
+    const enrichedItems = await Promise.all(
+      items.map((item) => this.attachQrCodeDataUrl(item))
+    );
+
     return {
-      items,
+      items: enrichedItems,
       counts,
+      sectors: AOTUC_SECTOR_LIST,
     };
   }
 
@@ -420,6 +467,10 @@ export class BadgeService {
       include: {
         person: { include: { commune: true, documents: true } },
         union: true,
+        assignments: {
+          where: { isActive: true },
+          include: { vehicle: true },
+        },
         badges: { orderBy: { createdAt: 'desc' } },
       },
     });
@@ -432,6 +483,10 @@ export class BadgeService {
             include: {
               person: { include: { commune: true, documents: true } },
               union: true,
+              assignments: {
+                where: { isActive: true },
+                include: { vehicle: true },
+              },
               badges: { orderBy: { createdAt: 'desc' } },
             },
           },
@@ -510,19 +565,24 @@ export class BadgeService {
       }),
     ]);
 
-    return this.formatDriverBadgeRecord(driver, valReq, badgeAudits);
+    const formatted = this.formatDriverBadgeRecord(driver, valReq, badgeAudits);
+    return await this.attachQrCodeDataUrl(formatted);
   }
 
   /**
    * Issues / Validates a signed CR80 professional badge for an approved driver.
    */
-  static async issueDriverBadge(driverId, actorUser, { comment = null } = {}) {
+  static async issueDriverBadge(driverId, actorUser, { comment = null, transportSector = null } = {}) {
     // 1. Verify driver exists and is approved (ACTIF)
-    const driver = await prisma.driver.findUnique({
+    let driver = await prisma.driver.findUnique({
       where: { id: driverId },
       include: {
         person: { include: { commune: true, documents: true } },
         union: true,
+        assignments: {
+          where: { isActive: true },
+          include: { vehicle: true },
+        },
         badges: {
           where: { status: 'ACTIF' },
         },
@@ -535,6 +595,27 @@ export class BadgeService {
 
     // Enforce role & commune scope
     this.enforceBadgeValidationScope(actorUser, driver);
+
+    if (transportSector) {
+      const matched = matchTransportSector(transportSector);
+      if (matched && driver.transportSector !== matched.code) {
+        driver = await prisma.driver.update({
+          where: { id: driver.id },
+          data: { transportSector: matched.code },
+          include: {
+            person: { include: { commune: true, documents: true } },
+            union: true,
+            assignments: {
+              where: { isActive: true },
+              include: { vehicle: true },
+            },
+            badges: {
+              where: { status: 'ACTIF' },
+            },
+          },
+        });
+      }
+    }
 
     if (driver.status !== 'ACTIF') {
       throw new AppError(
@@ -561,13 +642,23 @@ export class BadgeService {
     // 3. Generate unique sequential badge serial (CH-YYYY-HEX)
     const badgeNumber = `CH-${issuedAt.getFullYear()}-${crypto.randomBytes(3).toString('hex').toUpperCase()}`;
 
-    // 4. Cryptographically sign the credential using Ed25519 private key
+    // 4. Compute cryptographic data-binding hash over chauffeur & badge core attributes
+    const sector = resolveDriverTransportSector(driver);
+    const dataHash = CryptoSignatureService.computeBadgeDataHash({
+      driverId: driver.id,
+      badgeNumber,
+      licenseNumber: driver.drivingLicenseNumber,
+      sectorCode: sector.code,
+    });
+
+    // 5. Cryptographically sign the credential using Ed25519 private key
     const { keyId, signature, qrPayload } = CryptoSignatureService.signCredential({
       credentialId: badgeNumber,
       type: 'DRIVER_BADGE',
       targetId: driver.id,
       issuedAt,
       expiresAt,
+      dataHash,
     });
 
     // 5. Atomic database execution: replace existing active or rejected badge if renewal/replacement
@@ -911,6 +1002,116 @@ export class BadgeService {
   }
 
   /**
+   * Updates the official transport sector recorded on a chauffeur (one of the 6 approved AOTUC sectors)
+   * and refreshes any active badge's Ed25519 data-bound signature.
+   */
+  static async updateDriverSector(driverOrBadgeId, { transportSector } = {}, actorUser) {
+    const matched = matchTransportSector(transportSector);
+    if (!matched) {
+      throw new AppError(
+        'Secteur de transport invalide. Veuillez choisir l un des 6 secteurs officiels approuvés par l AOTUC (Moto-taxi, Taxi, Minibus / Taxi collectif, Bus, Transport interurbain, Transport spécialisé).',
+        400,
+        'INVALID_TRANSPORT_SECTOR'
+      );
+    }
+
+    let driver = await prisma.driver.findUnique({
+      where: { id: driverOrBadgeId },
+      include: {
+        person: true,
+        badges: { where: { status: 'ACTIF' }, orderBy: { createdAt: 'desc' } },
+      },
+    });
+
+    if (!driver) {
+      const badge = await prisma.driverBadge.findUnique({
+        where: { id: driverOrBadgeId },
+        include: {
+          driver: {
+            include: {
+              person: true,
+              badges: { where: { status: 'ACTIF' }, orderBy: { createdAt: 'desc' } },
+            },
+          },
+        },
+      });
+      if (badge?.driver) {
+        driver = badge.driver;
+      }
+    }
+
+    if (!driver) {
+      throw new AppError('Chauffeur introuvable.', 404, 'DRIVER_NOT_FOUND');
+    }
+
+    const userRoles = actorUser?.roles || [];
+    const isGlobal =
+      userRoles.includes('SUPER_ADMIN') ||
+      userRoles.includes('DIRECTOR') ||
+      userRoles.includes('IT');
+
+    if (
+      !isGlobal &&
+      actorUser?.communeId &&
+      driver.person?.communeId &&
+      actorUser.communeId !== driver.person.communeId
+    ) {
+      throw new AppError(
+        'Accès refusé : ce chauffeur est rattaché à une autre commune.',
+        403,
+        'FORBIDDEN_COMMUNE_SCOPE'
+      );
+    }
+
+    await prisma.$transaction(async (tx) => {
+      await tx.driver.update({
+        where: { id: driver.id },
+        data: { transportSector: matched.code },
+      });
+
+      const activeBadge = driver.badges?.[0];
+      if (activeBadge) {
+        const dataHash = CryptoSignatureService.computeBadgeDataHash({
+          driverId: driver.id,
+          badgeNumber: activeBadge.badgeNumber,
+          licenseNumber: driver.drivingLicenseNumber,
+          sectorCode: matched.code,
+        });
+        const { keyId, signature, qrPayload } = CryptoSignatureService.signCredential({
+          credentialId: activeBadge.badgeNumber,
+          type: 'DRIVER_BADGE',
+          targetId: driver.id,
+          issuedAt: activeBadge.issuedAt,
+          expiresAt: activeBadge.expiresAt,
+          dataHash,
+        });
+        await tx.driverBadge.update({
+          where: { id: activeBadge.id },
+          data: { keyId, signature, qrPayload },
+        });
+      }
+
+      await tx.auditLog.create({
+        data: {
+          actorId: actorUser.id,
+          action: 'DRIVER_SECTOR_UPDATED',
+          targetModule: 'BADGES',
+          targetRecordId: driver.id,
+          reason: `Secteur officiel attribué : ${matched.badgeTitle} (${matched.colorHex})`,
+          newValues: {
+            driverId: driver.id,
+            transportSector: matched.code,
+            sectorBadgeTitle: matched.badgeTitle,
+            sectorColorHex: matched.colorHex,
+          },
+        },
+      });
+    }, { maxWait: 10000, timeout: 25000 });
+
+    return await this.getDriverBadgeDetails(driver.id, actorUser);
+  }
+
+  /**
    * Generates printable CR80 PDF for a badge.
    */
   static async generateBadgePdf(badgeOrDriverId, actorUser) {
@@ -921,8 +1122,14 @@ export class BadgeService {
           include: {
             person: {
               include: {
+                commune: true,
                 documents: { orderBy: { createdAt: 'desc' } },
               },
+            },
+            union: true,
+            assignments: {
+              where: { isActive: true },
+              include: { vehicle: true },
             },
           },
         },
@@ -937,8 +1144,14 @@ export class BadgeService {
             include: {
               person: {
                 include: {
+                  commune: true,
                   documents: { orderBy: { createdAt: 'desc' } },
                 },
+              },
+              union: true,
+              assignments: {
+                where: { isActive: true },
+                include: { vehicle: true },
               },
             },
           },
@@ -984,13 +1197,26 @@ export class BadgeService {
       }
     }
 
+    const sector = resolveDriverTransportSector(badge.driver);
+    const verificationUrl = CryptoSignatureService.buildVerificationUrl(badge.qrPayload);
+
     const pdfBuffer = await PdfBadgeService.generateDriverBadgePdf({
       badgeNumber: badge.badgeNumber,
       driverName: `${badge.driver.person.firstName} ${badge.driver.person.lastName}`,
+      firstName: badge.driver.person.firstName,
+      lastName: badge.driver.person.lastName,
+      dateOfBirth: badge.driver.person.dateOfBirth,
+      commune: badge.driver.person?.commune?.name || 'Conakry',
       licenseNumber: badge.driver.drivingLicenseNumber,
       category: badge.driver.licenseCategory,
+      sectorCode: sector.code,
+      sectorLabel: sector.label,
+      sectorBadgeTitle: sector.badgeTitle,
+      sectorColorHex: sector.colorHex,
+      sectorTextColorHex: sector.textColorHex,
       expiresAt: badge.expiresAt,
-      qrPayload: badge.qrPayload,
+      qrPayload: verificationUrl,
+      rawQrPayload: badge.qrPayload,
       photoBuffer,
     });
 

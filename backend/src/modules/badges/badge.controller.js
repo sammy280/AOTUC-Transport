@@ -1,5 +1,6 @@
 import BadgeService from './badge.service.js';
 import CryptoSignatureService from '../../services/cryptoSignatureService.js';
+import { AOTUC_SECTOR_LIST, AOTUC_SECTOR_SCHEME_VERSION } from '../../config/sectorColors.js';
 import { AppError } from '../../middlewares/errorHandler.js';
 
 export class BadgeController {
@@ -52,12 +53,15 @@ export class BadgeController {
 
   static async issueBadge(req, res, next) {
     try {
-      const { driverId, comment } = req.body;
+      const { driverId, comment, transportSector } = req.body;
       if (!driverId) {
         throw new AppError('L identifiant du chauffeur est obligatoire.', 400, 'DRIVER_ID_REQUIRED');
       }
 
-      const badge = await BadgeService.issueDriverBadge(driverId, req.user, { comment });
+      const badge = await BadgeService.issueDriverBadge(driverId, req.user, {
+        comment,
+        transportSector,
+      });
       const record = await BadgeService.getDriverBadgeDetails(driverId, req.user);
 
       return res.status(201).json({
@@ -74,9 +78,12 @@ export class BadgeController {
   static async validateDriverBadge(req, res, next) {
     try {
       const { id } = req.params;
-      const { comment } = req.body || {};
+      const { comment, transportSector } = req.body || {};
 
-      const badge = await BadgeService.issueDriverBadge(id, req.user, { comment });
+      const badge = await BadgeService.issueDriverBadge(id, req.user, {
+        comment,
+        transportSector,
+      });
       const record = await BadgeService.getDriverBadgeDetails(id, req.user);
 
       return res.status(200).json({
@@ -126,6 +133,35 @@ export class BadgeController {
     } catch (err) {
       next(err);
     }
+  }
+
+  static async updateDriverSector(req, res, next) {
+    try {
+      const { id } = req.params;
+      const { transportSector, sectorCode } = req.body || {};
+
+      const record = await BadgeService.updateDriverSector(
+        id,
+        { transportSector: transportSector || sectorCode },
+        req.user
+      );
+
+      return res.status(200).json({
+        success: true,
+        message: `Secteur de transport du chauffeur mis à jour (${record.sectorBadgeTitle} • ${record.sectorColorHex}).`,
+        data: record,
+      });
+    } catch (err) {
+      next(err);
+    }
+  }
+
+  static async getSectorScheme(req, res) {
+    return res.status(200).json({
+      success: true,
+      version: AOTUC_SECTOR_SCHEME_VERSION,
+      data: AOTUC_SECTOR_LIST,
+    });
   }
 
   static async downloadPdf(req, res, next) {

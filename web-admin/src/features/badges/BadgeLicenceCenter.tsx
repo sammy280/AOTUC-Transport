@@ -21,10 +21,12 @@ import {
   Info,
   Camera,
   Upload,
+  ExternalLink,
 } from 'lucide-react';
 import { UserContext } from '../../types';
 import { PERMISSIONS, hasRolePermission } from '../../utils/permissions';
 import { buildApiUrl, getStoredAuthToken } from '../../utils/api';
+import { AOTUC_SECTOR_LIST, resolveSectorConfig } from '../../utils/sectorColors';
 import PrintCredentialModal, { PrintableCredentialData } from './PrintCredentialModal';
 
 export type BadgeWorkflowStatus =
@@ -56,6 +58,13 @@ export interface BadgeRecord {
   dateOfBirth: string;
   phoneNumber?: string;
   activitySector: string;
+  transportSector?: string;
+  sectorCode?: string;
+  sectorLabel?: string;
+  sectorBadgeTitle?: string;
+  sectorColorHex?: string;
+  sectorTextColorHex?: string;
+  sectorColorName?: string;
   unionName?: string;
   registrationNumber: string;
   nin: string;
@@ -78,6 +87,8 @@ export interface BadgeRecord {
   rejectionReason?: string | null;
   eligibilityReason: string;
   signaturePreview: string;
+  verificationUrl?: string | null;
+  qrCodeDataUrl?: string | null;
   photoDocumentId?: string | null;
   hasPhoto?: boolean;
   photoMissingOnDisk?: boolean;
@@ -195,6 +206,7 @@ export const BadgeLicenceCenter: React.FC<{ currentUser?: UserContext }> = ({ cu
   // Loaded base64 portrait photo cache keyed by photoDocumentId
   const [portraitCache, setPortraitCache] = useState<Record<string, string>>({});
   const [isUploadingPhoto, setIsUploadingPhoto] = useState<boolean>(false);
+  const [isUpdatingSector, setIsUpdatingSector] = useState<boolean>(false);
   const photoInputRef = useRef<HTMLInputElement | null>(null);
 
   const isSuperAdmin = currentUser?.role === 'SUPER_ADMIN';
@@ -454,8 +466,53 @@ export const BadgeLicenceCenter: React.FC<{ currentUser?: UserContext }> = ({ cu
     }
   };
 
+  const handleUpdateDriverSector = async (record: BadgeRecord, newSectorCode: string) => {
+    setErrorFeedback(null);
+    setVerificationFeedback(null);
+    setIsUpdatingSector(true);
+    try {
+      const token = getStoredAuthToken();
+      const res = await fetch(
+        buildApiUrl(`/api/v1/badges/drivers/${record.driverId}/sector`),
+        {
+          method: 'PATCH',
+          headers: {
+            'Content-Type': 'application/json',
+            ...(token ? { Authorization: `Bearer ${token}` } : {}),
+          },
+          body: JSON.stringify({ transportSector: newSectorCode }),
+        }
+      );
+
+      const body = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        throw new Error(body?.message || 'Erreur lors de la mise à jour du secteur de transport.');
+      }
+
+      const updatedRecord: BadgeRecord | null = body?.data || null;
+      if (updatedRecord) {
+        setBadges((prev) =>
+          prev.map((b) => (b.driverId === record.driverId ? updatedRecord : b))
+        );
+        setSelectedBadge(updatedRecord);
+        setVerificationFeedback(
+          `✓ Secteur officiel mis à jour pour ${updatedRecord.driverName} : ${updatedRecord.sectorBadgeTitle} (${updatedRecord.sectorColorHex}).`
+        );
+      } else {
+        await fetchDriverBadges(record.driverId);
+      }
+    } catch (err: unknown) {
+      const msg =
+        err instanceof Error ? err.message : 'Erreur lors de la mise à jour du secteur.';
+      setErrorFeedback(msg);
+    } finally {
+      setIsUpdatingSector(false);
+    }
+  };
+
   const getPrintableData = (): PrintableCredentialData => {
     if (activeTab === 'badges' && selectedBadge) {
+      const sector = resolveSectorConfig(selectedBadge);
       return {
         type: 'BADGE',
         id: selectedBadge.badgeId || selectedBadge.id,
@@ -465,13 +522,20 @@ export const BadgeLicenceCenter: React.FC<{ currentUser?: UserContext }> = ({ cu
         firstName: selectedBadge.firstName,
         lastName: selectedBadge.lastName,
         dateOfBirth: selectedBadge.dateOfBirth,
-        activitySector: selectedBadge.activitySector,
+        activitySector: selectedBadge.sectorLabel || sector.label,
+        sectorCode: selectedBadge.sectorCode || sector.code,
+        sectorLabel: selectedBadge.sectorLabel || sector.label,
+        sectorBadgeTitle: selectedBadge.sectorBadgeTitle || sector.badgeTitle,
+        sectorColorHex: selectedBadge.sectorColorHex || sector.colorHex,
+        sectorTextColorHex: selectedBadge.sectorTextColorHex || sector.textColorHex,
         nin: selectedBadge.nin,
         licenseNumber: selectedBadge.licenseNumber,
         categories: selectedBadge.categories,
         commune: selectedBadge.commune,
         expiryDate: selectedBadge.expiryDate,
         photoUrl: currentPortraitUrl,
+        qrCodeDataUrl: selectedBadge.qrCodeDataUrl || null,
+        verificationUrl: selectedBadge.verificationUrl || null,
         signaturePreview: selectedBadge.signaturePreview,
         status: selectedBadge.status,
         isPaymentConfirmed: selectedBadge.canPrint && selectedBadge.isPaymentConfirmed,
@@ -1125,6 +1189,20 @@ export const BadgeLicenceCenter: React.FC<{ currentUser?: UserContext }> = ({ cu
                             <div className="text-[10px] font-mono text-slate-500">
                               Permis : {b.licenseNumber} (Cat. {b.categories})
                             </div>
+                            {(() => {
+                              const sec = resolveSectorConfig(b);
+                              return (
+                                <span
+                                  className="inline-block mt-1 px-2 py-0.5 rounded text-[9px] font-black uppercase tracking-wider shadow-2xs"
+                                  style={{
+                                    backgroundColor: b.sectorColorHex || sec.colorHex,
+                                    color: b.sectorTextColorHex || sec.textColorHex,
+                                  }}
+                                >
+                                  {b.sectorBadgeTitle || sec.badgeTitle}
+                                </span>
+                              );
+                            })()}
                           </td>
                           <td className="p-3">
                             <div className="flex items-center space-x-2.5">
@@ -1391,127 +1469,220 @@ export const BadgeLicenceCenter: React.FC<{ currentUser?: UserContext }> = ({ cu
             {activeTab === 'badges' ? (
               selectedBadge ? (
                 <>
-                  {/* CR80 Badge Visual Preview — Authentic Dark Executive Card */}
-                  <div
-                    className="aotuc-official-document relative w-full aspect-[85.6/53.98] rounded-xl p-3 shadow-2xl border flex flex-col justify-between overflow-hidden select-none"
-                    data-official-document="true"
-                    style={{
-                      backgroundColor: '#0B1E36',
-                      backgroundImage:
-                        'linear-gradient(135deg, #0B1E36 0%, #0F172A 50%, #0B1E36 100%)',
-                      borderColor: '#334155',
-                      color: '#FFFFFF',
-                      colorScheme: 'light',
-                    }}
-                  >
-                    {/* National Tricolor Top Stripe */}
-                    <div className="absolute top-0 left-0 right-0 h-1.5 flex z-10">
-                      <div className="flex-1" style={{ backgroundColor: '#CE1126' }} />
-                      <div className="flex-1" style={{ backgroundColor: '#FCD116' }} />
-                      <div className="flex-1" style={{ backgroundColor: '#009460' }} />
-                    </div>
+                  {/* CR80 Badge Visual Preview — Authentic Dark Executive Card with Official Sector Color & GRAND Sector Banner */}
+                  {(() => {
+                    const activeSector = resolveSectorConfig(selectedBadge);
+                    const sectorColor = selectedBadge.sectorColorHex || activeSector.colorHex;
+                    const sectorTextColor =
+                      selectedBadge.sectorTextColorHex || activeSector.textColorHex;
+                    const sectorTitle =
+                      selectedBadge.sectorBadgeTitle || activeSector.badgeTitle;
+                    const sectorLabel = selectedBadge.sectorLabel || activeSector.label;
 
-                    {/* Header */}
-                    <div className="flex items-center justify-between mt-1 border-b border-slate-700/60 pb-1">
-                      <div className="flex items-center space-x-1.5 min-w-0">
-                        <img
-                          src="/logo-guinee.png"
-                          alt="Guinée"
-                          className="w-5 h-5 rounded-full bg-white/10 p-0.5 object-contain flex-shrink-0"
-                        />
-                        <div className="leading-tight min-w-0">
-                          <div className="text-[6px] uppercase tracking-wider text-slate-300 font-bold truncate">
-                            RÉPUBLIQUE DE GUINÉE
-                          </div>
-                          <div className="text-[7.5px] font-black text-[#FCD116] tracking-wide truncate">
-                            AOTUC • CARTE PROFESSIONNELLE
-                          </div>
+                    return (
+                      <div
+                        className="aotuc-official-document relative w-full aspect-[85.6/53.98] rounded-xl p-2.5 shadow-2xl border-2 flex flex-col justify-between overflow-hidden select-none"
+                        data-official-document="true"
+                        style={{
+                          backgroundColor: '#0B1E36',
+                          backgroundImage:
+                            'linear-gradient(135deg, #0B1E36 0%, #0F172A 50%, #0B1E36 100%)',
+                          borderColor: sectorColor,
+                          color: '#FFFFFF',
+                          colorScheme: 'light',
+                        }}
+                      >
+                        {/* National Tricolor Top Stripe */}
+                        <div className="absolute top-0 left-0 right-0 h-1 flex z-10">
+                          <div className="flex-1" style={{ backgroundColor: '#CE1126' }} />
+                          <div className="flex-1" style={{ backgroundColor: '#FCD116' }} />
+                          <div className="flex-1" style={{ backgroundColor: '#009460' }} />
                         </div>
-                      </div>
 
-                      <img
-                        src="/aotuc-logo.png"
-                        alt="AOTUC"
-                        className="w-5 h-5 rounded-full bg-white p-0.5 object-contain border border-slate-600 shadow flex-shrink-0"
-                      />
-                    </div>
+                        {/* Header */}
+                        <div className="flex items-center justify-between mt-0.5 pb-1">
+                          <div className="flex items-center space-x-1.5 min-w-0">
+                            <img
+                              src="/logo-guinee.png"
+                              alt="Guinée"
+                              className="w-4.5 h-4.5 rounded-full bg-white/10 p-0.5 object-contain flex-shrink-0"
+                            />
+                            <div className="leading-tight min-w-0">
+                              <div className="text-[5.5px] uppercase tracking-wider text-slate-300 font-bold truncate">
+                                RÉPUBLIQUE DE GUINÉE • MINISTÈRE DES TRANSPORTS
+                              </div>
+                              <div className="text-[7px] font-black text-[#FCD116] tracking-wide truncate">
+                                AOTUC • CARTE PROFESSIONNELLE DE CONDUCTEUR
+                              </div>
+                            </div>
+                          </div>
 
-                    {/* Driver Body */}
-                    <div className="flex items-center space-x-2.5 my-auto">
-                      <div className="w-14 h-16 rounded bg-slate-800 border-2 border-slate-500 flex flex-col items-center justify-center text-slate-400 overflow-hidden shadow-inner flex-shrink-0">
-                        {currentPortraitUrl ? (
                           <img
-                            src={currentPortraitUrl}
-                            alt={selectedBadge.driverName}
-                            className="w-full h-full object-cover object-center"
+                            src="/aotuc-logo.png"
+                            alt="AOTUC"
+                            className="w-4.5 h-4.5 rounded-full bg-white p-0.5 object-contain border border-slate-600 shadow flex-shrink-0"
                           />
-                        ) : (
-                          <div className="flex flex-col items-center justify-center p-1 text-center">
-                            <User className="w-6 h-6 text-slate-400" />
-                            <span className="text-[5px] text-amber-300 font-bold leading-tight mt-0.5">
-                              AUCUNE PHOTO
+                        </div>
+
+                        {/* Priority GRAND Transport Sector Banner */}
+                        <div
+                          className="w-full py-0.5 px-2 rounded-md text-center font-black uppercase tracking-widest shadow-md border border-white/25 flex items-center justify-center"
+                          style={{
+                            backgroundColor: sectorColor,
+                            color: sectorTextColor,
+                          }}
+                        >
+                          <span
+                            className={`${
+                              sectorTitle.length > 18 ? 'text-[9.5px]' : 'text-[11.5px]'
+                            } font-black tracking-widest leading-tight`}
+                          >
+                            {sectorTitle}
+                          </span>
+                        </div>
+
+                        {/* Driver Body */}
+                        <div className="flex items-center space-x-2 my-auto py-0.5">
+                          <div
+                            className="w-13 h-15 rounded bg-slate-800 border-2 flex flex-col items-center justify-center text-slate-400 overflow-hidden shadow-inner flex-shrink-0"
+                            style={{ borderColor: sectorColor, width: '52px', height: '62px' }}
+                          >
+                            {currentPortraitUrl ? (
+                              <img
+                                src={currentPortraitUrl}
+                                alt={selectedBadge.driverName}
+                                className="w-full h-full object-cover object-center"
+                              />
+                            ) : (
+                              <div className="flex flex-col items-center justify-center p-1 text-center">
+                                <User className="w-5 h-5 text-slate-400" />
+                                <span className="text-[4.5px] text-amber-300 font-bold leading-tight mt-0.5">
+                                  AUCUNE PHOTO
+                                </span>
+                              </div>
+                            )}
+                          </div>
+
+                          <div className="flex-1 text-[8px] space-y-0.5 min-w-0">
+                            <div>
+                              <span className="text-slate-400 text-[6px] uppercase">
+                                CONDUCTEUR TITULAIRE
+                              </span>
+                              <div className="font-black text-white text-[9.5px] truncate leading-tight">
+                                {selectedBadge.firstName}{' '}
+                                <span className="text-[#FCD116]">{selectedBadge.lastName}</span>
+                              </div>
+                            </div>
+                            <div className="text-[#FCD116] font-mono font-bold text-[7.5px] truncate">
+                              N° {selectedBadge.badgeNumber}
+                            </div>
+                            <div className="text-slate-200 text-[7px] font-semibold truncate">
+                              Secteur : {sectorLabel}
+                            </div>
+                            <div className="text-slate-300 text-[6.5px] truncate">
+                              Permis : {selectedBadge.licenseNumber} (Cat.{' '}
+                              {selectedBadge.categories})
+                            </div>
+                            <div className="text-slate-300 text-[6.5px] truncate">
+                              Né(e) : {selectedBadge.dateOfBirth} •{' '}
+                              <span className="text-white font-semibold">
+                                {selectedBadge.commune}
+                              </span>
+                            </div>
+                          </div>
+
+                          {/* Scannable Ed25519 QR Code */}
+                          <div
+                            className="bg-white p-1 rounded-lg border-2 flex flex-col items-center justify-center flex-shrink-0 shadow-md"
+                            style={{ borderColor: sectorColor, width: '56px', height: '56px' }}
+                          >
+                            {selectedBadge.qrCodeDataUrl ? (
+                              <img
+                                src={selectedBadge.qrCodeDataUrl}
+                                alt="QR Code Ed25519"
+                                className="w-11 h-11 object-contain"
+                                style={{ width: '44px', height: '44px' }}
+                              />
+                            ) : (
+                              <QrCode className="w-9 h-9 text-slate-950" />
+                            )}
+                            <span className="text-[3.8px] font-bold text-slate-900 uppercase leading-none">
+                              {selectedBadge.hasIssuedBadge ? 'Ed25519' : 'APERÇU'}
                             </span>
                           </div>
-                        )}
-                      </div>
+                        </div>
 
-                      <div className="flex-1 text-[8.5px] space-y-0.5 min-w-0">
+                        {/* Footer / Validity and Security Stamp */}
                         <div>
-                          <span className="text-slate-400 text-[6.5px] uppercase">CONDUCTEUR</span>
-                          <div className="font-black text-white text-[10px] truncate leading-tight">
-                            {selectedBadge.firstName}{' '}
-                            <span className="text-[#FCD116]">{selectedBadge.lastName}</span>
+                          <div
+                            className="h-0.5 w-full mb-0.5 rounded-full"
+                            style={{ backgroundColor: sectorColor }}
+                          />
+                          <div className="flex items-center justify-between text-[7px]">
+                            <div className="text-slate-400">
+                              Expire :{' '}
+                              <span className="text-white font-mono font-bold">
+                                {selectedBadge.expiryDate}
+                              </span>
+                            </div>
+                            <div className="flex items-center space-x-1">
+                              {selectedBadge.badgeWorkflowStatus === 'VALIDE' ? (
+                                <span className="px-1.5 py-0.2 rounded text-[6px] font-bold bg-emerald-500/20 text-emerald-400 border border-emerald-500/30">
+                                  ✓ VALIDÉ & PAYÉ
+                                </span>
+                              ) : selectedBadge.badgeWorkflowStatus === 'REJETE' ? (
+                                <span className="px-1.5 py-0.2 rounded text-[6px] font-bold bg-rose-500/20 text-rose-400 border border-rose-500/30">
+                                  ✕ REJETÉ
+                                </span>
+                              ) : (
+                                <span className="px-1.5 py-0.2 rounded text-[6px] font-bold bg-amber-500/20 text-amber-300 border border-amber-500/30">
+                                  APERÇU AVANT VALIDATION
+                                </span>
+                              )}
+                            </div>
                           </div>
                         </div>
-                        <div className="text-emerald-400 font-mono font-bold text-[8px] truncate">
-                          N° {selectedBadge.badgeNumber}
-                        </div>
-                        <div className="text-slate-300 text-[7.5px] truncate">
-                          {selectedBadge.activitySector}
-                        </div>
-                        <div className="text-slate-300 text-[7px]">
-                          Né le :{' '}
-                          <span className="text-slate-100 font-semibold">
-                            {selectedBadge.dateOfBirth}
-                          </span>
-                        </div>
-                        <div className="text-slate-400 text-[6.5px] truncate">
-                          Permis : {selectedBadge.licenseNumber} • {selectedBadge.commune}
-                        </div>
                       </div>
+                    );
+                  })()}
 
-                      {/* Scannable QR Code */}
-                      <div className="w-12 h-12 bg-white p-1 rounded-lg border border-slate-700 flex flex-col items-center justify-center flex-shrink-0 shadow-md">
-                        <QrCode className="w-10 h-10 text-slate-950" />
-                        <span className="text-[4px] font-bold text-slate-900 uppercase">
-                          {selectedBadge.hasIssuedBadge ? 'Ed25519' : 'APERÇU'}
-                        </span>
-                      </div>
+                  {/* Official 6-Sector Color Scheme Selector Bar */}
+                  <div className="mt-3 p-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800/60 space-y-2">
+                    <div className="flex items-center justify-between">
+                      <span className="text-[10px] font-bold uppercase tracking-wider text-slate-700 dark:text-slate-300">
+                        Secteur Officiel du Chauffeur (Couleur CR80)
+                      </span>
+                      <span className="text-[10px] font-mono font-bold text-slate-500">
+                        {selectedBadge.sectorColorHex || resolveSectorConfig(selectedBadge).colorHex}
+                      </span>
                     </div>
-
-                    {/* Footer / Validity and Security Stamp */}
-                    <div className="flex items-center justify-between pt-1 border-t border-slate-700 text-[7.5px]">
-                      <div className="text-slate-400">
-                        Expire :{' '}
-                        <span className="text-white font-mono font-bold">
-                          {selectedBadge.expiryDate}
-                        </span>
-                      </div>
-                      <div className="flex items-center space-x-1">
-                        {selectedBadge.badgeWorkflowStatus === 'VALIDE' ? (
-                          <span className="px-1.5 py-0.5 rounded text-[6.5px] font-bold bg-emerald-500/20 text-emerald-400 border border-emerald-500/30">
-                            ✓ VALIDÉ & PAYÉ
-                          </span>
-                        ) : selectedBadge.badgeWorkflowStatus === 'REJETE' ? (
-                          <span className="px-1.5 py-0.5 rounded text-[6.5px] font-bold bg-rose-500/20 text-rose-400 border border-rose-500/30">
-                            ✕ REJETÉ
-                          </span>
-                        ) : (
-                          <span className="px-1.5 py-0.5 rounded text-[6.5px] font-bold bg-amber-500/20 text-amber-300 border border-amber-500/30">
-                            APERÇU AVANT VALIDATION
-                          </span>
-                        )}
-                      </div>
+                    <div className="grid grid-cols-2 sm:grid-cols-3 gap-1.5">
+                      {AOTUC_SECTOR_LIST.map((sec) => {
+                        const currentCode =
+                          selectedBadge.sectorCode || resolveSectorConfig(selectedBadge).code;
+                        const isActive = currentCode === sec.code;
+                        return (
+                          <button
+                            key={sec.code}
+                            type="button"
+                            disabled={isUpdatingSector}
+                            onClick={() => handleUpdateDriverSector(selectedBadge, sec.code)}
+                            className={`px-2 py-1.5 rounded-lg text-[9.5px] font-black uppercase tracking-wide flex items-center space-x-1.5 border transition cursor-pointer ${
+                              isActive
+                                ? 'ring-2 ring-offset-1 ring-slate-900 dark:ring-white shadow-sm'
+                                : 'opacity-80 hover:opacity-100'
+                            }`}
+                            style={{
+                              backgroundColor: sec.colorHex,
+                              color: sec.textColorHex,
+                              borderColor: sec.colorHex,
+                            }}
+                            title={`${sec.label} (${sec.colorName} ${sec.colorHex})`}
+                          >
+                            <span className="truncate">{sec.badgeTitle}</span>
+                          </button>
+                        );
+                      })}
                     </div>
                   </div>
 
@@ -1846,6 +2017,18 @@ export const BadgeLicenceCenter: React.FC<{ currentUser?: UserContext }> = ({ cu
               <ShieldCheck className="w-4 h-4 text-[#FCD116]" />
               <span>Vérifier Signature Cryptographique Hors-Ligne</span>
             </button>
+
+            {activeTab === 'badges' && selectedBadge && selectedBadge.hasIssuedBadge && (
+              <a
+                href={`/?verify=${encodeURIComponent(selectedBadge.signaturePreview)}`}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="w-full py-2 bg-emerald-700 hover:bg-emerald-800 text-white rounded-lg text-xs font-bold transition flex items-center justify-center space-x-2 cursor-pointer"
+              >
+                <ExternalLink className="w-4 h-4 text-[#FCD116]" />
+                <span>Ouvrir Fiche de Vérification QR (Scan Inspecteur)</span>
+              </a>
+            )}
 
             <button
               type="button"

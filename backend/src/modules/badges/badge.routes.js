@@ -8,6 +8,7 @@ const router = Router();
 // Public Key & Verification Endpoints (Accessible for mobile app synchronization)
 router.get('/public-keys', BadgeController.getPublicKeys);
 router.get('/revocations', BadgeController.getRevocations);
+router.get('/sectors', BadgeController.getSectorScheme);
 router.post('/verify', BadgeController.verifyQr);
 
 // Protected Management Endpoints
@@ -89,6 +90,31 @@ router.post(
     PERMISSIONS.USERS_UPDATE
   ),
   BadgeController.uploadDriverPortrait
+);
+
+// Update a driver's official transport sector (MOTO_TAXI, TAXI, MINIBUS_TAXI_COLLECTIF, BUS, TRANSPORT_INTERURBAIN, TRANSPORT_SPECIALISE)
+router.patch(
+  '/drivers/:id/sector',
+  requirePermissions(
+    PERMISSIONS.CREDENTIALS_ISSUE,
+    PERMISSIONS.APPLICATIONS_APPROVE_L2,
+    PERMISSIONS.DRIVERS_CREATE,
+    PERMISSIONS.DRIVERS_UPDATE,
+    PERMISSIONS.USERS_UPDATE
+  ),
+  BadgeController.updateDriverSector
+);
+
+router.post(
+  '/drivers/:id/sector',
+  requirePermissions(
+    PERMISSIONS.CREDENTIALS_ISSUE,
+    PERMISSIONS.APPLICATIONS_APPROVE_L2,
+    PERMISSIONS.DRIVERS_CREATE,
+    PERMISSIONS.DRIVERS_UPDATE,
+    PERMISSIONS.USERS_UPDATE
+  ),
+  BadgeController.updateDriverSector
 );
 
 // Confirm driver payment (Required before badge can be printed / issued)

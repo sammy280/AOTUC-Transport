@@ -249,6 +249,7 @@ model Driver {
   personId              String       @unique @map("person_id")
   drivingLicenseNumber  String       @unique @map("driving_license_number")
   licenseCategory       String       @default("B") @map("license_category") // e.g., "B", "C", "D"
+  transportSector       String?      @map("transport_sector") // Official AOTUC sector: MOTO_TAXI, TAXI, MINIBUS_TAXI_COLLECTIF, BUS, TRANSPORT_INTERURBAIN, TRANSPORT_SPECIALISE
   licenseExpirationDate DateTime     @map("license_expiration_date")
   status                DriverStatus @default(EN_ATTENTE_VALIDATION)
   isPaymentConfirmed    Boolean      @default(true) @map("is_payment_confirmed")

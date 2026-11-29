@@ -27,6 +27,7 @@ import {
 } from 'lucide-react';
 import { UserContext } from '../../types';
 import { buildApiUrl, getStoredAuthToken, getStoredAuthUser, parseApiResponse } from '../../utils/api';
+import { AOTUC_SECTOR_LIST, TransportSectorCode } from '../../utils/sectorColors';
 import { CONAKRY_COMMUNES } from '../../config/communes';
 import {
   saveOfflineDraft,
@@ -255,6 +256,8 @@ export const RegistrationDesk: React.FC<RegistrationDeskProps> = ({ currentUser 
   const [driverEmergencyRelation, setDriverEmergencyRelation] = useState('Famille');
   const [driverLicense, setDriverLicense] = useState('');
   const [driverLicenseCat, setDriverLicenseCat] = useState<'A' | 'B' | 'C' | 'C1' | 'D' | 'E'>('B');
+  const [driverTransportSector, setDriverTransportSector] =
+    useState<TransportSectorCode>('TAXI');
   const [driverLicenseExp, setDriverLicenseExp] = useState('2029-12-31');
   const [driverAddress, setDriverAddress] = useState('');
   const [driverCommune, setDriverCommune] = useState(lockedCommune);
@@ -929,6 +932,7 @@ export const RegistrationDesk: React.FC<RegistrationDeskProps> = ({ currentUser 
       emergencyContactRelation: driverEmergencyRelation || null,
       drivingLicenseNumber: trimmedLicense,
       licenseCategory: driverLicenseCat,
+      transportSector: driverTransportSector,
       licenseExpirationDate: driverLicenseExp,
       address: driverAddress.trim() || null,
       commune: isCommuneLocked ? lockedCommune : driverCommune,
@@ -1796,6 +1800,37 @@ export const RegistrationDesk: React.FC<RegistrationDeskProps> = ({ currentUser 
                       ))}
                     </select>
                   )}
+                </div>
+              </div>
+
+              {/* Official Transport Sector Selection (Determines CR80 Badge Color & GRAND Title) */}
+              <div>
+                <label className="block text-xs font-bold text-slate-700 uppercase mb-1">
+                  Secteur de Transport Officiel AOTUC (Couleur Badge CR80) *
+                </label>
+                <div className="grid grid-cols-2 sm:grid-cols-3 gap-1.5">
+                  {AOTUC_SECTOR_LIST.map((sec) => {
+                    const isSelected = driverTransportSector === sec.code;
+                    return (
+                      <button
+                        key={sec.code}
+                        type="button"
+                        onClick={() => setDriverTransportSector(sec.code)}
+                        className={`px-2.5 py-2 rounded-lg text-[10px] font-black uppercase tracking-wider flex items-center justify-center text-center border transition cursor-pointer ${
+                          isSelected
+                            ? 'ring-2 ring-offset-1 ring-slate-900 shadow-md'
+                            : 'opacity-80 hover:opacity-100'
+                        }`}
+                        style={{
+                          backgroundColor: sec.colorHex,
+                          color: sec.textColorHex,
+                          borderColor: sec.colorHex,
+                        }}
+                      >
+                        <span className="truncate">{sec.badgeTitle}</span>
+                      </button>
+                    );
+                  })}
                 </div>
               </div>
 

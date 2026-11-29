@@ -180,7 +180,7 @@ describe('Milestone 4 — Badges, Licences & Asymmetric Ed25519 Cryptography', (
   });
 
   describe('4. End-to-End Chauffeur Enrolment, Dossier Approval, Badge Visibility, Validation, Payment Gate & Rejection Workflow', () => {
-    jest.setTimeout(45000);
+    jest.setTimeout(120000);
 
     const suffix = Date.now().toString().slice(-6);
     let matotoCommune;
@@ -446,7 +446,112 @@ describe('Milestone 4 — Badges, Licences & Asymmetric Ed25519 Cryptography', (
       expect(pdfWithPhotoRes.body.length).toBeGreaterThan(noPhotoPdfSize + 10000);
     });
 
-    it('Step 7: Enforces mandatory explanation when rejecting a badge and persists rejection history', async () => {
+    it('Step 6b: Verifies all 6 approved transport sectors (color hex, GRAND title, portrait photo, QR scan verification sheet, and CR80 PDF)', async () => {
+      const expectedSectors = [
+        { code: 'MOTO_TAXI', badgeTitle: 'MOTO-TAXI', colorHex: '#E5B323' },
+        { code: 'TAXI', badgeTitle: 'TAXI', colorHex: '#E87524' },
+        {
+          code: 'MINIBUS_TAXI_COLLECTIF',
+          badgeTitle: 'MINIBUS / TAXI COLLECTIF',
+          colorHex: '#2878B8',
+        },
+        { code: 'BUS', badgeTitle: 'BUS', colorHex: '#25834A' },
+        {
+          code: 'TRANSPORT_INTERURBAIN',
+          badgeTitle: 'TRANSPORT INTERURBAIN',
+          colorHex: '#7046A0',
+        },
+        {
+          code: 'TRANSPORT_SPECIALISE',
+          badgeTitle: 'TRANSPORT SPÉCIALISÉ',
+          colorHex: '#B73535',
+        },
+      ];
+
+      // Check centralized GET /api/v1/badges/sectors endpoint
+      const schemeRes = await request(app).get('/api/v1/badges/sectors');
+      expect(schemeRes.status).toBe(200);
+      expect(schemeRes.body.data.length).toBe(6);
+
+      for (const expected of expectedSectors) {
+        const updateSecRes = await request(app)
+          .patch(`/api/v1/badges/drivers/${enrolledDriverId}/sector`)
+          .set('Authorization', `Bearer ${realDirectorToken}`)
+          .send({ transportSector: expected.code });
+
+        expect(updateSecRes.status).toBe(200);
+        const rec = updateSecRes.body.data;
+        expect(rec.sectorCode).toBe(expected.code);
+        expect(rec.sectorBadgeTitle).toBe(expected.badgeTitle);
+        expect(rec.sectorColorHex).toBe(expected.colorHex);
+        expect(rec.hasPhoto).toBe(true);
+        expect(rec.qrCodeDataUrl).toMatch(/^data:image\/png;base64,/);
+        expect(rec.verificationUrl).toContain('?verify=AOTUC1.');
+
+        // Scan the QR code via its verificationUrl on the public inspector endpoint
+        const scanRes = await request(app)
+          .post('/api/v1/verification/verify')
+          .send({ qrPayload: rec.verificationUrl });
+
+        expect(scanRes.status).toBe(200);
+        expect(scanRes.body.status).toBe('VALID');
+        expect(scanRes.body.badgeStatus).toBe('BADGE VALIDE');
+        expect(scanRes.body.driverName).toBe(`Souleymane BadgeTest_${suffix}`);
+        expect(scanRes.body.badgeNumber).toBe(rec.badgeNumber);
+        expect(scanRes.body.sectorCode).toBe(expected.code);
+        expect(scanRes.body.sectorBadgeTitle).toBe(expected.badgeTitle);
+        expect(scanRes.body.sectorColorHex).toBe(expected.colorHex);
+        expect(scanRes.body.licenseNumber).toBe(`PC-BDG-${suffix}`);
+        expect(scanRes.body.hasPhoto).toBe(true);
+        expect(scanRes.body.photoDataUrl).toMatch(/^data:image\/png;base64,/);
+        // Must NEVER expose sensitive personal fields (NIN, personal phone, emergency phone)
+        expect(scanRes.body).not.toHaveProperty('nin');
+        expect(scanRes.body).not.toHaveProperty('phoneNumber');
+        expect(scanRes.body).not.toHaveProperty('emergencyContactPhone');
+
+        // Verify PDF generation includes sector metadata and embedded photo
+        const pdfRes = await request(app)
+          .get(`/api/v1/badges/${issuedBadgeId}/pdf`)
+          .set('Authorization', `Bearer ${realDirectorToken}`);
+        expect(pdfRes.status).toBe(200);
+        const pdfStr = pdfRes.body.toString('latin1');
+        expect(pdfStr).toContain(expected.colorHex);
+      }
+    });
+
+    it('Step 6c: Rejects tampered QR codes as BADGE INVALIDE OU INTROUVABLE and flags suspended badges as BADGE SUSPENDU', async () => {
+      const detailRes = await request(app)
+        .get(`/api/v1/badges/drivers/${enrolledDriverId}`)
+        .set('Authorization', `Bearer ${realDirectorToken}`);
+      const validQr = detailRes.body.data.signaturePreview;
+
+      // 1. Tamper with the signed QR payload (change 1 character in target driverId)
+      const tamperedQr = validQr.replace(enrolledDriverId.slice(0, 6), '000000');
+      const tamperedScan = await request(app)
+        .post('/api/v1/verification/verify')
+        .send({ qrPayload: tamperedQr });
+      expect(tamperedScan.status).toBe(200);
+      expect(tamperedScan.body.isAuthentic).toBe(false);
+      expect(tamperedScan.body.status).toBe('INVALID_SIGNATURE');
+      expect(tamperedScan.body.badgeStatus).toBe('BADGE INVALIDE OU INTROUVABLE');
+
+      // 2. Suspend the badge and verify QR scan reports BADGE SUSPENDU
+      const suspendRes = await request(app)
+        .post(`/api/v1/badges/${issuedBadgeId}/suspend`)
+        .set('Authorization', `Bearer ${realDirectorToken}`)
+        .send({ reason: 'Contrôle technique périodique en attente de régularisation.' });
+      expect(suspendRes.status).toBe(200);
+
+      const suspendedScan = await request(app)
+        .post('/api/v1/verification/verify')
+        .send({ qrPayload: validQr });
+      expect(suspendedScan.status).toBe(200);
+      expect(suspendedScan.body.status).toBe('SUSPENDED');
+      expect(suspendedScan.body.badgeStatus).toBe('BADGE SUSPENDU');
+      expect(suspendedScan.body.revocationReason).toContain('Contrôle technique périodique');
+    });
+
+    it('Step 7: Enforces mandatory explanation when rejecting a badge and reports BADGE RÉVOQUÉ on QR scan', async () => {
       const missingReasonRes = await request(app)
         .post(`/api/v1/badges/drivers/${enrolledDriverId}/reject`)
         .set('Authorization', `Bearer ${realChefToken}`)
@@ -463,6 +568,15 @@ describe('Milestone 4 — Badges, Licences & Asymmetric Ed25519 Cryptography', (
       expect(validRejectRes.body.data.badgeWorkflowStatus).toBe('REJETE');
       expect(validRejectRes.body.data.canPrint).toBe(false);
       expect(validRejectRes.body.data.rejectionReason).toContain('Anomalie constatée');
+
+      // Verify QR scan by badge number or QR payload now reports BADGE RÉVOQUÉ
+      const revokedScan = await request(app)
+        .post('/api/v1/verification/verify')
+        .send({ qrPayload: validRejectRes.body.data.badgeNumber });
+      expect(revokedScan.status).toBe(200);
+      expect(revokedScan.body.status).toBe('REVOKED');
+      expect(revokedScan.body.badgeStatus).toBe('BADGE RÉVOQUÉ');
+      expect(revokedScan.body.revocationReason).toContain('Anomalie constatée');
     });
   });
 });

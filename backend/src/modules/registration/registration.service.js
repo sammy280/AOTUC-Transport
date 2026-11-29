@@ -3,6 +3,7 @@ import prisma from '../../utils/prisma.js';
 import { AppError } from '../../middlewares/errorHandler.js';
 import DocumentStorageService from '../../services/documentStorageService.js';
 import { normalizeGuineanPhone } from './registration.schemas.js';
+import { matchTransportSector, resolveDriverTransportSector } from '../../config/sectorColors.js';
 
 const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
@@ -274,11 +275,16 @@ export class RegistrationService {
         personId = newPerson.id;
       }
 
+      const matchedSector = data.transportSector
+        ? matchTransportSector(data.transportSector)
+        : null;
+
       const driver = await tx.driver.create({
         data: {
           personId,
           drivingLicenseNumber: cleanedLicense,
           licenseCategory: data.licenseCategory || 'B',
+          transportSector: matchedSector ? matchedSector.code : null,
           licenseExpirationDate: new Date(data.licenseExpirationDate),
           status: 'EN_ATTENTE_VALIDATION',
           emergencyContactName: data.emergencyContactName ? data.emergencyContactName.trim() : null,
@@ -1230,6 +1236,10 @@ export class RegistrationService {
     const driverUpdate = {};
     if (data.unionId !== undefined) driverUpdate.unionId = data.unionId || null;
     if (data.licenseCategory !== undefined) driverUpdate.licenseCategory = data.licenseCategory;
+    if (data.transportSector !== undefined) {
+      const matched = data.transportSector ? matchTransportSector(data.transportSector) : null;
+      driverUpdate.transportSector = matched ? matched.code : null;
+    }
     if (data.licenseExpirationDate !== undefined) driverUpdate.licenseExpirationDate = new Date(data.licenseExpirationDate);
     if (data.emergencyContactName !== undefined) driverUpdate.emergencyContactName = data.emergencyContactName ? data.emergencyContactName.trim() : null;
     if (data.emergencyContactPhone !== undefined) driverUpdate.emergencyContactPhone = data.emergencyContactPhone ? normalizeGuineanPhone(data.emergencyContactPhone) : null;

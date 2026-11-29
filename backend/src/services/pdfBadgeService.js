@@ -4,6 +4,7 @@ import path from 'path';
 import fs from 'fs';
 import { fileURLToPath } from 'url';
 import { AOTUC_BRANDING } from '../config/branding.js';
+import { resolveDriverTransportSector } from '../config/sectorColors.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -20,15 +21,31 @@ export class PdfBadgeService {
     driverName = 'Abdoulaye Bah',
     licenseNumber = 'PC-GN-2015-8841',
     category = 'B, C1',
+    commune = 'Conakry',
+    sectorCode = null,
+    sectorLabel = null,
+    sectorBadgeTitle = null,
+    sectorColorHex = null,
+    sectorTextColorHex = null,
     expiresAt = new Date('2028-02-15'),
     qrPayload = 'AOTUC1.ed25519_2026_01.bdg-001.BADGE.DRIVER_Bah',
     photoBuffer = null,
   }) {
+    const resolvedSector = resolveDriverTransportSector({
+      transportSector: sectorCode || sectorBadgeTitle || sectorLabel,
+      licenseCategory: category,
+    });
+
+    const activeColorHex = sectorColorHex || resolvedSector.colorHex;
+    const activeTextColorHex = sectorTextColorHex || resolvedSector.textColorHex;
+    const activeBadgeTitle = sectorBadgeTitle || resolvedSector.badgeTitle;
+    const activeSectorLabel = sectorLabel || resolvedSector.label;
+
     // Generate QR code data buffer
     const qrBuffer = await QRCode.toBuffer(qrPayload, {
       errorCorrectionLevel: 'M',
       margin: 1,
-      width: 120,
+      width: 160,
       color: { dark: '#000000', light: '#FFFFFF' },
     });
 
@@ -36,10 +53,12 @@ export class PdfBadgeService {
       // CR80 dimensions: 242.65pt x 153pt (85.6mm x 53.98mm)
       const doc = new PDFDocument({
         size: [242.65, 153],
-        margins: { top: 6, bottom: 6, left: 8, right: 8 },
+        margins: { top: 4, bottom: 4, left: 6, right: 6 },
         info: {
           Title: `AOTUC-Badge-${badgeNumber}`,
-          Author: 'AOTUC Guinée',
+          Author: 'AOTUC Guinee',
+          Subject: `Secteur: ${resolvedSector.code} (${activeColorHex})`,
+          Keywords: `AOTUC ${badgeNumber} ${resolvedSector.code} ${activeColorHex}`,
         },
       });
 
@@ -48,29 +67,58 @@ export class PdfBadgeService {
       doc.on('end', () => resolve(Buffer.concat(buffers)));
       doc.on('error', reject);
 
-      // --- RECTO (FRONT) ---
-      // 1. Guinea Flag Tricolor Top Stripe
-      doc.rect(0, 0, 80.88, 4).fill('#CE1126');
-      doc.rect(80.88, 0, 80.88, 4).fill('#FCD116');
-      doc.rect(161.76, 0, 80.89, 4).fill('#009460');
+      // --- RECTO (FRONT) — Executive Dark Slate-Navy with Official Sector Color Banner ---
+      doc.rect(0, 0, 242.65, 153).fill('#0B1E36');
 
-      // 2. Header
+      // 1. Guinea Flag Tricolor Top Stripe
+      doc.rect(0, 0, 80.88, 3.5).fill('#CE1126');
+      doc.rect(80.88, 0, 80.88, 3.5).fill('#FCD116');
+      doc.rect(161.76, 0, 80.89, 3.5).fill('#009460');
+
+      // 2. Header with Official Logos
       if (fs.existsSync(OFFICIAL_LOGO_PATH)) {
         try {
-          doc.image(OFFICIAL_LOGO_PATH, 10, 6, { width: 15, height: 15 });
+          doc.image(OFFICIAL_LOGO_PATH, 8, 5, { width: 14, height: 14 });
+          doc.image(OFFICIAL_LOGO_PATH, 220.65, 5, { width: 14, height: 14 });
         } catch (_) {}
       }
 
-      doc.fontSize(5.5).font('Helvetica-Bold').fillColor('#0B1E36')
-        .text('RÉPUBLIQUE DE GUINÉE • MINISTÈRE DES TRANSPORTS', 8, 8, { align: 'center', width: 226.65 });
-      doc.fontSize(6.5).font('Helvetica-Bold').fillColor('#CE1126')
-        .text('AOTUC — CARTE PROFESSIONNELLE DE CONDUCTEUR', 8, 15, { align: 'center', width: 226.65 });
+      doc
+        .fontSize(4.8)
+        .font('Helvetica-Bold')
+        .fillColor('#CBD5E1')
+        .text('RÉPUBLIQUE DE GUINÉE • MINISTÈRE DES TRANSPORTS', 24, 6, {
+          align: 'center',
+          width: 194.65,
+        });
+      doc
+        .fontSize(6)
+        .font('Helvetica-Bold')
+        .fillColor('#FCD116')
+        .text('AOTUC — CARTE PROFESSIONNELLE DE CONDUCTEUR', 24, 12.5, {
+          align: 'center',
+          width: 194.65,
+        });
 
-      // Subtle dividing line
-      doc.moveTo(8, 24).lineTo(234.65, 24).strokeColor('#E2E8F0').lineWidth(0.5).stroke();
+      // 3. Priority GRAND Transport Sector Banner (Approved Sector Color)
+      doc
+        .roundedRect(8, 21.5, 226.65, 16.5, 3)
+        .fillAndStroke(activeColorHex, '#FFFFFF');
 
-      // 3. Photo Box (Left) — Embed real chauffeur portrait photo when available
-      doc.rect(8, 28, 52, 65).fillAndStroke('#F1F5F9', '#CBD5E1');
+      const titleFontSize = activeBadgeTitle.length > 18 ? 8.2 : 9.8;
+      const titleY = activeBadgeTitle.length > 18 ? 25.5 : 24.8;
+      doc
+        .fontSize(titleFontSize)
+        .font('Helvetica-Bold')
+        .fillColor(activeTextColorHex)
+        .text(activeBadgeTitle, 8, titleY, {
+          align: 'center',
+          width: 226.65,
+          characterSpacing: 0.6,
+        });
+
+      // 4. Photo Box (Left) — Framed in Approved Sector Color
+      doc.rect(8, 42, 52, 64).fillAndStroke('#1E293B', activeColorHex);
       let photoRendered = false;
       if (photoBuffer) {
         try {
@@ -85,14 +133,14 @@ export class PdfBadgeService {
             const openedImg = doc.openImage(imgInput);
             if (openedImg && openedImg.width > 0 && openedImg.height > 0) {
               doc.save();
-              doc.rect(8, 28, 52, 65).clip();
-              doc.image(openedImg, 8, 28, {
-                cover: [52, 65],
+              doc.rect(8, 42, 52, 64).clip();
+              doc.image(openedImg, 8, 42, {
+                cover: [52, 64],
                 align: 'center',
                 valign: 'center',
               });
               doc.restore();
-              doc.rect(8, 28, 52, 65).strokeColor('#CBD5E1').lineWidth(0.8).stroke();
+              doc.rect(8, 42, 52, 64).strokeColor(activeColorHex).lineWidth(1.5).stroke();
               photoRendered = true;
             }
           }
@@ -102,56 +150,204 @@ export class PdfBadgeService {
       }
 
       if (!photoRendered) {
-        doc.fontSize(5.5).font('Helvetica-Bold').fillColor('#64748B').text('AUCUNE\nPHOTO', 8, 52, { align: 'center', width: 52 });
+        doc
+          .fontSize(5)
+          .font('Helvetica-Bold')
+          .fillColor('#94A3B8')
+          .text('AUCUNE\nPHOTO', 8, 68, { align: 'center', width: 52 });
       }
 
-      // 4. Details (Center)
-      const leftCol = 66;
-      doc.fontSize(5).font('Helvetica-Bold').fillColor('#64748B').text('NOM & PRÉNOM', leftCol, 28);
-      doc.fontSize(7.5).font('Helvetica-Bold').fillColor('#0F172A').text(driverName.toUpperCase(), leftCol, 34, { width: 100 });
+      // Commune Pill under Photo
+      doc.roundedRect(8, 109, 52, 11, 2).fill('#1E293B');
+      doc
+        .fontSize(4.8)
+        .font('Helvetica-Bold')
+        .fillColor('#F8FAFC')
+        .text(String(commune || 'CONAKRY').toUpperCase(), 8, 112.5, {
+          align: 'center',
+          width: 52,
+        });
 
-      doc.fontSize(5).font('Helvetica-Bold').fillColor('#64748B').text('N° DE BADGE', leftCol, 48);
-      doc.fontSize(8).font('Helvetica-Bold').fillColor('#0B1E36').text(badgeNumber, leftCol, 54);
+      // 5. Chauffeur Details (Center Column)
+      const leftCol = 65;
+      const centerWidth = 103;
 
-      doc.fontSize(5).font('Helvetica-Bold').fillColor('#64748B').text('PERMIS DE CONDUIRE', leftCol, 66);
-      doc.fontSize(6.5).font('Helvetica').fillColor('#0F172A').text(`Cat. ${category} • N° ${licenseNumber}`, leftCol, 72);
+      doc
+        .fontSize(4.5)
+        .font('Helvetica-Bold')
+        .fillColor('#94A3B8')
+        .text('NOM & PRÉNOM DU CONDUCTEUR', leftCol, 42);
+      doc
+        .fontSize(7.4)
+        .font('Helvetica-Bold')
+        .fillColor('#FFFFFF')
+        .text(driverName.toUpperCase(), leftCol, 48, {
+          width: centerWidth,
+          lineBreak: false,
+          ellipsis: true,
+        });
 
-      doc.fontSize(5).font('Helvetica-Bold').fillColor('#64748B').text('VALIDE JUSQU AU', leftCol, 82);
+      doc
+        .fontSize(4.5)
+        .font('Helvetica-Bold')
+        .fillColor('#94A3B8')
+        .text('N° DE BADGE OFFICIEL', leftCol, 59.5);
+      doc
+        .fontSize(7.5)
+        .font('Helvetica-Bold')
+        .fillColor('#FCD116')
+        .text(badgeNumber, leftCol, 65.5);
+
+      doc
+        .fontSize(4.5)
+        .font('Helvetica-Bold')
+        .fillColor('#94A3B8')
+        .text('PERMIS DE CONDUIRE & CATÉGORIE', leftCol, 76.5);
+      doc
+        .fontSize(5.8)
+        .font('Helvetica-Bold')
+        .fillColor('#F8FAFC')
+        .text(`N° ${licenseNumber} • Cat. ${category}`, leftCol, 82.5, {
+          width: centerWidth,
+          lineBreak: false,
+          ellipsis: true,
+        });
+
+      doc
+        .fontSize(4.5)
+        .font('Helvetica-Bold')
+        .fillColor('#94A3B8')
+        .text('SECTEUR OFFICIEL', leftCol, 92.5);
+      doc
+        .fontSize(5.8)
+        .font('Helvetica-Bold')
+        .fillColor('#E2E8F0')
+        .text(activeSectorLabel.toUpperCase(), leftCol, 98.5, {
+          width: centerWidth,
+          lineBreak: false,
+          ellipsis: true,
+        });
+
       const expDate = new Date(expiresAt).toLocaleDateString('fr-FR');
-      doc.fontSize(7).font('Helvetica-Bold').fillColor('#009460').text(expDate, leftCol, 88);
+      doc
+        .fontSize(5.5)
+        .font('Helvetica-Bold')
+        .fillColor('#34D399')
+        .text(`VALIDE JUSQU'AU : ${expDate}`, leftCol, 110);
 
-      // 5. Scannable QR Code (Right)
-      doc.image(qrBuffer, 172, 28, { width: 62, height: 62 });
-      doc.fontSize(4).font('Helvetica').fillColor('#64748B')
-        .text('Scannable Hors-Ligne', 172, 92, { align: 'center', width: 62 });
+      // 6. Scannable Ed25519 QR Code (Right Column)
+      doc
+        .roundedRect(172.5, 41.5, 62, 62, 3)
+        .fillAndStroke('#FFFFFF', activeColorHex);
+      doc.image(qrBuffer, 174.5, 43.5, { width: 58, height: 58 });
+      doc
+        .fontSize(4.3)
+        .font('Helvetica-Bold')
+        .fillColor('#FCD116')
+        .text('SCAN CONTRÔLE QR', 172.5, 106, { align: 'center', width: 62 });
+      doc
+        .fontSize(3.8)
+        .font('Helvetica')
+        .fillColor('#CBD5E1')
+        .text('Vérification Ed25519', 172.5, 112, { align: 'center', width: 62 });
 
-      // 6. Security Footer Bar
-      doc.rect(0, 145, 242.65, 8).fill('#0B1E36');
-      doc.fontSize(4.5).font('Helvetica').fillColor('#FFFFFF')
-        .text('Titulaire autorisé au transport public urbain dans la Région Spéciale de Conakry', 0, 147, { align: 'center', width: 242.65 });
+      // 7. Bottom Sector Color Bar & Security Footer
+      doc.rect(0, 139, 242.65, 3).fill(activeColorHex);
+      doc.rect(0, 142, 242.65, 11).fill('#061121');
+      doc
+        .fontSize(4.3)
+        .font('Helvetica-Bold')
+        .fillColor('#FFFFFF')
+        .text(
+          `AOTUC • SECTEUR ${activeBadgeTitle} (${activeColorHex}) • CERTIFIÉ RFC 8032 Ed25519`,
+          0,
+          145,
+          { align: 'center', width: 242.65 }
+        );
 
       // --- VERSO (BACK) ---
       doc.addPage();
-      doc.rect(0, 0, 242.65, 153).fill('#F8FAFC');
+      doc.rect(0, 0, 242.65, 153).fill('#0B1E36');
+      doc.rect(0, 0, 242.65, 5).fill(activeColorHex);
 
-      doc.fontSize(6).font('Helvetica-Bold').fillColor('#0B1E36')
-        .text('CONDITIONS D UTILISATION RÉGLEMENTAIRES', 8, 12, { align: 'center', width: 226.65 });
+      doc
+        .fontSize(6)
+        .font('Helvetica-Bold')
+        .fillColor('#FCD116')
+        .text('CONDITIONS D UTILISATION & CONTRÔLE RÉGLEMENTAIRE', 8, 11, {
+          align: 'center',
+          width: 226.65,
+        });
 
-      doc.fontSize(5).font('Helvetica').fillColor('#334155')
-        .text('1. Cette carte est strictement personnelle, incessible et demeure la propriété de l AOTUC.', 12, 26, { width: 218 });
-      doc.text('2. Le conducteur doit obligatoirement la porter de manière visible durant l exercice de son activité.', 12, 38, { width: 218 });
-      doc.text('3. Tout badge suspendu, falsifié ou expiré entraîne l immobilisation immédiate du véhicule.', 12, 50, { width: 218 });
-      doc.text('4. En cas de perte ou de vol, aviser sans délai l AOTUC et les autorités de police.', 12, 62, { width: 218 });
+      doc.roundedRect(12, 21, 218.65, 13, 2).fill(activeColorHex);
+      doc
+        .fontSize(6.5)
+        .font('Helvetica-Bold')
+        .fillColor(activeTextColorHex)
+        .text(`SECTEUR AUTORISÉ : ${activeBadgeTitle}`, 12, 24.5, {
+          align: 'center',
+          width: 218.65,
+        });
+
+      doc
+        .fontSize(4.8)
+        .font('Helvetica')
+        .fillColor('#E2E8F0')
+        .text(
+          '1. Cette carte professionnelle est strictement personnelle, incessible et demeure la propriété de l AOTUC.',
+          12,
+          39,
+          { width: 218 }
+        );
+      doc.text(
+        '2. Le conducteur doit la présenter à toute réquisition des agents de contrôle AOTUC et de la Police Routière.',
+        12,
+        50,
+        { width: 218 }
+      );
+      doc.text(
+        '3. La couleur et la mention du secteur identifient la catégorie officielle de transport autorisée.',
+        12,
+        61,
+        { width: 218 }
+      );
+      doc.text(
+        '4. Le scan du QR code Ed25519 permet de contrôler en temps réel la validité, la révocation ou la suspension.',
+        12,
+        72,
+        { width: 218 }
+      );
 
       // Verification seal box
-      doc.rect(12, 80, 218, 55).strokeColor('#CBD5E1').lineWidth(0.5).stroke();
-      doc.fontSize(5.5).font('Helvetica-Bold').fillColor('#0F172A')
-        .text('SIGNATURE DE L AUTORITÉ ÉMETTRICE', 12, 86, { align: 'center', width: 218 });
-      doc.fontSize(5).font('Helvetica').fillColor('#64748B')
-        .text('Directeur Général de l AOTUC', 12, 94, { align: 'center', width: 218 });
-      doc.fontSize(4.5).font('Helvetica-Oblique').fillColor('#94A3B8')
-        .text('[Signature Électronique Certifiée & Sceau République]', 12, 118, { align: 'center', width: 218 });
+      doc.roundedRect(12, 88, 218.65, 48, 3).strokeColor(activeColorHex).lineWidth(0.8).stroke();
+      doc
+        .fontSize(5.5)
+        .font('Helvetica-Bold')
+        .fillColor('#FFFFFF')
+        .text('AUTORITÉ ÉMETTRICE — DIRECTION GÉNÉRALE DE L AOTUC', 12, 94, {
+          align: 'center',
+          width: 218.65,
+        });
+      doc
+        .fontSize(4.8)
+        .font('Helvetica')
+        .fillColor('#CBD5E1')
+        .text(`N° Badge : ${badgeNumber} • Titulaire : ${driverName}`, 12, 104, {
+          align: 'center',
+          width: 218.65,
+        });
+      doc
+        .fontSize(4.5)
+        .font('Helvetica-Oblique')
+        .fillColor('#FCD116')
+        .text(
+          '[Signature Cryptographique Certifiée Ed25519 & Sceau Officiel République de Guinée]',
+          12,
+          120,
+          { align: 'center', width: 218.65 }
+        );
 
+      doc.rect(0, 145, 242.65, 8).fill(activeColorHex);
       doc.end();
     });
   }

@@ -10,6 +10,7 @@ import {
   ShieldCheck,
   AlertTriangle,
 } from 'lucide-react';
+import { resolveSectorConfig } from '../../utils/sectorColors';
 
 export interface PrintableBadgeData {
   type: 'BADGE';
@@ -20,6 +21,11 @@ export interface PrintableBadgeData {
   lastName?: string;
   dateOfBirth?: string;
   activitySector?: string;
+  sectorCode?: string;
+  sectorLabel?: string;
+  sectorBadgeTitle?: string;
+  sectorColorHex?: string;
+  sectorTextColorHex?: string;
   registrationNumber?: string;
   nin: string;
   licenseNumber: string;
@@ -27,6 +33,8 @@ export interface PrintableBadgeData {
   commune: string;
   expiryDate: string;
   photoUrl?: string | null;
+  qrCodeDataUrl?: string | null;
+  verificationUrl?: string | null;
   signaturePreview: string;
   status: string;
   isPaymentConfirmed?: boolean;
@@ -435,8 +443,13 @@ function renderBadgeRecto(badge: PrintableBadgeData, isPrintMode = false) {
   const firstName = badge.firstName || parsedParts[0] || '';
   const lastName = badge.lastName || parsedParts.slice(1).join(' ') || '';
   const dateOfBirth = badge.dateOfBirth || '12/04/1988';
-  const activitySector = badge.activitySector || 'Transport Urbain — Taxi / Magbana';
   const regNumber = badge.registrationNumber || badge.badgeNumber;
+
+  const sector = resolveSectorConfig(badge);
+  const sectorColor = badge.sectorColorHex || sector.colorHex;
+  const sectorTextColor = badge.sectorTextColorHex || sector.textColorHex;
+  const sectorTitle = badge.sectorBadgeTitle || sector.badgeTitle;
+  const sectorLabel = badge.sectorLabel || sector.label;
 
   return (
     <div
@@ -447,32 +460,32 @@ function renderBadgeRecto(badge: PrintableBadgeData, isPrintMode = false) {
         backgroundColor: '#0B1E36',
         backgroundImage: 'linear-gradient(135deg, #0B1E36 0%, #0F172A 50%, #0B1E36 100%)',
         color: '#FFFFFF',
-        borderColor: '#334155',
-        borderWidth: '1px',
+        borderColor: sectorColor,
+        borderWidth: '1.5px',
         WebkitPrintColorAdjust: 'exact',
         printColorAdjust: 'exact',
       }}
     >
       {/* National Tricolor Top Stripe (Guinea Flag: Red, Yellow, Green) */}
-      <div className="h-1.5 flex w-full">
+      <div className="h-1 flex w-full">
         <div className="flex-1" style={{ backgroundColor: '#CE1126' }} />
         <div className="flex-1" style={{ backgroundColor: '#FCD116' }} />
         <div className="flex-1" style={{ backgroundColor: '#009460' }} />
       </div>
 
       {/* Card Header: Guinea Logo (Left), Titles (Center), AOTUC Logo (Right) */}
-      <div className="px-3 pt-1.5 flex items-center justify-between">
-        <div className="flex items-center space-x-2 min-w-0">
+      <div className="px-2.5 pt-1 flex items-center justify-between">
+        <div className="flex items-center space-x-1.5 min-w-0">
           <img
             src="/logo-guinee.png"
             alt="Armoiries République de Guinée"
-            className="w-6 h-6 rounded-full bg-white/10 p-0.5 object-contain flex-shrink-0"
+            className="w-5 h-5 rounded-full bg-white/10 p-0.5 object-contain flex-shrink-0"
           />
           <div className="leading-tight min-w-0">
-            <div className="text-[6.5px] uppercase tracking-wider text-slate-300 font-bold truncate">
+            <div className="text-[6px] uppercase tracking-wider text-slate-300 font-bold truncate">
               RÉPUBLIQUE DE GUINÉE • MINISTÈRE DES TRANSPORTS
             </div>
-            <div className="text-[8.5px] font-black text-[#FCD116] tracking-wide truncate">
+            <div className="text-[8px] font-black text-[#FCD116] tracking-wide truncate">
               AOTUC • CARTE PROFESSIONNELLE DE CONDUCTEUR
             </div>
           </div>
@@ -482,15 +495,37 @@ function renderBadgeRecto(badge: PrintableBadgeData, isPrintMode = false) {
           <img
             src="/aotuc-logo.png"
             alt="AOTUC"
-            className="w-6 h-6 rounded-full bg-white p-0.5 object-contain border border-slate-600 shadow flex-shrink-0"
+            className="w-5 h-5 rounded-full bg-white p-0.5 object-contain border border-slate-600 shadow flex-shrink-0"
           />
         </div>
       </div>
 
+      {/* Visually Priority GRAND Transport Sector Banner (Approved Sector Color) */}
+      <div
+        className="mx-2.5 mt-1 py-0.5 px-2 rounded-md text-center font-black uppercase tracking-wider shadow-md border border-white/25 flex items-center justify-center"
+        style={{
+          backgroundColor: sectorColor,
+          color: sectorTextColor,
+          WebkitPrintColorAdjust: 'exact',
+          printColorAdjust: 'exact',
+        }}
+      >
+        <span
+          className={`${
+            sectorTitle.length > 18 ? 'text-[10px]' : 'text-[12px]'
+          } font-black tracking-widest leading-tight`}
+        >
+          {sectorTitle}
+        </span>
+      </div>
+
       {/* Driver Body */}
-      <div className="px-3 py-1 flex items-center space-x-2.5 my-auto">
-        {/* Driver Photo */}
-        <div className="w-16 h-20 rounded bg-slate-800 border-2 border-slate-500 flex flex-col items-center justify-center text-slate-300 overflow-hidden shadow-inner flex-shrink-0">
+      <div className="px-2.5 py-0.5 flex items-center space-x-2.5 my-auto">
+        {/* Driver Photo Framed in Approved Sector Color */}
+        <div
+          className="w-15 h-18 rounded bg-slate-800 border-2 flex flex-col items-center justify-center text-slate-300 overflow-hidden shadow-inner flex-shrink-0"
+          style={{ borderColor: sectorColor, width: '60px', height: '74px' }}
+        >
           {badge.photoUrl ? (
             <img
               src={badge.photoUrl}
@@ -499,7 +534,7 @@ function renderBadgeRecto(badge: PrintableBadgeData, isPrintMode = false) {
             />
           ) : (
             <div className="flex flex-col items-center justify-center p-1 text-center">
-              <User className="w-7 h-7 text-slate-400" />
+              <User className="w-6 h-6 text-slate-400" />
               <span className="text-[5.5px] font-bold text-amber-300 leading-tight mt-0.5">
                 AUCUNE PHOTO
               </span>
@@ -508,67 +543,88 @@ function renderBadgeRecto(badge: PrintableBadgeData, isPrintMode = false) {
         </div>
 
         {/* Identity Details */}
-        <div className="flex-1 text-[9.5px] space-y-0.5 min-w-0">
+        <div className="flex-1 text-[9px] space-y-0.5 min-w-0">
           {/* Prénom & Nom */}
           <div className="leading-tight">
-            <div className="text-[7.5px] uppercase text-slate-400 font-semibold">PRÉNOM & NOM</div>
-            <div className="font-black text-white text-[11px] truncate">
+            <div className="text-[6.5px] uppercase text-slate-400 font-semibold">
+              CONDUCTEUR TITULAIRE
+            </div>
+            <div className="font-black text-white text-[10.5px] truncate">
               {firstName} <span className="text-[#FCD116]">{lastName.toUpperCase()}</span>
             </div>
           </div>
 
-          {/* Registration Number */}
-          <div className="flex items-center space-x-1.5 text-[8.5px]">
-            <span className="text-slate-400">N° Enreg. :</span>
-            <span className="font-mono font-bold text-emerald-400">{regNumber}</span>
+          {/* Registration / Badge Number */}
+          <div className="flex items-center space-x-1 text-[8px]">
+            <span className="text-slate-400">N° Badge :</span>
+            <span className="font-mono font-bold text-[#FCD116]">{regNumber}</span>
           </div>
 
           {/* Sector of Activity */}
-          <div className="text-[8px] text-slate-300 truncate">
-            Secteur : <span className="font-semibold text-white">{activitySector}</span>
-          </div>
-
-          {/* Date of Birth */}
-          <div className="text-[8px] text-slate-300">
-            Né(e) le : <span className="font-mono text-slate-100 font-semibold">{dateOfBirth}</span>
+          <div className="text-[7.5px] text-slate-300 truncate">
+            Secteur : <span className="font-bold text-white">{sectorLabel}</span>
           </div>
 
           {/* Permis de conduire & Catégorie */}
-          <div className="text-[8px] text-slate-300 truncate">
-            Permis : <span className="font-mono text-slate-100">{badge.licenseNumber}</span> (Cat. {badge.categories})
+          <div className="text-[7.5px] text-slate-300 truncate">
+            Permis : <span className="font-mono text-slate-100 font-semibold">{badge.licenseNumber}</span> (Cat.{' '}
+            {badge.categories})
           </div>
 
-          {/* Commune */}
-          <div className="text-[7.5px] text-slate-400 truncate">
-            Commune : <span className="text-slate-200">{badge.commune}</span>
+          {/* Date of Birth & Commune */}
+          <div className="text-[7px] text-slate-400 truncate">
+            Né(e) : <span className="text-slate-200 font-mono">{dateOfBirth}</span> •{' '}
+            <span className="text-white font-semibold">{badge.commune}</span>
           </div>
         </div>
 
         {/* Scannable Ed25519 QR Code */}
-        <div className="w-16 h-16 bg-white p-1 rounded-lg border border-slate-600 flex flex-col items-center justify-center flex-shrink-0 shadow-md">
-          <QrCode className="w-12 h-12 text-slate-950" />
-          <span className="text-[5px] font-bold text-slate-800 uppercase tracking-tighter">
+        <div
+          className="bg-white p-1 rounded-lg border-2 flex flex-col items-center justify-center flex-shrink-0 shadow-md"
+          style={{ borderColor: sectorColor, width: '66px', height: '66px' }}
+        >
+          {badge.qrCodeDataUrl ? (
+            <img
+              src={badge.qrCodeDataUrl}
+              alt="QR Code Ed25519"
+              className="w-13 h-13 object-contain"
+              style={{ width: '52px', height: '52px' }}
+            />
+          ) : (
+            <QrCode className="w-11 h-11 text-slate-950" />
+          )}
+          <span className="text-[4.5px] font-bold text-slate-800 uppercase tracking-tighter leading-none">
             Contrôle Ed25519
           </span>
         </div>
       </div>
 
       {/* Footer / Validity and Security Stamp */}
-      <div className="px-3 py-1 bg-slate-950/90 border-t border-slate-700/80 flex items-center justify-between text-[7.5px]">
-        <div className="text-slate-400">
-          Expire le : <span className="text-white font-mono font-bold">{badge.expiryDate}</span>
-        </div>
-        <div className="flex items-center space-x-1.5">
-          {badge.isPaymentConfirmed !== false ? (
-            <span className="px-1.5 py-0.5 rounded text-[7px] font-bold bg-emerald-500/20 text-emerald-400 border border-emerald-500/30">
-              ✓ PAIEMENT CONFIRMÉ
-            </span>
-          ) : (
-            <span className="px-1.5 py-0.5 rounded text-[7px] font-bold bg-rose-500/20 text-rose-400 border border-rose-500/30">
-              PAIEMENT EN ATTENTE
-            </span>
-          )}
-          <span className="text-slate-400 text-[7px]">RFC 8032 Ed25519</span>
+      <div>
+        <div
+          className="h-1 w-full"
+          style={{
+            backgroundColor: sectorColor,
+            WebkitPrintColorAdjust: 'exact',
+            printColorAdjust: 'exact',
+          }}
+        />
+        <div className="px-2.5 py-0.5 bg-slate-950/95 flex items-center justify-between text-[7px]">
+          <div className="text-slate-400">
+            Expire le : <span className="text-white font-mono font-bold">{badge.expiryDate}</span>
+          </div>
+          <div className="flex items-center space-x-1.5">
+            {badge.isPaymentConfirmed !== false ? (
+              <span className="px-1.5 py-0.2 rounded text-[6.5px] font-bold bg-emerald-500/20 text-emerald-400 border border-emerald-500/30">
+                ✓ CERTIFIÉ AOTUC
+              </span>
+            ) : (
+              <span className="px-1.5 py-0.2 rounded text-[6.5px] font-bold bg-rose-500/20 text-rose-400 border border-rose-500/30">
+                PAIEMENT EN ATTENTE
+              </span>
+            )}
+            <span className="text-slate-400 text-[6.5px]">RFC 8032 Ed25519</span>
+          </div>
         </div>
       </div>
     </div>
@@ -579,6 +635,11 @@ function renderBadgeRecto(badge: PrintableBadgeData, isPrintMode = false) {
  * Render CR80 PVC Badge VERSO (Back)
  */
 function renderBadgeVerso(badge: PrintableBadgeData, isPrintMode = false) {
+  const sector = resolveSectorConfig(badge);
+  const sectorColor = badge.sectorColorHex || sector.colorHex;
+  const sectorTextColor = badge.sectorTextColorHex || sector.textColorHex;
+  const sectorTitle = badge.sectorBadgeTitle || sector.badgeTitle;
+
   return (
     <div
       className={`aotuc-cr80-card relative select-none rounded-xl overflow-hidden shadow-2xl flex flex-col justify-between ${
@@ -588,17 +649,37 @@ function renderBadgeVerso(badge: PrintableBadgeData, isPrintMode = false) {
         backgroundColor: '#0B1E36',
         backgroundImage: 'linear-gradient(135deg, #0B1E36 0%, #0F172A 50%, #0B1E36 100%)',
         color: '#FFFFFF',
-        borderColor: '#334155',
-        borderWidth: '1px',
+        borderColor: sectorColor,
+        borderWidth: '1.5px',
         WebkitPrintColorAdjust: 'exact',
         printColorAdjust: 'exact',
       }}
     >
-      {/* Magnetic / Barcode Strip representation */}
-      <div className="h-5 bg-slate-950 w-full mt-2.5 border-y border-slate-800" />
+      {/* Top Sector Color Bar */}
+      <div
+        className="h-2 w-full"
+        style={{
+          backgroundColor: sectorColor,
+          WebkitPrintColorAdjust: 'exact',
+          printColorAdjust: 'exact',
+        }}
+      />
+
+      {/* Sector Authorization Reminder */}
+      <div
+        className="mx-3 mt-1.5 py-0.5 px-2 rounded text-center text-[8px] font-black uppercase tracking-wider"
+        style={{
+          backgroundColor: sectorColor,
+          color: sectorTextColor,
+          WebkitPrintColorAdjust: 'exact',
+          printColorAdjust: 'exact',
+        }}
+      >
+        SECTEUR AUTORISÉ : {sectorTitle}
+      </div>
 
       {/* Terms and Authority Notice */}
-      <div className="px-3.5 py-1.5 text-[7px] leading-tight text-slate-300 space-y-1 my-auto">
+      <div className="px-3.5 py-1 text-[6.8px] leading-tight text-slate-300 space-y-1 my-auto">
         <div className="font-bold text-[#FCD116] uppercase text-[7.5px]">
           CONDITIONS D’UTILISATION & CONTRÔLE RÉGLEMENTAIRE
         </div>
@@ -606,20 +687,34 @@ function renderBadgeVerso(badge: PrintableBadgeData, isPrintMode = false) {
           Cette carte professionnelle est strictement personnelle et incessible. Elle atteste de l’accréditation officielle délivrée par l’Autorité Organisatrice des Transports Urbains de Conakry (AOTUC).
         </p>
         <p>
-          Le titulaire est soumis aux règles de circulation urbaine et doit présenter ce titre à toute réquisition des officiers de police judiciaire et des contrôleurs routiers assermentés.
+          Le scan du QR code Ed25519 permet aux inspecteurs de vérifier en temps réel l’identité du chauffeur, son secteur autorisé ({sectorTitle}) et la validité de son badge.
         </p>
       </div>
 
       {/* Signature and Verification Footer */}
-      <div className="px-3.5 py-1.5 bg-slate-950/90 border-t border-slate-800 flex items-center justify-between text-[6.5px] text-slate-400">
-        <div>
-          <div>Urgence / Signalement : <span className="text-white font-bold">117 / +224 620 00 00 00</span></div>
-          <div>Portail vérification : <span className="text-white font-mono">aotuc.gov.gn/verify • {badge.badgeNumber}</span></div>
+      <div>
+        <div className="px-3.5 py-1 bg-slate-950/90 border-t border-slate-800 flex items-center justify-between text-[6.5px] text-slate-400">
+          <div>
+            <div>
+              Urgence / Contrôle : <span className="text-white font-bold">117 / AOTUC Conakry</span>
+            </div>
+            <div>
+              N° Badge : <span className="text-white font-mono font-bold">{badge.badgeNumber}</span>
+            </div>
+          </div>
+          <div className="text-right">
+            <div className="font-bold text-slate-200">Pour le Directeur Général AOTUC</div>
+            <div className="italic text-[6px] text-slate-400">Direction de la Régulation</div>
+          </div>
         </div>
-        <div className="text-right">
-          <div className="font-bold text-slate-200">Pour le Directeur Général AOTUC</div>
-          <div className="italic text-[6px] text-slate-400">Direction de la Régulation</div>
-        </div>
+        <div
+          className="h-1 w-full"
+          style={{
+            backgroundColor: sectorColor,
+            WebkitPrintColorAdjust: 'exact',
+            printColorAdjust: 'exact',
+          }}
+        />
       </div>
     </div>
   );
