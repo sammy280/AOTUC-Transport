@@ -33,6 +33,7 @@ import {
 import { buildApiUrl, getStoredAuthToken } from '../../utils/api';
 import { OFFICIAL_COMMUNES } from '../../config/communes';
 import { InspectionsTab } from './InspectionsTab';
+import DualBranding from '../../components/DualBranding';
 import { MissionReportsTab } from './MissionReportsTab';
 import { AgentsManagementTab } from './AgentsManagementTab';
 import { AgentSearchSelect } from './AgentSearchSelect';
@@ -1383,17 +1384,9 @@ export const FieldOperationsView: React.FC<FieldOperationsViewProps> = ({ curren
             {/* Printable Receipt Paper */}
             <div className="border border-slate-300 p-6 rounded-lg bg-slate-50/50 space-y-4 font-sans text-xs">
               {/* Official Header */}
-              <div className="text-center pb-3 border-b-2 border-slate-800">
-                <div className="font-serif font-bold text-xs uppercase tracking-widest text-slate-800">
-                  RÉPUBLIQUE DE GUINÉE
-                </div>
-                <div className="text-[10px] italic text-slate-600">
-                  Travail — Justice — Solidarité
-                </div>
-                <div className="mt-2 text-xs font-black uppercase text-slate-900 tracking-wide">
-                  AUTORITÉ ORGANISATRICE DES TRANSPORTS URBAINS DE CONAKRY (AOTUC)
-                </div>
-                <div className="text-[10px] text-emerald-800 font-bold uppercase tracking-wider mt-0.5">
+              <div className="pb-3 border-b-2 border-slate-800 space-y-2">
+                <DualBranding variant="compact" />
+                <div className="text-center text-[10px] text-emerald-800 font-bold uppercase tracking-wider pt-1 border-t border-slate-200">
                   Récépissé Officiel d Enrôlement de Terrain (Preuve de Démarche)
                 </div>
               </div>

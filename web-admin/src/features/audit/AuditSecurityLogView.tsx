@@ -11,6 +11,7 @@ import {
   FileCheck,
 } from 'lucide-react';
 import { UserContext } from '../../types';
+import DualBranding from '../../components/DualBranding';
 
 interface AuditItem {
   id: string;
@@ -146,34 +147,33 @@ export const AuditSecurityLogView: React.FC<{ currentUser: UserContext }> = () =
   return (
     <div className="space-y-6">
       {/* Header */}
-      <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
-        <div className="flex items-center space-x-3">
-          <img
-            src="/logo-guinee.png"
-            alt="Sceau Officiel"
-            className="w-11 h-11 rounded-full object-contain p-0.5 border border-slate-200 shadow-sm flex-shrink-0"
-          />
+      <div className="bg-white dark:bg-slate-900 p-5 rounded-2xl border border-slate-200 dark:border-slate-800 shadow-sm space-y-4">
+        <DualBranding
+          variant="page-header"
+          className="pb-3.5 border-b border-slate-200/80 dark:border-slate-800"
+        />
+        <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
           <div>
             <div className="text-[10px] uppercase font-bold tracking-wider text-slate-500">
-              RÉPUBLIQUE DE GUINÉE • MINISTÈRE DES TRANSPORTS
+              CONFORMITÉ &amp; INTÉGRITÉ CRYPTOGRAPHIQUE SHA-256
             </div>
-            <h1 className="text-xl font-bold text-slate-900 tracking-tight">
-              Journal d Audit, Sécurité & Traçabilité Réglementaire
+            <h1 className="text-xl font-bold text-slate-900 dark:text-white tracking-tight">
+              Journal d Audit, Sécurité &amp; Traçabilité Réglementaire
             </h1>
             <p className="text-xs text-slate-500">
               Registre immuable des événements cryptographiques, décisions de validation et contrôles anti-fraude.
             </p>
           </div>
-        </div>
 
-        <div className="flex items-center space-x-2">
-          <button
-            onClick={handleExportAudit}
-            className="px-3 py-2 bg-white border border-slate-200 text-slate-700 rounded-lg text-xs font-semibold hover:bg-slate-50 transition flex items-center space-x-1.5 shadow-sm"
-          >
-            <Download className="w-3.5 h-3.5 text-slate-500" />
-            <span>Exporter Journal (CSV)</span>
-          </button>
+          <div className="flex items-center space-x-2">
+            <button
+              onClick={handleExportAudit}
+              className="px-3 py-2 bg-white border border-slate-200 text-slate-700 rounded-lg text-xs font-semibold hover:bg-slate-50 transition flex items-center space-x-1.5 shadow-sm"
+            >
+              <Download className="w-3.5 h-3.5 text-slate-500" />
+              <span>Exporter Journal (CSV)</span>
+            </button>
+          </div>
         </div>
       </div>
 

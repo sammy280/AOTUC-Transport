@@ -29,14 +29,14 @@ export const AOTUC_BRANDING = {
     slate900: '#0F172A',
   },
 
-  // High-Resolution Official Assets
+  // High-Resolution Official Assets (cache-busted to bypass stale v1 service worker caches)
   assets: {
     banner: '/aotuc-official-banner.jpg',
-    logo: '/aotuc-logo.png',
-    seal: '/aotuc-logo.png',
-    officialLogo: '/aotuc-logo.png',
+    logo: '/aotuc-logo.png?v=3',
+    seal: '/aotuc-logo.png?v=3',
+    officialLogo: '/aotuc-logo.png?v=3',
     headerBrand: '/aotuc-header-brand.png',
-    nationalCoatOfArms: '/logo-guinee.png',
+    nationalCoatOfArms: '/logo-guinee.png?v=3',
   },
 } as const;
 

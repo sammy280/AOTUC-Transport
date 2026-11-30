@@ -224,46 +224,51 @@ export const LoginView: React.FC<LoginViewProps> = ({
       </div>
 
       <div className="flex-1 flex items-center justify-center p-4 sm:p-6 lg:p-8">
-        <div className="max-w-4xl w-full grid grid-cols-1 lg:grid-cols-12 gap-8 items-center">
-          {/* Left Column: Official Institutional Hero */}
-          <div className="lg:col-span-5 text-white space-y-6 text-center lg:text-left">
-            <DualBranding variant="hero" />
+        <div className="max-w-5xl w-full space-y-6">
+          {/* Top Full-Width Institutional Dual Branding Header (Left: République de Guinée | Right: AOTUC) */}
+          <DualBranding variant="hero" />
 
-            <div className="hidden lg:block space-y-3 pt-2">
-              <div className="flex items-start space-x-3 text-xs text-slate-300">
-                <div className="p-1.5 bg-emerald-500/20 text-emerald-400 rounded-lg mt-0.5">
-                  <ShieldCheck className="w-4 h-4" />
+          <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 lg:gap-8 items-start">
+            {/* Left Column: Institutional Security & Territorial Guarantees */}
+            <div className="lg:col-span-5 text-white space-y-4 text-left">
+              <div className="p-5 rounded-2xl bg-slate-800/60 border border-slate-700/70 space-y-4">
+                <div className="text-xs font-black uppercase tracking-wider text-[#FCD116]">
+                  Garanties Institutionnelles &amp; Réglementaires
                 </div>
-                <div>
-                  <div className="font-semibold text-white">
-                    Authentification Sécurisée Obligatoire
+                <div className="flex items-start space-x-3 text-xs text-slate-300">
+                  <div className="p-1.5 bg-emerald-500/20 text-emerald-400 rounded-lg mt-0.5 shrink-0">
+                    <ShieldCheck className="w-4 h-4" />
                   </div>
-                  <div className="text-[11px] text-slate-400">
-                    Accès strictement réservé aux agents assermentés et habilités.
+                  <div>
+                    <div className="font-semibold text-white">
+                      Authentification Sécurisée Obligatoire
+                    </div>
+                    <div className="text-[11px] text-slate-400 leading-relaxed">
+                      Accès strictement réservé aux agents assermentés et habilités du Ministère des Transports et de l&apos;AOTUC.
+                    </div>
                   </div>
                 </div>
-              </div>
 
-              <div className="flex items-start space-x-3 text-xs text-slate-300">
-                <div className="p-1.5 bg-blue-500/20 text-blue-400 rounded-lg mt-0.5">
-                  <Building2 className="w-4 h-4" />
-                </div>
-                <div>
-                  <div className="font-semibold text-white">
-                    Traçabilité &amp; Découpage Territorial
+                <div className="flex items-start space-x-3 text-xs text-slate-300">
+                  <div className="p-1.5 bg-blue-500/20 text-blue-400 rounded-lg mt-0.5 shrink-0">
+                    <Building2 className="w-4 h-4" />
                   </div>
-                  <div className="text-[11px] text-slate-400">
-                    Contrôle hiérarchique étanche par commune et direction.
+                  <div>
+                    <div className="font-semibold text-white">
+                      Traçabilité &amp; Découpage Territorial
+                    </div>
+                    <div className="text-[11px] text-slate-400 leading-relaxed">
+                      Contrôle hiérarchique étanche par commune et direction générale avec signature Ed25519.
+                    </div>
                   </div>
                 </div>
               </div>
             </div>
-          </div>
 
-          {/* Right Column: Secure Login Card */}
-          <div className="lg:col-span-7 bg-white dark:bg-slate-900 rounded-2xl shadow-2xl border border-slate-200 dark:border-slate-800 overflow-hidden transition-colors duration-200">
-            {/* Card Header: Official Dual Branding */}
-            <DualBranding variant="card" />
+            {/* Right Column: Secure Login Card */}
+            <div className="lg:col-span-7 bg-white dark:bg-slate-900 rounded-2xl shadow-2xl border border-slate-200 dark:border-slate-800 overflow-hidden transition-colors duration-200">
+              {/* Card Header: Official Dual Branding (Left: République de Guinée | Right: AOTUC) */}
+              <DualBranding variant="card" />
 
             {/* Offline Detection Banner */}
             {!isNetworkOnline && (
@@ -430,6 +435,7 @@ export const LoginView: React.FC<LoginViewProps> = ({
                 </div>
               )}
             </form>
+            </div>
           </div>
         </div>
       </div>

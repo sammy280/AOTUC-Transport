@@ -15,7 +15,7 @@
  *    and clients are claimed via self.clients.claim().
  */
 
-const CACHE_VERSION = 'v1';
+const CACHE_VERSION = 'v3';
 const CACHE_NAME = `aotuc-shell-${CACHE_VERSION}`;
 
 // Core assets to pre-cache on service worker installation
@@ -25,6 +25,8 @@ const PRECACHE_URLS = [
   '/manifest.json',
   '/aotuc-logo.png',
   '/logo-guinee.png',
+  '/aotuc-logo.png?v=3',
+  '/logo-guinee.png?v=3',
   '/aotuc-header-brand.png',
   '/aotuc-official-banner.png',
   '/aotuc-official-seal.png',

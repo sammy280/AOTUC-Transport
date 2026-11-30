@@ -20,6 +20,7 @@ import {
 } from 'lucide-react';
 import { UserContext } from '../../types';
 import { buildApiUrl, getStoredAuthToken } from '../../utils/api';
+import DualBranding from '../../components/DualBranding';
 
 interface Tariff {
   id: string;
@@ -395,18 +396,17 @@ export const TicketingLedgerView: React.FC<{ currentUser: UserContext }> = ({ cu
   return (
     <div className="space-y-6">
       {/* Header */}
-      <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
-        <div className="flex items-center space-x-3">
-          <img
-            src="/logo-guinee.png"
-            alt="Sceau Officiel"
-            className="w-11 h-11 rounded-full object-contain p-0.5 border border-slate-200 shadow-sm flex-shrink-0"
-          />
+      <div className="bg-white dark:bg-slate-900 p-5 rounded-2xl border border-slate-200 dark:border-slate-800 shadow-sm space-y-4">
+        <DualBranding
+          variant="page-header"
+          className="pb-3.5 border-b border-slate-200/80 dark:border-slate-800"
+        />
+        <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
           <div>
             <div className="text-[10px] uppercase font-bold tracking-wider text-slate-500">
-              RÉPUBLIQUE DE GUINÉE • MINISTÈRE DES TRANSPORTS
+              RÉGIE FINANCIÈRE &amp; BILLETTERIE URBAINE
             </div>
-            <h1 className="text-xl font-bold text-slate-900 tracking-tight">
+            <h1 className="text-xl font-bold text-slate-900 dark:text-white tracking-tight">
               {isDistributor
                 ? 'Guichet de Billetterie Sécurisée (Point de Vente AOTUC)'
                 : 'Billetterie Sécurisée & Grand Livre Financier (GNF)'}
@@ -417,10 +417,9 @@ export const TicketingLedgerView: React.FC<{ currentUser: UserContext }> = ({ cu
                 : 'Traçabilité intégrale des carnets de tickets, ventes au guichet/mobile money et comptabilité en partie double.'}
             </p>
           </div>
-        </div>
 
-        {/* Tab switch */}
-        <div className="flex bg-slate-200 p-1 rounded-lg">
+          {/* Tab switch */}
+          <div className="flex bg-slate-200 p-1 rounded-lg">
           <button
             onClick={() => setActiveTab('batches')}
             className={`px-3 py-1.5 rounded-md text-xs font-semibold flex items-center space-x-2 transition ${
@@ -469,6 +468,7 @@ export const TicketingLedgerView: React.FC<{ currentUser: UserContext }> = ({ cu
               <span>Journal en Partie Double</span>
             </button>
           )}
+          </div>
         </div>
       </div>
 
@@ -791,10 +791,9 @@ export const TicketingLedgerView: React.FC<{ currentUser: UserContext }> = ({ cu
                 className="aotuc-official-document p-4 border-2 border-dashed border-slate-300 rounded-xl space-y-3 bg-white text-xs font-mono text-slate-900 shadow-sm"
                 data-official-document="true"
               >
-                <div className="text-center border-b border-slate-200 pb-2">
-                  <div className="font-bold text-slate-900">RÉPUBLIQUE DE GUINÉE</div>
-                  <div className="text-[10px] text-slate-500">AUTORITÉ ORGANISATRICE DES TRANSPORTS URBAINS (AOTUC)</div>
-                  <div className="text-[9px] text-slate-400">DIRECTION GÉNÉRALE • GUICHET KALOUM</div>
+                <div className="border-b border-slate-200 pb-2 space-y-1.5">
+                  <DualBranding variant="compact" />
+                  <div className="text-[9px] text-slate-400 text-center">DIRECTION GÉNÉRALE • GUICHET KALOUM</div>
                 </div>
 
                 <div className="space-y-1 text-[11px]">

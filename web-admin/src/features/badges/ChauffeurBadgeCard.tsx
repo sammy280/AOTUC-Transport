@@ -37,6 +37,11 @@ export interface ChauffeurBadgeCardProps {
  * 1. On-screen preview in BadgeLicenceCenter.tsx ("Aperçu & Validation Badge CR80")
  * 2. Physical CR80 print modal & print sheet in PrintCredentialModal.tsx
  * 3. Public QR verification portal in PublicVerificationView.tsx
+ *
+ * Strictly enforces the dual-identity header layout:
+ * - LEFT GROUP: Official République de Guinée emblem paired with RÉPUBLIQUE DE GUINÉE / MINISTÈRE DES TRANSPORTS / Travail — Justice — Solidarité
+ * - RIGHT GROUP: Official AOTUC circular logo paired with AOTUC-TRANSPORT / Autorité Organisatrice des Transports Urbains de Conakry
+ * - No vertical divider between the two groups.
  */
 export const ChauffeurBadgeCard: React.FC<ChauffeurBadgeCardProps> = ({
   badgeNumber,
@@ -107,6 +112,173 @@ export const ChauffeurBadgeCard: React.FC<ChauffeurBadgeCardProps> = ({
     return expiryDate;
   })();
 
+  /**
+   * Shared Dual-Identity Header Row (Left: République de Guinée | Right: AOTUC — No Vertical Divider)
+   */
+  const renderDualIdentityHeader = () => (
+    <div
+      style={{
+        backgroundColor: '#0B1E36',
+        color: '#FFFFFF',
+        padding: '5px 8px',
+        display: 'flex',
+        alignItems: 'center',
+        justifyContent: 'space-between',
+        gap: '8px',
+        flexShrink: 0,
+      }}
+    >
+      {/* LEFT GROUP — RÉPUBLIQUE DE GUINÉE (Emblem slightly larger + official government text) */}
+      <div
+        style={{
+          display: 'flex',
+          alignItems: 'center',
+          gap: '5px',
+          minWidth: 0,
+          flexShrink: 0,
+        }}
+      >
+        <div
+          style={{
+            width: '28px',
+            height: '28px',
+            minWidth: '28px',
+            minHeight: '28px',
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'center',
+            flexShrink: 0,
+          }}
+        >
+          <img
+            src="/logo-guinee.png?v=3"
+            alt="Armoiries de la République de Guinée — Ministère des Transports"
+            style={{
+              width: '28px',
+              height: '28px',
+              maxWidth: '28px',
+              maxHeight: '28px',
+              objectFit: 'contain',
+              display: 'block',
+            }}
+          />
+        </div>
+        <div style={{ lineHeight: 1.15, textAlign: 'left' }}>
+          <div
+            style={{
+              fontSize: '6.8px',
+              fontWeight: 900,
+              color: '#FFFFFF',
+              letterSpacing: '0.03em',
+              textTransform: 'uppercase',
+              whiteSpace: 'nowrap',
+            }}
+          >
+            RÉPUBLIQUE DE GUINÉE
+          </div>
+          <div
+            style={{
+              fontSize: '5.5px',
+              fontWeight: 700,
+              color: '#E2E8F0',
+              textTransform: 'uppercase',
+              whiteSpace: 'nowrap',
+            }}
+          >
+            MINISTÈRE DES TRANSPORTS
+          </div>
+          <div
+            style={{
+              fontSize: '4.7px',
+              fontWeight: 800,
+              color: '#FCD116',
+              letterSpacing: '0.04em',
+              textTransform: 'uppercase',
+              whiteSpace: 'nowrap',
+            }}
+          >
+            Travail — Justice — Solidarité
+          </div>
+        </div>
+      </div>
+
+      {/* RIGHT GROUP — AOTUC (Circular AOTUC logo + AOTUC-TRANSPORT & full description) */}
+      <div
+        style={{
+          display: 'flex',
+          alignItems: 'center',
+          gap: '5px',
+          minWidth: 0,
+          justifyContent: 'flex-end',
+        }}
+      >
+        <div
+          style={{
+            width: '24px',
+            height: '24px',
+            minWidth: '24px',
+            minHeight: '24px',
+            borderRadius: '9999px',
+            backgroundColor: '#FFFFFF',
+            padding: '1.5px',
+            boxSizing: 'border-box',
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'center',
+            flexShrink: 0,
+            boxShadow: '0 1px 2px rgba(0,0,0,0.25)',
+          }}
+        >
+          <img
+            src="/aotuc-logo.png?v=3"
+            alt="Logo Officiel AOTUC — Autorité Organisatrice des Transports Urbains de Conakry"
+            style={{
+              width: '21px',
+              height: '21px',
+              maxWidth: '21px',
+              maxHeight: '21px',
+              objectFit: 'contain',
+              display: 'block',
+            }}
+          />
+        </div>
+        <div style={{ lineHeight: 1.12, textAlign: 'left', minWidth: 0 }}>
+          <div
+            style={{
+              fontSize: '6.8px',
+              fontWeight: 900,
+              color: '#FCD116',
+              letterSpacing: '0.02em',
+              whiteSpace: 'nowrap',
+            }}
+          >
+            AOTUC-TRANSPORT
+          </div>
+          <div
+            style={{
+              fontSize: '4.9px',
+              fontWeight: 600,
+              color: '#E2E8F0',
+              whiteSpace: 'nowrap',
+            }}
+          >
+            Autorité Organisatrice des Transports
+          </div>
+          <div
+            style={{
+              fontSize: '4.9px',
+              fontWeight: 600,
+              color: '#E2E8F0',
+              whiteSpace: 'nowrap',
+            }}
+          >
+            Urbains de Conakry
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+
   if (side === 'verso') {
     return (
       <div
@@ -130,103 +302,8 @@ export const ChauffeurBadgeCard: React.FC<ChauffeurBadgeCardProps> = ({
           <div style={{ flex: 1, backgroundColor: '#009460' }} />
         </div>
 
-        {/* 2. Institutional Header with Side-by-Side Official Logos */}
-        <div
-          style={{
-            backgroundColor: '#0B1E36',
-            color: '#FFFFFF',
-            padding: '5px 10px',
-            display: 'flex',
-            alignItems: 'center',
-            justifyContent: 'space-between',
-            gap: '8px',
-            flexShrink: 0,
-          }}
-        >
-          <div style={{ display: 'flex', alignItems: 'center', gap: '6px', flexShrink: 0 }}>
-            <div
-              style={{
-                width: '24px',
-                height: '24px',
-                display: 'flex',
-                alignItems: 'center',
-                justifyContent: 'center',
-                flexShrink: 0,
-              }}
-            >
-              <img
-                src="/logo-guinee.png"
-                alt="République de Guinée"
-                style={{
-                  width: '24px',
-                  height: '24px',
-                  maxWidth: '24px',
-                  maxHeight: '24px',
-                  objectFit: 'contain',
-                  display: 'block',
-                }}
-              />
-            </div>
-            <div
-              style={{
-                width: '1px',
-                height: '18px',
-                backgroundColor: 'rgba(255,255,255,0.25)',
-                flexShrink: 0,
-              }}
-            />
-            <div
-              style={{
-                width: '20px',
-                height: '20px',
-                borderRadius: '9999px',
-                backgroundColor: '#FFFFFF',
-                padding: '1.5px',
-                display: 'flex',
-                alignItems: 'center',
-                justifyContent: 'center',
-                flexShrink: 0,
-              }}
-            >
-              <img
-                src="/aotuc-logo.png"
-                alt="AOTUC"
-                style={{
-                  width: '17px',
-                  height: '17px',
-                  maxWidth: '17px',
-                  maxHeight: '17px',
-                  objectFit: 'contain',
-                  display: 'block',
-                }}
-              />
-            </div>
-          </div>
-
-          <div style={{ flex: 1, minWidth: 0, textAlign: 'right', lineHeight: 1.15 }}>
-            <div
-              style={{
-                fontSize: '6.5px',
-                fontWeight: 800,
-                color: '#FCD116',
-                letterSpacing: '0.05em',
-                textTransform: 'uppercase',
-              }}
-            >
-              CONDITIONS RÉGLEMENTAIRES D’EXERCICE
-            </div>
-            <div
-              style={{
-                fontSize: '5.8px',
-                fontWeight: 600,
-                color: '#CBD5E1',
-                textTransform: 'uppercase',
-              }}
-            >
-              RÉPUBLIQUE DE GUINÉE • MINISTÈRE DES TRANSPORTS • AOTUC
-            </div>
-          </div>
-        </div>
+        {/* 2. Institutional Dual-Identity Header (Left: République de Guinée | Right: AOTUC — No Divider) */}
+        {renderDualIdentityHeader()}
 
         {/* 3. Full-Width Sector Authorization Bar */}
         <div
@@ -235,14 +312,14 @@ export const ChauffeurBadgeCard: React.FC<ChauffeurBadgeCardProps> = ({
             color: activeTextColorHex,
             padding: '2.5px 10px',
             textAlign: 'center',
-            fontSize: '8px',
+            fontSize: '7.5px',
             fontWeight: 900,
             letterSpacing: '0.08em',
             textTransform: 'uppercase',
             flexShrink: 0,
           }}
         >
-          SECTEUR AUTORISÉ : {activeBadgeTitle}
+          CONDITIONS D’EXERCICE • SECTEUR AUTORISÉ : {activeBadgeTitle}
         </div>
 
         {/* 4. Regulatory Notices & Authority Seal */}
@@ -354,131 +431,8 @@ export const ChauffeurBadgeCard: React.FC<ChauffeurBadgeCardProps> = ({
         <div style={{ flex: 1, backgroundColor: '#009460' }} />
       </div>
 
-      {/* 2. Official Government Header with Side-by-Side Logos (Guinea Coat of Arms slightly larger than AOTUC Logo) */}
-      <div
-        style={{
-          backgroundColor: '#0B1E36',
-          color: '#FFFFFF',
-          padding: '5px 10px',
-          display: 'flex',
-          alignItems: 'center',
-          justifyContent: 'space-between',
-          gap: '8px',
-          flexShrink: 0,
-        }}
-      >
-        {/* Side-by-Side Logos Container */}
-        <div style={{ display: 'flex', alignItems: 'center', gap: '7px', flexShrink: 0 }}>
-          {/* Primary Logo: République de Guinée (30px x 30px, uncropped, object-fit: contain) */}
-          <div
-            style={{
-              width: '30px',
-              height: '30px',
-              display: 'flex',
-              alignItems: 'center',
-              justifyContent: 'center',
-              flexShrink: 0,
-            }}
-          >
-            <img
-              src="/logo-guinee.png"
-              alt="Armoiries de la République de Guinée — Ministère des Transports"
-              style={{
-                width: '30px',
-                height: '30px',
-                maxWidth: '30px',
-                maxHeight: '30px',
-                objectFit: 'contain',
-                display: 'block',
-              }}
-            />
-          </div>
-
-          {/* Subtle Institutional Divider */}
-          <div
-            style={{
-              width: '1px',
-              height: '22px',
-              backgroundColor: 'rgba(255, 255, 255, 0.25)',
-              flexShrink: 0,
-            }}
-          />
-
-          {/* Secondary Logo: AOTUC (24px x 24px inside 26px clean white disc, uncropped, object-fit: contain) */}
-          <div
-            style={{
-              width: '26px',
-              height: '26px',
-              borderRadius: '9999px',
-              backgroundColor: '#FFFFFF',
-              padding: '2px',
-              display: 'flex',
-              alignItems: 'center',
-              justifyContent: 'center',
-              flexShrink: 0,
-              boxShadow: '0 1px 2px rgba(0,0,0,0.25)',
-            }}
-          >
-            <img
-              src="/aotuc-logo.png"
-              alt="AOTUC — Transport Urbain de Conakry"
-              style={{
-                width: '22px',
-                height: '22px',
-                maxWidth: '22px',
-                maxHeight: '22px',
-                objectFit: 'contain',
-                display: 'block',
-              }}
-            />
-          </div>
-        </div>
-
-        {/* Full Institutional Text Identifying République de Guinée, Ministère des Transports, and AOTUC */}
-        <div style={{ flex: 1, minWidth: 0, lineHeight: 1.15 }}>
-          <div
-            style={{
-              fontSize: '7px',
-              fontWeight: 800,
-              color: '#FFFFFF',
-              letterSpacing: '0.04em',
-              textTransform: 'uppercase',
-              whiteSpace: 'nowrap',
-              overflow: 'hidden',
-              textOverflow: 'ellipsis',
-            }}
-          >
-            RÉPUBLIQUE DE GUINÉE • MINISTÈRE DES TRANSPORTS
-          </div>
-          <div
-            style={{
-              fontSize: '5.8px',
-              fontWeight: 600,
-              color: '#CBD5E1',
-              whiteSpace: 'nowrap',
-              overflow: 'hidden',
-              textOverflow: 'ellipsis',
-            }}
-          >
-            Autorité Organisatrice des Transports Urbains de Conakry (AOTUC)
-          </div>
-          <div
-            style={{
-              fontSize: '7.5px',
-              fontWeight: 900,
-              color: '#FCD116',
-              letterSpacing: '0.04em',
-              textTransform: 'uppercase',
-              marginTop: '1px',
-              whiteSpace: 'nowrap',
-              overflow: 'hidden',
-              textOverflow: 'ellipsis',
-            }}
-          >
-            CARTE PROFESSIONNELLE DE CONDUCTEUR
-          </div>
-        </div>
-      </div>
+      {/* 2. Institutional Dual-Identity Header (Left: République de Guinée | Right: AOTUC — No Divider) */}
+      {renderDualIdentityHeader()}
 
       {/* 3. Full-Width Prominent Transport Sector Banner */}
       <div
@@ -802,29 +756,34 @@ export const ChauffeurBadgeCard: React.FC<ChauffeurBadgeCardProps> = ({
         </div>
       </div>
 
-      {/* 5. Official Security Footer Bar */}
+      {/* 5. Official Institutional Footer Bar */}
       <div style={{ flexShrink: 0 }}>
-        <div style={{ height: '2.5px', width: '100%', backgroundColor: activeColorHex }} />
+        <div style={{ height: '2px', width: '100%', backgroundColor: activeColorHex }} />
         <div
           style={{
             backgroundColor: '#0B1E36',
             color: '#FFFFFF',
             padding: '3px 10px',
+            fontSize: '6px',
             display: 'flex',
             alignItems: 'center',
             justifyContent: 'space-between',
-            fontSize: '6.5px',
           }}
         >
-          <div style={{ color: '#CBD5E1', fontWeight: 600 }}>
+          <span style={{ color: '#CBD5E1', fontWeight: 600 }}>
             Validité / Expire le :{' '}
-            <span style={{ color: '#FFFFFF', fontFamily: 'monospace', fontWeight: 800 }}>
-              {formattedExpiry}
-            </span>
-          </div>
-          <div style={{ color: '#FCD116', fontWeight: 700, letterSpacing: '0.03em' }}>
+            <b style={{ color: '#FFFFFF', fontWeight: 800 }}>{formattedExpiry}</b>
+          </span>
+          <span
+            style={{
+              color: '#FCD116',
+              fontWeight: 800,
+              letterSpacing: '0.04em',
+              textTransform: 'uppercase',
+            }}
+          >
             CERTIFIÉ RFC 8032 Ed25519 • AOTUC CONAKRY
-          </div>
+          </span>
         </div>
       </div>
     </div>

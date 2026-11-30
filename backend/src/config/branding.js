@@ -36,7 +36,7 @@ export const AOTUC_BRANDING = {
     seal: path.join(ASSETS_DIR, 'aotuc-logo.png'),
     officialLogo: path.join(ASSETS_DIR, 'aotuc-logo.png'),
     headerBrand: path.join(ASSETS_DIR, 'aotuc-header-brand.png'),
-    nationalCoatOfArms: path.join(ASSETS_DIR, 'aotuc-logo.png'),
+    nationalCoatOfArms: path.join(ASSETS_DIR, 'logo-guinee.png'),
   },
 };
 

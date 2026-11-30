@@ -79,15 +79,15 @@ export const Navbar: React.FC<NavbarProps> = ({
         <div className="w-1/3 bg-[#009460]" title="Vert - Solidarité et terre" />
       </div>
 
-      <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8">
-        <div className="flex justify-between items-center h-16">
-          {/* Brand & Organization Title with Mobile Hamburger Toggle */}
-          <div className="flex items-center space-x-2 sm:space-x-3">
+      <div className="max-w-7xl mx-auto px-3 sm:px-6 lg:px-8">
+        <div className="flex flex-col md:flex-row md:justify-between md:items-center min-h-16 py-2 md:py-1.5 gap-2 md:gap-3">
+          {/* Mobile Top Row / Desktop Left Brand Lockup */}
+          <div className="flex items-center justify-between md:justify-start gap-2 sm:gap-3 min-w-0 md:flex-1">
             {onToggleMobileMenu && (
               <button
                 type="button"
                 onClick={onToggleMobileMenu}
-                className="lg:hidden p-2 -ml-1 text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 rounded-xl transition min-w-[44px] min-h-[44px] flex items-center justify-center cursor-pointer"
+                className="lg:hidden p-2 -ml-1 text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 rounded-xl transition min-w-[40px] min-h-[40px] flex items-center justify-center cursor-pointer shrink-0"
                 aria-label={isMobileMenuOpen ? "Fermer le menu" : "Ouvrir le menu"}
                 aria-expanded={isMobileMenuOpen}
               >
@@ -99,11 +99,11 @@ export const Navbar: React.FC<NavbarProps> = ({
               </button>
             )}
 
-            <DualBranding variant="navbar" />
+            <DualBranding variant="navbar" className="flex-1 max-w-2xl" />
           </div>
 
           {/* Right Controls: Role Badge, Theme Selector, Notifications & Profile */}
-          <div className="flex items-center space-x-3 sm:space-x-4">
+          <div className="flex items-center justify-end space-x-2 sm:space-x-4 border-t border-slate-100 dark:border-slate-800 pt-1.5 md:border-t-0 md:pt-0">
             {/* Offline Session Indicator */}
             {isOfflineSession && (
               <div className="flex items-center space-x-1.5 bg-amber-500/15 border border-amber-500/30 text-amber-700 dark:text-amber-400 rounded-full px-2.5 py-1 text-xs font-bold shadow-sm">

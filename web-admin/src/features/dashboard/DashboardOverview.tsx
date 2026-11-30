@@ -19,6 +19,7 @@ import {
 import { UserContext } from '../../types';
 import ConakryMapWidget from '../mapping/ConakryMapWidget';
 import DirectorAuthoritiesWidget from './DirectorAuthoritiesWidget';
+import DualBranding from '../../components/DualBranding';
 
 interface DashboardOverviewProps {
   currentUser: UserContext;
@@ -90,38 +91,32 @@ export const DashboardOverview: React.FC<DashboardOverviewProps> = ({
 
     return (
       <div className="space-y-6">
-        <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-4 bg-white dark:bg-slate-900 p-5 rounded-2xl border border-slate-200 dark:border-slate-800 shadow-sm">
-          <div className="flex items-center space-x-3 sm:space-x-3.5">
-            <img
-              src="/logo-guinee.png"
-              alt="Armoiries République de Guinée"
-              className="w-13 h-13 sm:w-14 sm:h-14 object-contain filter drop-shadow-xs flex-shrink-0 select-none"
-            />
-            <img
-              src="/aotuc-logo.png"
-              alt="Logo AOTUC"
-              className="w-9 h-9 sm:w-10 sm:h-10 rounded-full object-contain p-0.5 border border-slate-200 dark:border-slate-700 bg-white shadow-xs flex-shrink-0 select-none"
-            />
+        <div className="bg-white dark:bg-slate-900 p-5 rounded-2xl border border-slate-200 dark:border-slate-800 shadow-sm space-y-4">
+          <DualBranding
+            variant="page-header"
+            className="pb-3.5 border-b border-slate-200/80 dark:border-slate-800"
+          />
+          <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-4">
             <div>
               <div className="text-[10px] uppercase font-black tracking-wider text-slate-500 dark:text-slate-400">
-                RÉPUBLIQUE DE GUINÉE • DIRECTION DES SYSTÈMES D INFORMATION (DSI)
+                DIRECTION DES SYSTÈMES D INFORMATION (DSI) • SUPERVISION TECHNIQUE
               </div>
               <h1 className="text-xl font-black text-slate-900 dark:text-white tracking-tight">
                 Console d Administration Système &amp; Sécurité
               </h1>
               <p className="text-xs text-slate-500 dark:text-slate-400">
-                AOTUC-TRANSPORT • Gestion des comptes, surveillance des signatures cryptographiques et audit de conformité.
+                Gestion des comptes, surveillance des signatures cryptographiques et audit de conformité.
               </p>
             </div>
-          </div>
-          <div className="flex items-center space-x-2 w-full sm:w-auto">
-            <button
-              onClick={() => navigateTo('users')}
-              className="w-full sm:w-auto justify-center flex items-center space-x-2 bg-slate-900 hover:bg-slate-800 text-white text-xs font-bold px-4 py-2.5 rounded-xl shadow-md transition cursor-pointer min-h-[44px]"
-            >
-              <span>Gérer les Utilisateurs</span>
-              <ArrowUpRight className="w-4 h-4" />
-            </button>
+            <div className="flex items-center space-x-2 w-full sm:w-auto">
+              <button
+                onClick={() => navigateTo('users')}
+                className="w-full sm:w-auto justify-center flex items-center space-x-2 bg-slate-900 hover:bg-slate-800 text-white text-xs font-bold px-4 py-2.5 rounded-xl shadow-md transition cursor-pointer min-h-[44px]"
+              >
+                <span>Gérer les Utilisateurs</span>
+                <ArrowUpRight className="w-4 h-4" />
+              </button>
+            </div>
           </div>
         </div>
 
@@ -224,37 +219,31 @@ export const DashboardOverview: React.FC<DashboardOverviewProps> = ({
 
     return (
       <div className="space-y-6">
-        <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-4 bg-white dark:bg-slate-900 p-5 rounded-2xl border border-slate-200 dark:border-slate-800 shadow-sm">
-          <div className="flex items-center space-x-3 sm:space-x-3.5">
-            <img
-              src="/logo-guinee.png"
-              alt="Armoiries République de Guinée"
-              className="w-13 h-13 sm:w-14 sm:h-14 object-contain filter drop-shadow-xs flex-shrink-0 select-none"
-            />
-            <img
-              src="/aotuc-logo.png"
-              alt="Logo AOTUC"
-              className="w-9 h-9 sm:w-10 sm:h-10 rounded-full object-contain p-0.5 border border-slate-200 dark:border-slate-700 bg-white shadow-xs flex-shrink-0 select-none"
-            />
+        <div className="bg-white dark:bg-slate-900 p-5 rounded-2xl border border-slate-200 dark:border-slate-800 shadow-sm space-y-4">
+          <DualBranding
+            variant="page-header"
+            className="pb-3.5 border-b border-slate-200/80 dark:border-slate-800"
+          />
+          <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-4">
             <div>
               <div className="text-[10px] uppercase font-black tracking-wider text-slate-500 dark:text-slate-400">
-                RÉPUBLIQUE DE GUINÉE • PÉRIMÈTRE TERRITORIAL NIVEAU 2
+                PÉRIMÈTRE TERRITORIAL NIVEAU 2 • {currentUser.communeName}
               </div>
               <h1 className="text-xl font-black text-slate-900 dark:text-white tracking-tight">
                 Tableau de Bord — Chef de Service ({currentUser.communeName})
               </h1>
               <p className="text-xs text-slate-500 dark:text-slate-400">
-                AOTUC-TRANSPORT • Instruction hiérarchique, contrôle anti-fraude et transmission des dossiers au Directeur Général.
+                Instruction hiérarchique, contrôle anti-fraude et validation des dossiers chauffeurs et véhicules.
               </p>
             </div>
+            <button
+              onClick={onOpenValidationQueue}
+              className="w-full sm:w-auto justify-center flex items-center space-x-2 bg-blue-600 hover:bg-blue-700 text-white text-xs font-bold px-4 py-2.5 rounded-xl shadow-md transition cursor-pointer min-h-[44px]"
+            >
+              <Send className="w-4 h-4" />
+              <span>Instruire les Dossiers Matoto (N2)</span>
+            </button>
           </div>
-          <button
-            onClick={onOpenValidationQueue}
-            className="w-full sm:w-auto justify-center flex items-center space-x-2 bg-blue-600 hover:bg-blue-700 text-white text-xs font-bold px-4 py-2.5 rounded-xl shadow-md transition cursor-pointer min-h-[44px]"
-          >
-            <Send className="w-4 h-4" />
-            <span>Instruire les Dossiers Matoto (N2)</span>
-          </button>
         </div>
 
         {/* 4 Matoto Stats */}
@@ -346,37 +335,31 @@ export const DashboardOverview: React.FC<DashboardOverviewProps> = ({
 
     return (
       <div className="space-y-6">
-        <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-4 bg-white dark:bg-slate-900 p-5 rounded-2xl border border-slate-200 dark:border-slate-800 shadow-sm">
-          <div className="flex items-center space-x-3 sm:space-x-3.5">
-            <img
-              src="/logo-guinee.png"
-              alt="Armoiries République de Guinée"
-              className="w-13 h-13 sm:w-14 sm:h-14 object-contain filter drop-shadow-xs flex-shrink-0 select-none"
-            />
-            <img
-              src="/aotuc-logo.png"
-              alt="Logo AOTUC"
-              className="w-9 h-9 sm:w-10 sm:h-10 rounded-full object-contain p-0.5 border border-slate-200 dark:border-slate-700 bg-white shadow-xs flex-shrink-0 select-none"
-            />
+        <div className="bg-white dark:bg-slate-900 p-5 rounded-2xl border border-slate-200 dark:border-slate-800 shadow-sm space-y-4">
+          <DualBranding
+            variant="page-header"
+            className="pb-3.5 border-b border-slate-200/80 dark:border-slate-800"
+          />
+          <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-4">
             <div>
               <div className="text-[10px] uppercase font-black tracking-wider text-slate-500 dark:text-slate-400">
-                RÉPUBLIQUE DE GUINÉE • GUICHET D ENRÔLEMENT NIVEAU 1
+                GUICHET D ENRÔLEMENT NIVEAU 1
               </div>
               <h1 className="text-xl font-black text-slate-900 dark:text-white tracking-tight">
                 Espace Opérationnel Agent — {currentUser.name}
               </h1>
               <p className="text-xs text-slate-500 dark:text-slate-400">
-                AOTUC-TRANSPORT • Enregistrement des chauffeurs, téléversement des pièces justificatives avec contrôle magic-bytes et soumission.
+                Enregistrement des chauffeurs, téléversement des pièces justificatives avec contrôle magic-bytes et soumission.
               </p>
             </div>
+            <button
+              onClick={() => navigateTo('enrolment')}
+              className="w-full sm:w-auto justify-center flex items-center space-x-2 bg-[#CE1126] hover:bg-red-700 text-white text-xs font-bold px-4 py-2.5 rounded-xl shadow-md transition cursor-pointer min-h-[44px]"
+            >
+              <UserPlus className="w-4 h-4" />
+              <span>Nouvel Enrôlement Chauffeur</span>
+            </button>
           </div>
-          <button
-            onClick={() => navigateTo('enrolment')}
-            className="w-full sm:w-auto justify-center flex items-center space-x-2 bg-[#CE1126] hover:bg-red-700 text-white text-xs font-bold px-4 py-2.5 rounded-xl shadow-md transition cursor-pointer min-h-[44px]"
-          >
-            <UserPlus className="w-4 h-4" />
-            <span>Nouvel Enrôlement Chauffeur</span>
-          </button>
         </div>
 
         {/* 4 Agent Stats */}
@@ -451,37 +434,31 @@ export const DashboardOverview: React.FC<DashboardOverviewProps> = ({
 
     return (
       <div className="space-y-6">
-        <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-4 bg-white dark:bg-slate-900 p-5 rounded-2xl border border-slate-200 dark:border-slate-800 shadow-sm">
-          <div className="flex items-center space-x-3 sm:space-x-3.5">
-            <img
-              src="/logo-guinee.png"
-              alt="Armoiries République de Guinée"
-              className="w-13 h-13 sm:w-14 sm:h-14 object-contain filter drop-shadow-xs flex-shrink-0 select-none"
-            />
-            <img
-              src="/aotuc-logo.png"
-              alt="Logo AOTUC"
-              className="w-9 h-9 sm:w-10 sm:h-10 rounded-full object-contain p-0.5 border border-slate-200 dark:border-slate-700 bg-white shadow-xs flex-shrink-0 select-none"
-            />
+        <div className="bg-white dark:bg-slate-900 p-5 rounded-2xl border border-slate-200 dark:border-slate-800 shadow-sm space-y-4">
+          <DualBranding
+            variant="page-header"
+            className="pb-3.5 border-b border-slate-200/80 dark:border-slate-800"
+          />
+          <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-4">
             <div>
               <div className="text-[10px] uppercase font-black tracking-wider text-slate-500 dark:text-slate-400">
-                RÉPUBLIQUE DE GUINÉE • RÉGIE DE BILLETTERIE AGRÉÉE
+                RÉGIE DE BILLETTERIE AGRÉÉE
               </div>
               <h1 className="text-xl font-black text-slate-900 dark:text-white tracking-tight">
                 Espace de Vente &amp; Encaissement POS
               </h1>
               <p className="text-xs text-slate-500 dark:text-slate-400">
-                AOTUC-TRANSPORT • Émission des tickets de transport urbain, encaissement en GNF et génération de reçus électroniques.
+                Émission des tickets de transport urbain, encaissement en GNF et génération de reçus électroniques.
               </p>
             </div>
+            <button
+              onClick={() => navigateTo('ticketing')}
+              className="w-full sm:w-auto justify-center flex items-center space-x-2 bg-orange-600 hover:bg-orange-700 text-white text-xs font-bold px-4 py-2.5 rounded-xl shadow-md transition cursor-pointer min-h-[44px]"
+            >
+              <Receipt className="w-4 h-4" />
+              <span>Ouvrir le Guichet POS</span>
+            </button>
           </div>
-          <button
-            onClick={() => navigateTo('ticketing')}
-            className="w-full sm:w-auto justify-center flex items-center space-x-2 bg-orange-600 hover:bg-orange-700 text-white text-xs font-bold px-4 py-2.5 rounded-xl shadow-md transition cursor-pointer min-h-[44px]"
-          >
-            <Receipt className="w-4 h-4" />
-            <span>Ouvrir le Guichet POS</span>
-          </button>
         </div>
 
         {/* 4 Distributor Stats */}
@@ -619,21 +596,15 @@ export const DashboardOverview: React.FC<DashboardOverviewProps> = ({
   return (
     <div className="space-y-6">
       {/* Title & Actions Bar */}
-      <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-4 bg-white dark:bg-slate-900 p-5 rounded-2xl border border-slate-200 dark:border-slate-800 shadow-sm">
-        <div className="flex items-center space-x-3 sm:space-x-3.5">
-          <img
-            src="/logo-guinee.png"
-            alt="Armoiries de la République de Guinée"
-            className="w-13 h-13 sm:w-14 sm:h-14 object-contain filter drop-shadow-xs flex-shrink-0 select-none"
-          />
-          <img
-            src="/aotuc-logo.png"
-            alt="Logo AOTUC"
-            className="w-9 h-9 sm:w-10 sm:h-10 rounded-full object-contain p-0.5 border border-slate-200 dark:border-slate-700 bg-white shadow-xs flex-shrink-0 select-none"
-          />
+      <div className="bg-white dark:bg-slate-900 p-5 rounded-2xl border border-slate-200 dark:border-slate-800 shadow-sm space-y-4">
+        <DualBranding
+          variant="page-header"
+          className="pb-3.5 border-b border-slate-200/80 dark:border-slate-800"
+        />
+        <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-4">
           <div>
             <div className="text-[10px] uppercase font-black tracking-wider text-slate-500 dark:text-slate-400">
-              RÉPUBLIQUE DE GUINÉE • MINISTÈRE DES TRANSPORTS
+              DIRECTION GÉNÉRALE • SUPERVISION EXÉCUTIVE
             </div>
             <h1 className="text-xl font-black text-slate-900 dark:text-white tracking-tight flex items-center space-x-2">
               <span>
@@ -653,21 +624,21 @@ export const DashboardOverview: React.FC<DashboardOverviewProps> = ({
                 : 'Supervision exécutive de la régulation des transports, décrets d agrément et émission des titres officiels.'}
             </p>
           </div>
-        </div>
-        <div className="flex items-center space-x-2 w-full sm:w-auto">
-          {isAuthority ? (
-            <span className="px-3 py-1.5 rounded-full text-xs font-bold bg-slate-100 text-slate-600 border border-slate-200">
-              Accès Consultation Exécutive
-            </span>
-          ) : (
-            <button
-              onClick={onOpenValidationQueue}
-              className="w-full sm:w-auto justify-center flex items-center space-x-2 bg-[#CE1126] hover:bg-red-700 text-white text-xs font-bold px-4 py-2.5 rounded-xl shadow-md transition cursor-pointer min-h-[44px]"
-            >
-              <span>Examiner les Dossiers Niveau 3</span>
-              <ArrowUpRight className="w-4 h-4" />
-            </button>
-          )}
+          <div className="flex items-center space-x-2 w-full sm:w-auto">
+            {isAuthority ? (
+              <span className="px-3 py-1.5 rounded-full text-xs font-bold bg-slate-100 text-slate-600 border border-slate-200">
+                Accès Consultation Exécutive
+              </span>
+            ) : (
+              <button
+                onClick={onOpenValidationQueue}
+                className="w-full sm:w-auto justify-center flex items-center space-x-2 bg-[#CE1126] hover:bg-red-700 text-white text-xs font-bold px-4 py-2.5 rounded-xl shadow-md transition cursor-pointer min-h-[44px]"
+              >
+                <span>Examiner les Dossiers Niveau 3</span>
+                <ArrowUpRight className="w-4 h-4" />
+              </button>
+            )}
+          </div>
         </div>
       </div>
 

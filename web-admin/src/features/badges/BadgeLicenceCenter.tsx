@@ -29,6 +29,7 @@ import { buildApiUrl, getStoredAuthToken } from '../../utils/api';
 import { AOTUC_SECTOR_LIST, resolveSectorConfig } from '../../utils/sectorColors';
 import PrintCredentialModal, { PrintableCredentialData } from './PrintCredentialModal';
 import ChauffeurBadgeCard from './ChauffeurBadgeCard';
+import DualBranding from '../../components/DualBranding';
 
 export type BadgeWorkflowStatus =
   | 'VALIDE'
@@ -908,77 +909,83 @@ export const BadgeLicenceCenter: React.FC<{ currentUser?: UserContext }> = ({ cu
   return (
     <div className="space-y-6">
       {/* Header */}
-      <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
-        <div>
-          <div className="flex flex-wrap items-center gap-2">
-            <span className="w-2.5 h-2.5 rounded-full bg-[#CE1126]" />
-            <h1 className="text-xl font-bold text-slate-900 dark:text-slate-100">
-              Centre des Titres Sécurisés — Badges & Licences Ed25519
-            </h1>
-            {canValidateBadge ? (
-              <span className="px-2.5 py-0.5 bg-emerald-100 text-emerald-800 dark:bg-emerald-950/80 dark:text-emerald-300 text-[10px] font-bold rounded-full border border-emerald-300 dark:border-emerald-800">
-                {isDirector
-                  ? "Autorité Nationale de Validation & Émission (Directeur Général)"
-                  : `Autorité de Validation des Badges (${currentUser?.communeName || 'Chef des Agents'})`}
-              </span>
-            ) : (
-              <span className="px-2.5 py-0.5 bg-slate-100 text-slate-600 dark:bg-slate-800 dark:text-slate-300 text-[10px] font-medium rounded-full flex items-center space-x-1">
-                <Lock className="w-3 h-3 text-slate-400" />
-                <span>Consultation & Suivi des Badges</span>
-              </span>
-            )}
+      <div className="bg-white dark:bg-slate-900 p-5 rounded-2xl border border-slate-200 dark:border-slate-800 shadow-sm space-y-4">
+        <DualBranding
+          variant="page-header"
+          className="pb-3.5 border-b border-slate-200/80 dark:border-slate-800"
+        />
+        <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
+          <div>
+            <div className="flex flex-wrap items-center gap-2">
+              <span className="w-2.5 h-2.5 rounded-full bg-[#CE1126]" />
+              <h1 className="text-xl font-bold text-slate-900 dark:text-slate-100">
+                Centre des Titres Sécurisés — Badges &amp; Licences Ed25519
+              </h1>
+              {canValidateBadge ? (
+                <span className="px-2.5 py-0.5 bg-emerald-100 text-emerald-800 dark:bg-emerald-950/80 dark:text-emerald-300 text-[10px] font-bold rounded-full border border-emerald-300 dark:border-emerald-800">
+                  {isDirector
+                    ? "Autorité Nationale de Validation & Émission (Directeur Général)"
+                    : `Autorité de Validation des Badges (${currentUser?.communeName || 'Chef des Agents'})`}
+                </span>
+              ) : (
+                <span className="px-2.5 py-0.5 bg-slate-100 text-slate-600 dark:bg-slate-800 dark:text-slate-300 text-[10px] font-medium rounded-full flex items-center space-x-1">
+                  <Lock className="w-3 h-3 text-slate-400" />
+                  <span>Consultation &amp; Suivi des Badges</span>
+                </span>
+              )}
+            </div>
+            <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">
+              Validation, Signature Ed25519 et Impression Badges CR80 (PVC) &amp; Vignettes 100×100mm
+            </p>
           </div>
-          <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">
-            Autorité Organisatrice des Transports Urbains de Conakry • Validation, Signature Ed25519 et Impression Badges CR80 (PVC) & Vignettes 100×100mm
-          </p>
-        </div>
 
-        {/* Tab switch — Clear Separation between Badges and Stickers */}
-        <div className="flex items-center space-x-2">
-          <button
-            type="button"
-            onClick={() => fetchDriverBadges(selectedBadge?.driverId)}
-            disabled={isLoadingBadges}
-            className="px-3 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-200 text-xs font-semibold hover:bg-slate-50 dark:hover:bg-slate-700 flex items-center space-x-1.5 transition cursor-pointer"
-            title="Actualiser la liste des chauffeurs et badges depuis la base PostgreSQL"
-          >
-            <RefreshCw className={`w-3.5 h-3.5 ${isLoadingBadges ? 'animate-spin text-blue-600' : ''}`} />
-            <span>Actualiser</span>
-          </button>
-
-          <div className="flex bg-slate-200 dark:bg-slate-800 p-1 rounded-lg">
+          {/* Tab switch — Clear Separation between Badges and Stickers */}
+          <div className="flex items-center space-x-2">
             <button
               type="button"
-              onClick={() => {
-                setActiveTab('badges');
-                setVerificationFeedback(null);
-                setErrorFeedback(null);
-              }}
-              className={`px-3 py-1.5 rounded-md text-xs font-semibold flex items-center space-x-2 transition cursor-pointer ${
-                activeTab === 'badges'
-                  ? 'bg-slate-900 text-white shadow-sm'
-                  : 'text-slate-600 dark:text-slate-300 hover:text-slate-900'
-              }`}
+              onClick={() => fetchDriverBadges(selectedBadge?.driverId)}
+              disabled={isLoadingBadges}
+              className="px-3 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-200 text-xs font-semibold hover:bg-slate-50 dark:hover:bg-slate-700 flex items-center space-x-1.5 transition cursor-pointer"
+              title="Actualiser la liste des chauffeurs et badges depuis la base PostgreSQL"
             >
-              <IdCard className="w-4 h-4 text-[#FCD116]" />
-              <span>Badges Chauffeurs (CR80)</span>
+              <RefreshCw className={`w-3.5 h-3.5 ${isLoadingBadges ? 'animate-spin text-blue-600' : ''}`} />
+              <span>Actualiser</span>
             </button>
-            <button
-              type="button"
-              onClick={() => {
-                setActiveTab('licences');
-                setVerificationFeedback(null);
-                setErrorFeedback(null);
-              }}
-              className={`px-3 py-1.5 rounded-md text-xs font-semibold flex items-center space-x-2 transition cursor-pointer ${
-                activeTab === 'licences'
-                  ? 'bg-slate-900 text-white shadow-sm'
-                  : 'text-slate-600 dark:text-slate-300 hover:text-slate-900'
-              }`}
-            >
-              <FileCheck2 className="w-4 h-4 text-[#FCD116]" />
-              <span>Vignettes Véhicules (100×100)</span>
-            </button>
+
+            <div className="flex bg-slate-200 dark:bg-slate-800 p-1 rounded-lg">
+              <button
+                type="button"
+                onClick={() => {
+                  setActiveTab('badges');
+                  setVerificationFeedback(null);
+                  setErrorFeedback(null);
+                }}
+                className={`px-3 py-1.5 rounded-md text-xs font-semibold flex items-center space-x-2 transition cursor-pointer ${
+                  activeTab === 'badges'
+                    ? 'bg-slate-900 text-white shadow-sm'
+                    : 'text-slate-600 dark:text-slate-300 hover:text-slate-900'
+                }`}
+              >
+                <IdCard className="w-4 h-4 text-[#FCD116]" />
+                <span>Badges Chauffeurs (CR80)</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setActiveTab('licences');
+                  setVerificationFeedback(null);
+                  setErrorFeedback(null);
+                }}
+                className={`px-3 py-1.5 rounded-md text-xs font-semibold flex items-center space-x-2 transition cursor-pointer ${
+                  activeTab === 'licences'
+                    ? 'bg-slate-900 text-white shadow-sm'
+                    : 'text-slate-600 dark:text-slate-300 hover:text-slate-900'
+                }`}
+              >
+                <FileCheck2 className="w-4 h-4 text-[#FCD116]" />
+                <span>Vignettes Véhicules (100×100)</span>
+              </button>
+            </div>
           </div>
         </div>
       </div>
@@ -1790,26 +1797,42 @@ export const BadgeLicenceCenter: React.FC<{ currentUser?: UserContext }> = ({ cu
                   <div className="flex-1" style={{ backgroundColor: '#009460' }} />
                 </div>
 
-                {/* Header with Both Logos */}
-                <div className="flex items-center justify-between border-b border-slate-700/80 pb-1 mt-1">
-                  <img
-                    src="/logo-guinee.png"
-                    alt="Guinée"
-                    className="w-6 h-6 rounded-full bg-white/10 p-0.5 object-contain flex-shrink-0"
-                  />
-                  <div className="text-center flex-1 leading-tight px-1">
-                    <div className="text-[6.5px] uppercase font-bold tracking-wider text-slate-300">
-                      RÉPUBLIQUE DE GUINÉE
-                    </div>
-                    <div className="text-[8.5px] font-black uppercase text-[#FCD116]">
-                      AOTUC • VIGNETTE OFFICIELLE
+                {/* Header with Both Official Identities (Left: République de Guinée | Right: AOTUC — No Divider) */}
+                <div className="flex items-center justify-between border-b border-slate-700/80 pb-1.5 mt-1 gap-1.5">
+                  <div className="flex items-center gap-1 min-w-0">
+                    <img
+                      src="/logo-guinee.png?v=3"
+                      alt="République de Guinée"
+                      style={{ width: '24px', height: '24px', objectFit: 'contain' }}
+                      className="shrink-0"
+                    />
+                    <div className="leading-tight text-left">
+                      <div className="text-[6px] uppercase font-black tracking-tight text-white">
+                        RÉPUBLIQUE DE GUINÉE
+                      </div>
+                      <div className="text-[5px] uppercase font-bold text-slate-300">
+                        MINISTÈRE DES TRANSPORTS
+                      </div>
                     </div>
                   </div>
-                  <img
-                    src="/aotuc-logo.png"
-                    alt="AOTUC"
-                    className="w-6 h-6 rounded-full bg-white p-0.5 object-contain border border-slate-700 flex-shrink-0 shadow-sm"
-                  />
+
+                  <div className="flex items-center gap-1 min-w-0 justify-end">
+                    <div className="rounded-full bg-white p-0.5 flex items-center justify-center shrink-0" style={{ width: '21px', height: '21px' }}>
+                      <img
+                        src="/aotuc-logo.png?v=3"
+                        alt="AOTUC"
+                        style={{ width: '18px', height: '18px', objectFit: 'contain' }}
+                      />
+                    </div>
+                    <div className="leading-tight text-left">
+                      <div className="text-[6px] font-black uppercase text-[#FCD116]">
+                        AOTUC-TRANSPORT
+                      </div>
+                      <div className="text-[4.8px] font-medium text-slate-300">
+                        Transports Urbains Conakry
+                      </div>
+                    </div>
+                  </div>
                 </div>
 
                 {/* Central Plate Box */}

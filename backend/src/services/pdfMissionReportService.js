@@ -6,6 +6,7 @@ import { AOTUC_BRANDING } from '../config/branding.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
+const GUINEA_LOGO_PATH = path.resolve(__dirname, '../../assets/logo-guinee.png');
 const OFFICIAL_LOGO_PATH = path.resolve(__dirname, '../../assets/aotuc-logo.png');
 
 export class PdfMissionReportService {
@@ -46,43 +47,56 @@ export class PdfMissionReportService {
 
       let y = 20;
 
-      // 2. Official Institutional Header
-      if (fs.existsSync(OFFICIAL_LOGO_PATH)) {
+      // 2. Official Institutional Header (Left: République de Guinée | Right: AOTUC — No Vertical Divider)
+      if (fs.existsSync(GUINEA_LOGO_PATH)) {
         try {
-          doc.image(OFFICIAL_LOGO_PATH, margin, y, { width: 44, height: 44 });
+          doc.image(GUINEA_LOGO_PATH, margin, y, { fit: [42, 42] });
         } catch (_) {}
       }
 
-      // Left Header: Republic of Guinea
+      // Left Group: Republic of Guinea
       doc
         .font('Helvetica-Bold')
         .fontSize(9)
+        .fillColor('#0F172A')
+        .text('RÉPUBLIQUE DE GUINÉE', margin + 48, y + 2, { align: 'left' })
+        .font('Helvetica-Bold')
+        .fontSize(8)
         .fillColor('#1E293B')
-        .text('RÉPUBLIQUE DE GUINÉE', margin + 52, y, { align: 'left' })
+        .text('MINISTÈRE DES TRANSPORTS', margin + 48, y + 14)
         .font('Helvetica-Oblique')
         .fontSize(7.5)
         .fillColor('#64748B')
-        .text('Travail — Justice — Solidarité', margin + 52, y + 12)
-        .font('Helvetica-Bold')
-        .fontSize(8)
-        .fillColor('#0F172A')
-        .text('MINISTÈRE DES TRANSPORTS', margin + 52, y + 23);
+        .text('Travail — Justice — Solidarité', margin + 48, y + 25);
 
-      // Right Header: AOTUC Official Header
+      // Right Group: AOTUC Official Logo & Identity
+      if (fs.existsSync(OFFICIAL_LOGO_PATH)) {
+        try {
+          doc.image(OFFICIAL_LOGO_PATH, margin + 275, y + 3, { fit: [35, 35] });
+        } catch (_) {}
+      }
+
       doc
         .font('Helvetica-Bold')
-        .fontSize(8.5)
+        .fontSize(9)
         .fillColor(AOTUC_BRANDING.colors.primaryNavy)
-        .text(AOTUC_BRANDING.fullName, margin + 200, y, {
-          width: contentWidth - 200,
-          align: 'right',
+        .text('AOTUC-TRANSPORT', margin + 316, y + 2, {
+          width: contentWidth - 316,
+          align: 'left',
+        })
+        .font('Helvetica')
+        .fontSize(7.5)
+        .fillColor('#334155')
+        .text(AOTUC_BRANDING.nameFr, margin + 316, y + 14, {
+          width: contentWidth - 316,
+          align: 'left',
         })
         .font('Helvetica-Oblique')
         .fontSize(7)
         .fillColor(AOTUC_BRANDING.colors.mottoSky)
-        .text(AOTUC_BRANDING.mottoQuote, margin + 200, y + 24, {
-          width: contentWidth - 200,
-          align: 'right',
+        .text(AOTUC_BRANDING.mottoQuote, margin + 316, y + 25, {
+          width: contentWidth - 316,
+          align: 'left',
         });
 
       y += 50;

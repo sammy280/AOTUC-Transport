@@ -26,6 +26,7 @@ import {
 import { UserContext } from '../../types';
 import { OFFICIAL_COMMUNES } from '../../config/communes';
 import { buildApiUrl, getStoredAuthToken } from '../../utils/api';
+import DualBranding from '../../components/DualBranding';
 
 export type AuthorityStatus = 'ACTIF' | 'EN_ATTENTE_VALIDATION' | 'SUSPENDU' | 'INACTIF';
 
@@ -513,16 +514,15 @@ export const AuthorityManagementView: React.FC<AuthorityManagementViewProps> = (
   return (
     <div className="space-y-6">
       {/* 1. Header Banner */}
-      <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-5 shadow-sm flex flex-col md:flex-row md:items-center justify-between gap-4">
-        <div className="flex items-start sm:items-center space-x-3.5">
-          <img
-            src="/aotuc-logo.png"
-            alt="Armoiries République de Guinée"
-            className="w-12 h-12 rounded-full p-1 bg-white border border-slate-200 shadow-sm flex-shrink-0 object-contain"
-          />
+      <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-5 shadow-sm space-y-4">
+        <DualBranding
+          variant="page-header"
+          className="pb-3.5 border-b border-slate-200/80 dark:border-slate-800"
+        />
+        <div className="flex flex-col md:flex-row md:items-center justify-between gap-4">
           <div>
             <div className="text-[10px] uppercase font-bold tracking-wider text-slate-400 dark:text-slate-500">
-              RÉPUBLIQUE DE GUINÉE • MINISTÈRE DES TRANSPORTS • DIRECTION GÉNÉRALE
+              DIRECTION GÉNÉRALE • COORDINATION INTER-SERVICES
             </div>
             <h1 className="text-xl font-black text-slate-900 dark:text-white tracking-tight flex items-center space-x-2">
               <span>Registre Officiel des Autorités Administratives</span>
@@ -534,15 +534,14 @@ export const AuthorityManagementView: React.FC<AuthorityManagementViewProps> = (
               Accréditation officielle, coordonnées et gestion territoriale des officiers, magistrats et corps de contrôle.
             </p>
           </div>
-        </div>
 
-        <div className="flex items-center space-x-2 self-start md:self-auto">
-          <button
-            onClick={() => {
-              resetForm();
-              setIsRegisterModalOpen(true);
-            }}
-            className="flex items-center space-x-2 px-4 py-2.5 rounded-xl text-xs font-bold bg-slate-900 hover:bg-slate-800 text-white shadow-md transition cursor-pointer min-h-[44px]"
+          <div className="flex items-center space-x-2 self-start md:self-auto">
+            <button
+              onClick={() => {
+                resetForm();
+                setIsRegisterModalOpen(true);
+              }}
+              className="flex items-center space-x-2 px-4 py-2.5 rounded-xl text-xs font-bold bg-slate-900 hover:bg-slate-800 text-white shadow-md transition cursor-pointer min-h-[44px]"
           >
             <UserPlus className="w-4 h-4 text-[#FCD116]" />
             <span>Enregistrer une Autorité</span>
@@ -555,6 +554,7 @@ export const AuthorityManagementView: React.FC<AuthorityManagementViewProps> = (
           >
             <RefreshCw className={`w-4 h-4 ${isLoading ? 'animate-spin text-blue-600' : ''}`} />
           </button>
+          </div>
         </div>
       </div>
 
@@ -1353,9 +1353,9 @@ export const AuthorityManagementView: React.FC<AuthorityManagementViewProps> = (
                 <div className="flex-1 bg-[#FCD116]" />
                 <div className="flex-1 bg-[#009460]" />
               </div>
-              <div className="p-5 flex items-center justify-between border-b border-slate-200 dark:border-slate-800">
-                <div className="flex items-center space-x-3">
-                  <img src="/aotuc-logo.png" alt="AOTUC" className="w-8 h-8 rounded-full object-contain" />
+              <div className="p-5 space-y-3 border-b border-slate-200 dark:border-slate-800">
+                <DualBranding variant="compact" />
+                <div className="pt-2 border-t border-slate-100 dark:border-slate-800 flex items-center justify-between">
                   <div>
                     <div className="text-[10px] font-bold text-slate-400 uppercase">
                       FICHE D’ACCRÉDITATION OFFICIELLE AOTUC
@@ -1364,13 +1364,13 @@ export const AuthorityManagementView: React.FC<AuthorityManagementViewProps> = (
                       {selectedAuthority.fullName}
                     </div>
                   </div>
+                  <button
+                    onClick={() => setIsDetailModalOpen(false)}
+                    className="text-slate-400 hover:text-slate-600 dark:hover:text-slate-200"
+                  >
+                    <X className="w-5 h-5" />
+                  </button>
                 </div>
-                <button
-                  onClick={() => setIsDetailModalOpen(false)}
-                  className="text-slate-400 hover:text-slate-600 dark:hover:text-slate-200"
-                >
-                  <X className="w-5 h-5" />
-                </button>
               </div>
             </div>
 

@@ -538,26 +538,53 @@ function renderLicenceSticker(licence: PrintableLicenceData, isPrintMode = false
         <div className="flex-1" style={{ backgroundColor: '#009460' }} />
       </div>
 
-      {/* Top Header with Guinea Seal, Title, and AOTUC Logo */}
-      <div className="px-3 pt-2 pb-1.5 border-b border-slate-700/80 flex items-center justify-between bg-slate-950/60">
-        <img
-          src="/logo-guinee.png"
-          alt="Armoiries République de Guinée"
-          className="w-7 h-7 rounded-full bg-white/10 p-0.5 object-contain flex-shrink-0"
-        />
-        <div className="text-center flex-1 leading-tight px-1.5">
-          <div className="text-[6.5px] uppercase font-bold tracking-wider text-slate-300">
-            RÉPUBLIQUE DE GUINÉE • MINISTÈRE DES TRANSPORTS
-          </div>
-          <div className="text-[9px] font-black uppercase text-[#FCD116] tracking-wide">
-            AOTUC • VIGNETTE OFFICIELLE DE TRANSPORT
+      {/* Top Header with Left: République de Guinée | Right: AOTUC — No Divider */}
+      <div className="px-2.5 pt-2 pb-1.5 border-b border-slate-700/80 flex items-center justify-between bg-slate-950/60 gap-2">
+        {/* LEFT GROUP: RÉPUBLIQUE DE GUINÉE */}
+        <div className="flex items-center gap-1.5 min-w-0">
+          <img
+            src="/logo-guinee.png?v=3"
+            alt="Armoiries République de Guinée"
+            style={{ width: '26px', height: '26px', objectFit: 'contain' }}
+            className="shrink-0"
+          />
+          <div className="leading-tight text-left">
+            <div className="text-[6.2px] uppercase font-black tracking-tight text-white">
+              RÉPUBLIQUE DE GUINÉE
+            </div>
+            <div className="text-[5.2px] uppercase font-bold text-slate-300">
+              MINISTÈRE DES TRANSPORTS
+            </div>
+            <div className="text-[4.5px] uppercase font-bold text-[#FCD116]">
+              Travail — Justice — Solidarité
+            </div>
           </div>
         </div>
-        <img
-          src="/aotuc-logo.png"
-          alt="AOTUC"
-          className="w-7 h-7 rounded-full bg-white p-0.5 object-contain border border-slate-700 flex-shrink-0 shadow-sm"
-        />
+
+        {/* RIGHT GROUP: AOTUC */}
+        <div className="flex items-center gap-1.5 min-w-0 justify-end">
+          <div
+            className="rounded-full bg-white p-0.5 flex items-center justify-center shrink-0 shadow-xs"
+            style={{ width: '23px', height: '23px' }}
+          >
+            <img
+              src="/aotuc-logo.png?v=3"
+              alt="AOTUC"
+              style={{ width: '20px', height: '20px', objectFit: 'contain' }}
+            />
+          </div>
+          <div className="leading-tight text-left">
+            <div className="text-[6.2px] font-black uppercase text-[#FCD116]">
+              AOTUC-TRANSPORT
+            </div>
+            <div className="text-[4.8px] font-medium text-slate-300">
+              Autorité Organisatrice des Transports
+            </div>
+            <div className="text-[4.8px] font-medium text-slate-300">
+              Urbains de Conakry
+            </div>
+          </div>
+        </div>
       </div>
 
       {/* Central Body: Plate Number & Vehicle Specs */}

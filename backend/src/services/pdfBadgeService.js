@@ -79,65 +79,67 @@ export class PdfBadgeService {
       doc.rect(80.88, 0, 80.88, 3.5).fill('#FCD116');
       doc.rect(161.76, 0, 80.89, 3.5).fill('#009460');
 
-      // 2. Official Government Header Band (y = 3.5..27) with Side-by-Side Logos
-      doc.rect(0, 3.5, 242.65, 23.5).fill('#0B1E36');
+      // 2. Official Government Header Band (y = 3.5..27) — Left: République de Guinée | Right: AOTUC (No Vertical Divider)
+      const drawDualIdentityHeader = () => {
+        doc.rect(0, 3.5, 242.65, 23.5).fill('#0B1E36');
 
-      // Primary Logo: République de Guinée Coat of Arms (Slightly larger: 18pt x 18pt, fit/contain)
-      if (fs.existsSync(GUINEA_LOGO_PATH)) {
-        try {
-          doc.image(GUINEA_LOGO_PATH, 7, 6.2, {
-            fit: [18, 18],
-            align: 'center',
-            valign: 'center',
-          });
-        } catch (_) {}
-      }
+        // LEFT GROUP — RÉPUBLIQUE DE GUINÉE (Emblem slightly larger: 18pt x 18pt + government text)
+        if (fs.existsSync(GUINEA_LOGO_PATH)) {
+          try {
+            doc.image(GUINEA_LOGO_PATH, 6, 6.2, {
+              fit: [18, 18],
+              align: 'center',
+              valign: 'center',
+            });
+          } catch (_) {}
+        }
 
-      // Subtle vertical divider between logos
-      doc
-        .moveTo(28, 7.5)
-        .lineTo(28, 23)
-        .strokeColor('#475569')
-        .lineWidth(0.6)
-        .stroke();
+        doc
+          .fontSize(5.0)
+          .font('Helvetica-Bold')
+          .fillColor('#FFFFFF')
+          .text('RÉPUBLIQUE DE GUINÉE', 27, 6.5, { lineBreak: false });
+        doc
+          .fontSize(4.1)
+          .font('Helvetica-Bold')
+          .fillColor('#E2E8F0')
+          .text('MINISTÈRE DES TRANSPORTS', 27, 12.5, { lineBreak: false });
+        doc
+          .fontSize(3.6)
+          .font('Helvetica-Bold')
+          .fillColor('#FCD116')
+          .text('Travail — Justice — Solidarité', 27, 18.0, { lineBreak: false });
 
-      // Secondary Logo: AOTUC Logo (14pt x 14pt inside 16pt white disc, fit/contain)
-      doc.circle(39, 15.2, 8).fill('#FFFFFF');
-      if (fs.existsSync(OFFICIAL_LOGO_PATH)) {
-        try {
-          doc.image(OFFICIAL_LOGO_PATH, 32, 8.2, {
-            fit: [14, 14],
-            align: 'center',
-            valign: 'center',
-          });
-        } catch (_) {}
-      }
+        // RIGHT GROUP — AOTUC (Circular AOTUC logo 13pt inside 15pt white disc + AOTUC text)
+        doc.circle(133, 15.2, 7.5).fill('#FFFFFF');
+        if (fs.existsSync(OFFICIAL_LOGO_PATH)) {
+          try {
+            doc.image(OFFICIAL_LOGO_PATH, 126.5, 8.7, {
+              fit: [13, 13],
+              align: 'center',
+              valign: 'center',
+            });
+          } catch (_) {}
+        }
 
-      // Full Institutional Header Text
-      doc
-        .fontSize(5.1)
-        .font('Helvetica-Bold')
-        .fillColor('#FFFFFF')
-        .text('RÉPUBLIQUE DE GUINÉE • MINISTÈRE DES TRANSPORTS', 50, 6.2, {
-          width: 186,
-          lineBreak: false,
-        });
-      doc
-        .fontSize(4.2)
-        .font('Helvetica')
-        .fillColor('#CBD5E1')
-        .text('Autorité Organisatrice des Transports Urbains de Conakry (AOTUC)', 50, 12.6, {
-          width: 186,
-          lineBreak: false,
-        });
-      doc
-        .fontSize(5.8)
-        .font('Helvetica-Bold')
-        .fillColor('#FCD116')
-        .text('CARTE PROFESSIONNELLE DE CONDUCTEUR', 50, 18.2, {
-          width: 186,
-          lineBreak: false,
-        });
+        doc
+          .fontSize(5.0)
+          .font('Helvetica-Bold')
+          .fillColor('#FCD116')
+          .text('AOTUC-TRANSPORT', 143, 6.5, { lineBreak: false });
+        doc
+          .fontSize(3.7)
+          .font('Helvetica')
+          .fillColor('#E2E8F0')
+          .text('Autorité Organisatrice des Transports', 143, 12.5, { lineBreak: false });
+        doc
+          .fontSize(3.7)
+          .font('Helvetica')
+          .fillColor('#E2E8F0')
+          .text('Urbains de Conakry', 143, 17.5, { lineBreak: false });
+      };
+
+      drawDualIdentityHeader();
 
       // 3. Full-Width Prominent Transport Sector Banner (y = 27..42.5)
       doc.rect(0, 27, 242.65, 15.5).fill(activeColorHex);
@@ -301,53 +303,16 @@ export class PdfBadgeService {
       doc.rect(80.88, 0, 80.88, 3.5).fill('#FCD116');
       doc.rect(161.76, 0, 80.89, 3.5).fill('#009460');
 
-      // 2. Navy Header with Side-by-Side Logos
-      doc.rect(0, 3.5, 242.65, 20.5).fill('#0B1E36');
-      if (fs.existsSync(GUINEA_LOGO_PATH)) {
-        try {
-          doc.image(GUINEA_LOGO_PATH, 7, 6, {
-            fit: [15, 15],
-            align: 'center',
-            valign: 'center',
-          });
-        } catch (_) {}
-      }
-      doc.moveTo(25, 7).lineTo(25, 20.5).strokeColor('#475569').lineWidth(0.5).stroke();
-      doc.circle(34.5, 13.7, 6.8).fill('#FFFFFF');
-      if (fs.existsSync(OFFICIAL_LOGO_PATH)) {
-        try {
-          doc.image(OFFICIAL_LOGO_PATH, 28.5, 7.7, {
-            fit: [12, 12],
-            align: 'center',
-            valign: 'center',
-          });
-        } catch (_) {}
-      }
-
-      doc
-        .fontSize(5.5)
-        .font('Helvetica-Bold')
-        .fillColor('#FCD116')
-        .text('CONDITIONS RÉGLEMENTAIRES D EXERCICE', 45, 7.5, {
-          align: 'right',
-          width: 189.65,
-        });
-      doc
-        .fontSize(4.4)
-        .font('Helvetica')
-        .fillColor('#CBD5E1')
-        .text('RÉPUBLIQUE DE GUINÉE • MINISTÈRE DES TRANSPORTS • AOTUC', 45, 14.5, {
-          align: 'right',
-          width: 189.65,
-        });
+      // 2. Navy Header with Paired Official Identities (Left: République de Guinée | Right: AOTUC — No Divider)
+      drawDualIdentityHeader();
 
       // 3. Full-Width Sector Authorization Bar
-      doc.rect(0, 24, 242.65, 12.5).fill(activeColorHex);
+      doc.rect(0, 27, 242.65, 11.5).fill(activeColorHex);
       doc
-        .fontSize(6.5)
+        .fontSize(5.8)
         .font('Helvetica-Bold')
         .fillColor(activeTextColorHex)
-        .text(`SECTEUR AUTORISÉ : ${activeBadgeTitle}`, 0, 27.5, {
+        .text(`CONDITIONS D EXERCICE • SECTEUR AUTORISÉ : ${activeBadgeTitle}`, 0, 30, {
           align: 'center',
           width: 242.65,
         });
@@ -466,19 +431,35 @@ export class PdfBadgeService {
       // Outer border (Adhesive cut line)
       doc.rect(4, 4, 275.46, 275.46).strokeColor('#0B1E36').lineWidth(2).stroke();
 
-      // Top Header
-      doc.rect(6, 6, 271.46, 32).fill('#0B1E36');
+      // Top Header (Left: République de Guinée | Right: AOTUC — No Vertical Divider)
+      doc.rect(6, 6, 271.46, 34).fill('#0B1E36');
 
-      if (fs.existsSync(OFFICIAL_LOGO_PATH)) {
+      if (fs.existsSync(GUINEA_LOGO_PATH)) {
         try {
-          doc.image(OFFICIAL_LOGO_PATH, 10, 8, { width: 26, height: 26 });
+          doc.image(GUINEA_LOGO_PATH, 10, 11, { fit: [23, 23] });
         } catch (_) {}
       }
 
-      doc.fontSize(8).font('Helvetica-Bold').fillColor('#FFFFFF')
-        .text('RÉPUBLIQUE DE GUINÉE • MINISTÈRE DES TRANSPORTS', 6, 12, { align: 'center', width: 271.46 });
-      doc.fontSize(9.5).font('Helvetica-Bold').fillColor('#FCD116')
-        .text('AOTUC — LICENCE D EXPLOITATION URBAINE', 6, 23, { align: 'center', width: 271.46 });
+      doc.fontSize(5.8).font('Helvetica-Bold').fillColor('#FFFFFF')
+        .text('RÉPUBLIQUE DE GUINÉE', 36, 12, { lineBreak: false });
+      doc.fontSize(4.7).font('Helvetica-Bold').fillColor('#E2E8F0')
+        .text('MINISTÈRE DES TRANSPORTS', 36, 19.5, { lineBreak: false });
+      doc.fontSize(4.0).font('Helvetica-Bold').fillColor('#FCD116')
+        .text('Travail — Justice — Solidarité', 36, 26.5, { lineBreak: false });
+
+      doc.circle(155, 23, 9.5).fill('#FFFFFF');
+      if (fs.existsSync(OFFICIAL_LOGO_PATH)) {
+        try {
+          doc.image(OFFICIAL_LOGO_PATH, 147, 15, { fit: [16, 16] });
+        } catch (_) {}
+      }
+
+      doc.fontSize(5.8).font('Helvetica-Bold').fillColor('#FCD116')
+        .text('AOTUC-TRANSPORT', 168, 12, { lineBreak: false });
+      doc.fontSize(4.3).font('Helvetica').fillColor('#E2E8F0')
+        .text('Autorité Organisatrice des Transports', 168, 19.5, { lineBreak: false });
+      doc.fontSize(4.3).font('Helvetica').fillColor('#E2E8F0')
+        .text('Urbains de Conakry', 168, 25.8, { lineBreak: false });
 
       // Route Code Badge
       doc.rect(20, 48, 80, 36).fill('#CE1126');
@@ -535,7 +516,7 @@ export class PdfBadgeService {
       // 74mm x 140mm = 210pt x 396pt
       const doc = new PDFDocument({
         size: [210, 396],
-        margins: { top: 8, bottom: 8, left: 10, right: 10 },
+        margins: { top: 0, bottom: 0, left: 0, right: 0 },
         info: {
           Title: `AOTUC-Billet-${ticketNumber}`,
           Author: 'AOTUC Guinée',
@@ -552,17 +533,32 @@ export class PdfBadgeService {
       doc.rect(70, 0, 70, 4).fill('#FCD116');
       doc.rect(140, 0, 70, 4).fill('#009460');
 
-      // 2. Header
-      if (fs.existsSync(OFFICIAL_LOGO_PATH)) {
+      // 2. Header (Left: République de Guinée | Right: AOTUC — No Vertical Divider)
+      if (fs.existsSync(GUINEA_LOGO_PATH)) {
         try {
-          doc.image(OFFICIAL_LOGO_PATH, 10, 8, { width: 18, height: 18 });
+          doc.image(GUINEA_LOGO_PATH, 8, 7, { fit: [16, 16] });
         } catch (_) {}
       }
 
-      doc.fontSize(5.5).font('Helvetica-Bold').fillColor('#0B1E36')
-        .text('RÉPUBLIQUE DE GUINÉE • MINISTÈRE DES TRANSPORTS', 10, 10, { align: 'center', width: 190 });
-      doc.fontSize(7).font('Helvetica-Bold').fillColor('#CE1126')
-        .text('AOTUC — TITRE DE TRANSPORT URBAIN', 10, 18, { align: 'center', width: 190 });
+      doc.fontSize(4.6).font('Helvetica-Bold').fillColor('#0B1E36')
+        .text('RÉPUBLIQUE DE GUINÉE', 26, 8, { lineBreak: false });
+      doc.fontSize(3.8).font('Helvetica-Bold').fillColor('#334155')
+        .text('MINISTÈRE DES TRANSPORTS', 26, 14, { lineBreak: false });
+      doc.fontSize(3.4).font('Helvetica-Bold').fillColor('#64748B')
+        .text('Travail — Justice — Solidarité', 26, 19.5, { lineBreak: false });
+
+      if (fs.existsSync(OFFICIAL_LOGO_PATH)) {
+        try {
+          doc.image(OFFICIAL_LOGO_PATH, 111, 8, { fit: [13, 13] });
+        } catch (_) {}
+      }
+
+      doc.fontSize(4.6).font('Helvetica-Bold').fillColor('#CE1126')
+        .text('AOTUC-TRANSPORT', 126, 8, { lineBreak: false });
+      doc.fontSize(3.6).font('Helvetica').fillColor('#334155')
+        .text('Autorité Organisatrice des Transports', 126, 14, { lineBreak: false });
+      doc.fontSize(3.6).font('Helvetica').fillColor('#334155')
+        .text('Urbains de Conakry', 126, 19, { lineBreak: false });
 
       // Dividing Line
       doc.moveTo(10, 29).lineTo(200, 29).strokeColor('#E2E8F0').lineWidth(0.5).stroke();
@@ -580,13 +576,13 @@ export class PdfBadgeService {
       doc.fontSize(5).font('Helvetica-Bold').fillColor('#64748B').text('LIGNE RÉGLEMENTÉE', 10, 62);
       doc.fontSize(7.5).font('Helvetica-Bold').fillColor('#2563EB').text(routeName, 10, 68);
 
-      doc.fontSize(5).font('Helvetica-Bold').fillColor('#64748B').text('ORIGINE → DESTINATION', 10, 80);
-      doc.fontSize(6.5).font('Helvetica').fillColor('#0F172A').text(`${departure}  ➔  ${destination}`, 10, 86);
+      doc.fontSize(5).font('Helvetica-Bold').fillColor('#64748B').text('ORIGINE -> DESTINATION', 10, 80);
+      doc.fontSize(6.5).font('Helvetica').fillColor('#0F172A').text(`${departure}  ->  ${destination}`, 10, 86);
 
       // Financial Details Table
       doc.rect(10, 98, 190, 38).fill('#F1F5F9');
       doc.fontSize(5.5).font('Helvetica-Bold').fillColor('#64748B').text('TARIF RÉGLEMENTAIRE (GNF)', 15, 103);
-      doc.fontSize(14).font('Helvetica-Bold').fillColor('#009460').text(`${fareGnf.toLocaleString()} GNF`, 15, 111);
+      doc.fontSize(14).font('Helvetica-Bold').fillColor('#009460').text(`${String(fareGnf).replace(/\B(?=(\d{3})+(?!\d))/g, ' ')} GNF`, 15, 111);
 
       doc.fontSize(5).font('Helvetica').fillColor('#475569')
         .text(`Mode : ${paymentMethod} | Réf : ${paymentRef}`, 15, 127);
@@ -617,7 +613,11 @@ export class PdfBadgeService {
       // Footer Bar
       doc.rect(0, 386, 210, 10).fill('#0B1E36');
       doc.fontSize(4.2).font('Helvetica-Bold').fillColor('#FFFFFF')
-        .text('AUTORITÉ ORGANISATRICE DES TRANSPORTS URBAINS DE CONAKRY — AOTUC', 0, 389, { align: 'center', width: 210 });
+        .text('AUTORITÉ ORGANISATRICE DES TRANSPORTS URBAINS DE CONAKRY — AOTUC', 0, 389, {
+          align: 'center',
+          width: 210,
+          lineBreak: false,
+        });
 
       doc.end();
     });

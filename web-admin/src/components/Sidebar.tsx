@@ -146,23 +146,27 @@ export const Sidebar: React.FC<SidebarProps> = ({
               </div>
             </div>
           </div>
-          <div className="flex items-center justify-between pt-1.5 border-t border-slate-200 dark:border-slate-700">
-            <div className="flex items-center space-x-1.5">
+          <div className="flex items-center justify-between pt-1.5 border-t border-slate-200 dark:border-slate-700 gap-2">
+            <div className="flex items-center space-x-1">
               <img
-                src="/logo-guinee.png"
+                src="/logo-guinee.png?v=3"
                 alt="République de Guinée"
-                className="w-5 h-5 object-contain"
+                style={{ width: '18px', height: '18px', objectFit: 'contain' }}
               />
-              <img
-                src="/aotuc-logo.png"
-                alt="AOTUC"
-                className="w-4 h-4 rounded-full object-contain bg-white border border-slate-200 dark:border-slate-700"
-              />
-              <span className="text-[10px] font-black text-slate-700 dark:text-slate-300">GUINÉE • AOTUC</span>
+              <span className="text-[9px] font-black text-slate-700 dark:text-slate-300 uppercase">
+                RÉP. GUINÉE
+              </span>
             </div>
-            <div className="font-semibold text-slate-700 dark:text-slate-200 flex items-center space-x-1 text-[10px]">
-              <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 inline-block animate-pulse" />
-              <span>RBAC Actif</span>
+            <div className="flex items-center space-x-1">
+              <img
+                src="/aotuc-logo.png?v=3"
+                alt="AOTUC"
+                style={{ width: '16px', height: '16px', objectFit: 'contain' }}
+                className="rounded-full bg-white border border-slate-200 dark:border-slate-700"
+              />
+              <span className="text-[9px] font-black text-slate-700 dark:text-slate-300">
+                AOTUC
+              </span>
             </div>
           </div>
           <div className="text-[9.5px] text-slate-400 dark:text-slate-500 italic leading-tight text-center">
