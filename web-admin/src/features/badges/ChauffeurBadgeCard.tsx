@@ -520,7 +520,7 @@ export const ChauffeurBadgeCard: React.FC<ChauffeurBadgeCardProps> = ({
   // =========================================================================
   // RECTO (FRONT SIDE) — Faithful Reproduction of Reference Design
   // =========================================================================
-  const bannerHeight = isPrintMode ? '22.5mm' : '43%';
+  const bannerHeight = isPrintMode ? '22mm' : '40%';
 
   return (
     <div
@@ -756,8 +756,8 @@ export const ChauffeurBadgeCard: React.FC<ChauffeurBadgeCardProps> = ({
               display: 'flex',
               alignItems: 'flex-end',
               justifyContent: 'space-between',
-              gap: '8px',
-              padding: '2px 4px 1px 6px',
+              gap: '6px',
+              padding: '1px 3px 0px 5px',
             }}
           >
             {/* Bottom-Left 2-Column Metadata Grid (ID No / Joined / D.O.B / Expire position in Reference) */}
@@ -767,17 +767,18 @@ export const ChauffeurBadgeCard: React.FC<ChauffeurBadgeCardProps> = ({
                 minWidth: 0,
                 display: 'grid',
                 gridTemplateColumns: 'minmax(0, 1fr) minmax(0, 1.08fr)',
-                columnGap: '8px',
-                rowGap: '3px',
+                columnGap: '6px',
+                rowGap: '1.5px',
+                lineHeight: 1.08,
               }}
             >
               <div>
-                <div style={{ fontSize: '5.5px', fontWeight: 800, color: darkHex, textTransform: 'uppercase' }}>
+                <div style={{ fontSize: '5px', fontWeight: 800, color: darkHex, textTransform: 'uppercase' }}>
                   N° Badge
                 </div>
                 <div
                   style={{
-                    fontSize: '7.2px',
+                    fontSize: '6.3px',
                     fontWeight: 900,
                     fontFamily: 'monospace',
                     color: '#0F172A',
@@ -791,12 +792,12 @@ export const ChauffeurBadgeCard: React.FC<ChauffeurBadgeCardProps> = ({
               </div>
 
               <div>
-                <div style={{ fontSize: '5.5px', fontWeight: 800, color: darkHex, textTransform: 'uppercase' }}>
+                <div style={{ fontSize: '5px', fontWeight: 800, color: darkHex, textTransform: 'uppercase' }}>
                   Licence AOTUC
                 </div>
                 <div
                   style={{
-                    fontSize: '6.8px',
+                    fontSize: '6.1px',
                     fontWeight: 800,
                     fontFamily: 'monospace',
                     color: '#0F172A',
@@ -810,12 +811,12 @@ export const ChauffeurBadgeCard: React.FC<ChauffeurBadgeCardProps> = ({
               </div>
 
               <div>
-                <div style={{ fontSize: '5.5px', fontWeight: 800, color: darkHex, textTransform: 'uppercase' }}>
+                <div style={{ fontSize: '5px', fontWeight: 800, color: darkHex, textTransform: 'uppercase' }}>
                   N° ATR
                 </div>
                 <div
                   style={{
-                    fontSize: '7px',
+                    fontSize: '6.2px',
                     fontWeight: 800,
                     fontFamily: 'monospace',
                     color: '#0F172A',
@@ -829,12 +830,12 @@ export const ChauffeurBadgeCard: React.FC<ChauffeurBadgeCardProps> = ({
               </div>
 
               <div>
-                <div style={{ fontSize: '5.5px', fontWeight: 800, color: darkHex, textTransform: 'uppercase' }}>
+                <div style={{ fontSize: '5px', fontWeight: 800, color: darkHex, textTransform: 'uppercase' }}>
                   Permis &amp; Cat.
                 </div>
                 <div
                   style={{
-                    fontSize: '6.8px',
+                    fontSize: '6.1px',
                     fontWeight: 800,
                     color: '#0F172A',
                     whiteSpace: 'nowrap',
@@ -847,10 +848,10 @@ export const ChauffeurBadgeCard: React.FC<ChauffeurBadgeCardProps> = ({
               </div>
 
               <div>
-                <div style={{ fontSize: '5.5px', fontWeight: 800, color: darkHex, textTransform: 'uppercase' }}>
+                <div style={{ fontSize: '5px', fontWeight: 800, color: darkHex, textTransform: 'uppercase' }}>
                   Expire le
                 </div>
-                <div style={{ fontSize: '7px', fontWeight: 800, color: '#0F172A' }}>
+                <div style={{ fontSize: '6.2px', fontWeight: 800, color: '#0F172A' }}>
                   {formattedExpiry}
                 </div>
               </div>
@@ -938,8 +939,8 @@ export const ChauffeurBadgeCard: React.FC<ChauffeurBadgeCardProps> = ({
 
               <div
                 style={{
-                  width: isPrintMode ? '13.5mm' : 'clamp(44px, 11.5vw, 52px)',
-                  height: isPrintMode ? '13.5mm' : 'clamp(44px, 11.5vw, 52px)',
+                  width: isPrintMode ? '13.5mm' : 'clamp(38px, 10vw, 48px)',
+                  height: isPrintMode ? '13.5mm' : 'clamp(38px, 10vw, 48px)',
                   backgroundColor: '#FFFFFF',
                   borderRadius: '4px',
                   border: '1px solid #CBD5E1',
