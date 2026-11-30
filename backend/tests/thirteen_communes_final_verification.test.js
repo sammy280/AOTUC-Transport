@@ -263,6 +263,12 @@ describe('AOTUC — 13-Commune Final Verification & Production Safety Audit', ()
         drivingLicenseNumber: `PERM-LBN-${timestamp}`,
         licenseCategory: 'B',
         licenseExpirationDate: '2030-05-15',
+        documents: ['PHOTO_PORTRAIT', 'PERMIS_CONDUIRE_RECTO', 'PERMIS_CONDUIRE_VERSO', 'CNI_RECTO'].map((cat) => ({
+          category: cat,
+          originalName: `${cat.toLowerCase()}.jpg`,
+          mimeType: 'image/jpeg',
+          base64Data: Buffer.from([0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10, 0x4a, 0x46, 0x49, 0x46, 0x00, 0x01, 0x01, 0x01, 0x00, 0x48, 0x00, 0x48, 0x00, 0x00, 0xff, 0xd9]).toString('base64'),
+        })),
       });
 
     expect(driverRes.status).toBe(201);
@@ -280,14 +286,19 @@ describe('AOTUC — 13-Commune Final Verification & Production Safety Audit', ()
         driverId: driverId,
         plateNumber: `RC-${timestamp}-A`,
         registrationCardNumber: `CG-LBN-${timestamp}`,
-        chassisVin: `VIN-LBN-${timestamp}XYZ`,
+        chassisVin: `1HGCM82633L${String(timestamp).padStart(6, '0').slice(-6)}`,
         atrNumber: `ATR-LBN-${timestamp}`,
-        aotucLicenseNumber: `LIC-LBN-${timestamp}`,
         vehicleType: 'TAXI_COLLECTIF',
         make: 'Toyota',
         model: 'Corolla',
         year: 2018,
         communeId: lambanyi.id,
+        documents: ['CARTE_GRISE', 'PHOTO_VEHICULE_AVANT'].map((cat) => ({
+          category: cat,
+          originalName: `${cat.toLowerCase()}.jpg`,
+          mimeType: 'image/jpeg',
+          base64Data: Buffer.from([0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10, 0x4a, 0x46, 0x49, 0x46, 0x00, 0x01, 0x01, 0x01, 0x00, 0x48, 0x00, 0x48, 0x00, 0x00, 0xff, 0xd9]).toString('base64'),
+        })),
       });
 
     expect(vehicleRes.status).toBe(201);

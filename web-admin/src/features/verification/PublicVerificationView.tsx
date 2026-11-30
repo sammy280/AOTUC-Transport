@@ -53,7 +53,14 @@ interface VerificationResult {
   sectorBadgeTitle?: string;
   sectorColorHex?: string;
   sectorTextColorHex?: string;
+  sectorGeomDarkHex?: string | null;
+  sectorGeomMidHex?: string | null;
+  sectorGeomLightHex?: string | null;
   sectorColorName?: string;
+  unionName?: string | null;
+  atrNumber?: string | null;
+  aotucLicenseNumber?: string | null;
+  vehiclePlateNumber?: string | null;
   licenseNumber?: string;
   licenseCategory?: string;
   commune?: string;
@@ -476,6 +483,9 @@ export const PublicVerificationView: React.FC<{
                                 licenseNumber={result.licenseNumber || 'Certifié AOTUC'}
                                 categories={result.licenseCategory || 'B'}
                                 commune={result.commune || 'Conakry'}
+                                unionName={result.unionName}
+                                atrNumber={result.atrNumber}
+                                aotucLicenseNumber={result.aotucLicenseNumber}
                                 expiryDate={
                                   result.expiresAt
                                     ? new Date(result.expiresAt).toLocaleDateString('fr-FR')
@@ -486,6 +496,9 @@ export const PublicVerificationView: React.FC<{
                                 sectorBadgeTitle={activeSectorTitle}
                                 sectorColorHex={activeSectorColor}
                                 sectorTextColorHex={activeSectorTextColor}
+                                sectorGeomDarkHex={result.sectorGeomDarkHex}
+                                sectorGeomMidHex={result.sectorGeomMidHex}
+                                sectorGeomLightHex={result.sectorGeomLightHex}
                                 photoUrl={portraitSrc}
                                 qrCodeDataUrl={result.qrCodeDataUrl}
                                 hasIssuedBadge={result.status === 'VALID'}

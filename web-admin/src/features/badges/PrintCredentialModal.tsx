@@ -25,6 +25,12 @@ export interface PrintableBadgeData {
   sectorBadgeTitle?: string;
   sectorColorHex?: string;
   sectorTextColorHex?: string;
+  sectorGeomDarkHex?: string | null;
+  sectorGeomMidHex?: string | null;
+  sectorGeomLightHex?: string | null;
+  unionName?: string | null;
+  atrNumber?: string | null;
+  aotucLicenseNumber?: string | null;
   registrationNumber?: string;
   nin: string;
   licenseNumber: string;
@@ -454,6 +460,12 @@ function renderBadgeRecto(badge: PrintableBadgeData, isPrintMode = false) {
       sectorBadgeTitle={badge.sectorBadgeTitle}
       sectorColorHex={badge.sectorColorHex}
       sectorTextColorHex={badge.sectorTextColorHex}
+      sectorGeomDarkHex={badge.sectorGeomDarkHex}
+      sectorGeomMidHex={badge.sectorGeomMidHex}
+      sectorGeomLightHex={badge.sectorGeomLightHex}
+      unionName={badge.unionName}
+      atrNumber={badge.atrNumber}
+      aotucLicenseNumber={badge.aotucLicenseNumber}
       activitySector={badge.activitySector}
       photoUrl={badge.photoUrl}
       qrCodeDataUrl={badge.qrCodeDataUrl}
@@ -488,6 +500,12 @@ function renderBadgeVerso(badge: PrintableBadgeData, isPrintMode = false) {
       sectorBadgeTitle={badge.sectorBadgeTitle}
       sectorColorHex={badge.sectorColorHex}
       sectorTextColorHex={badge.sectorTextColorHex}
+      sectorGeomDarkHex={badge.sectorGeomDarkHex}
+      sectorGeomMidHex={badge.sectorGeomMidHex}
+      sectorGeomLightHex={badge.sectorGeomLightHex}
+      unionName={badge.unionName}
+      atrNumber={badge.atrNumber}
+      aotucLicenseNumber={badge.aotucLicenseNumber}
       activitySector={badge.activitySector}
       photoUrl={badge.photoUrl}
       qrCodeDataUrl={badge.qrCodeDataUrl}

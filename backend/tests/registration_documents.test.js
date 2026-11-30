@@ -41,7 +41,7 @@ describe('Phase 3 — Registration (Drivers, Owners, Vehicles), Documents, GPS &
 
   const vehiclePlate = `RC-${suffix.slice(0, 4)}-P3`;
   const vehicleCard = `CG-P3-${suffix}`;
-  const vehicleVin = `VIN-P3-2026-${suffix}`;
+  const vehicleVin = `1HGCM82633A${suffix.padStart(6, '0').slice(-6)}`;
 
   let createdDriverId = null;
   let createdEmergDriverId = null;
@@ -273,8 +273,20 @@ describe('Phase 3 — Registration (Drivers, Owners, Vehicles), Documents, GPS &
               base64Data: VALID_JPEG_BASE64,
             },
             {
-              category: 'PERMIS_CONDUIRE',
-              originalName: 'ibrahima_permis.jpg',
+              category: 'PERMIS_CONDUIRE_RECTO',
+              originalName: 'ibrahima_permis_recto.jpg',
+              mimeType: 'image/jpeg',
+              base64Data: VALID_JPEG_BASE64,
+            },
+            {
+              category: 'PERMIS_CONDUIRE_VERSO',
+              originalName: 'ibrahima_permis_verso.jpg',
+              mimeType: 'image/jpeg',
+              base64Data: VALID_JPEG_BASE64,
+            },
+            {
+              category: 'CNI_RECTO',
+              originalName: 'ibrahima_cni.jpg',
               mimeType: 'image/jpeg',
               base64Data: VALID_JPEG_BASE64,
             },
@@ -287,7 +299,7 @@ describe('Phase 3 — Registration (Drivers, Owners, Vehicles), Documents, GPS &
       expect(createdDriverId).toBeDefined();
       expect(res.body.data.person.latitude).toBeCloseTo(9.6012, 4);
       expect(res.body.data.person.registeredByUserId).toBe(agentUser.id);
-      expect(res.body.data.documents.length).toBe(2);
+      expect(res.body.data.documents.length).toBe(4);
     });
 
     it('should reject duplicate Driver registration with 409 CONFLICT', async () => {
@@ -301,6 +313,12 @@ describe('Phase 3 — Registration (Drivers, Owners, Vehicles), Documents, GPS &
           phoneNumber: driverPhone,
           drivingLicenseNumber: driverLicense,
           licenseExpirationDate: '2029-12-31',
+          documents: ['PHOTO_PORTRAIT', 'PERMIS_CONDUIRE_RECTO', 'PERMIS_CONDUIRE_VERSO', 'CNI_RECTO'].map((cat) => ({
+            category: cat,
+            originalName: `${cat.toLowerCase()}.jpg`,
+            mimeType: 'image/jpeg',
+            base64Data: VALID_JPEG_BASE64,
+          })),
         });
 
       expect(res.statusCode).toBe(409);
@@ -352,6 +370,7 @@ describe('Phase 3 — Registration (Drivers, Owners, Vehicles), Documents, GPS &
           plateNumber: vehiclePlate,
           registrationCardNumber: vehicleCard,
           chassisVin: vehicleVin,
+          atrNumber: `ATR-P3-${suffix}`,
           vehicleType: 'TAXI_COLLECTIF',
           make: 'Renault',
           model: 'Logan',
@@ -370,6 +389,12 @@ describe('Phase 3 — Registration (Drivers, Owners, Vehicles), Documents, GPS &
               mimeType: 'image/jpeg',
               base64Data: VALID_JPEG_BASE64,
             },
+            {
+              category: 'PHOTO_VEHICULE_AVANT',
+              originalName: 'logan_photo.jpg',
+              mimeType: 'image/jpeg',
+              base64Data: VALID_JPEG_BASE64,
+            },
           ],
         });
 
@@ -379,7 +404,7 @@ describe('Phase 3 — Registration (Drivers, Owners, Vehicles), Documents, GPS &
       expect(res.body.data.ownerId).toBe(createdOwnerId);
       expect(res.body.data.latitude).toBeCloseTo(9.6055, 4);
       expect(res.body.data.registeredByUserId).toBe(agentUser.id);
-      expect(res.body.data.documents.length).toBe(1);
+      expect(res.body.data.documents.length).toBe(2);
 
       // Verify driver-to-vehicle assignment and technical inspection in PostgreSQL
       const dbVehicle = await prisma.vehicle.findUnique({
@@ -501,6 +526,24 @@ describe('Phase 3 — Registration (Drivers, Owners, Vehicles), Documents, GPS &
               mimeType: 'image/jpeg',
               base64Data: VALID_JPEG_BASE64,
             },
+            {
+              category: 'PERMIS_CONDUIRE_RECTO',
+              originalName: 'sekou_recto.jpg',
+              mimeType: 'image/jpeg',
+              base64Data: VALID_JPEG_BASE64,
+            },
+            {
+              category: 'PERMIS_CONDUIRE_VERSO',
+              originalName: 'sekou_verso.jpg',
+              mimeType: 'image/jpeg',
+              base64Data: VALID_JPEG_BASE64,
+            },
+            {
+              category: 'CNI_RECTO',
+              originalName: 'sekou_cni.jpg',
+              mimeType: 'image/jpeg',
+              base64Data: VALID_JPEG_BASE64,
+            },
           ],
         });
 
@@ -510,7 +553,7 @@ describe('Phase 3 — Registration (Drivers, Owners, Vehicles), Documents, GPS &
       expect(res.body.data.emergencyContactPhone).toBe(`+224${emergContactPhone}`);
       expect(res.body.data.emergencyContactName).toBe('Mariama Touré');
       expect(res.body.data.emergencyContactRelation).toBe('Conjoint(e)');
-      expect(res.body.data.documents.length).toBe(1);
+      expect(res.body.data.documents.length).toBe(4);
       expect(res.body.data.documents[0].category).toBe('PHOTO_PORTRAIT');
 
       // Verify existing driver without emergency contact remains valid in PostgreSQL

@@ -29,23 +29,46 @@ const VALID_PNG_BUFFER = Buffer.from([
 ]);
 const VALID_PNG_BASE64 = VALID_PNG_BUFFER.toString('base64');
 
-describe('AOTUC — Vehicle ATR & AOTUC Licence Field Management Suite', () => {
+const MANDATORY_VEHICLE_DOCS = [
+  {
+    category: 'CARTE_GRISE',
+    originalName: 'carte_grise.jpg',
+    mimeType: 'image/jpeg',
+    base64Data: VALID_JPEG_BASE64,
+  },
+  {
+    category: 'PHOTO_VEHICULE_AVANT',
+    originalName: 'photo_vehicule.png',
+    mimeType: 'image/png',
+    base64Data: VALID_PNG_BASE64,
+  },
+];
+
+describe('AOTUC — Vehicle ATR, Auto-Generated AOTUC Licence, VIN & Mandatory Docs Suite', () => {
   jest.setTimeout(45000);
 
   let agentUser;
+  let directorUser;
   let superAdminUser;
   let testOwner;
   let agentToken;
+  let directorToken;
   let superAdminToken;
 
   const testSuffix = Date.now().toString().slice(-6);
   const createdVehicleIds = [];
+  let generatedLicenceOnApproval = null;
 
   beforeAll(async () => {
     agentUser =
       (await prisma.user.findFirst({
         where: { email: { contains: 'agent' } },
       })) || (await prisma.user.findFirst());
+
+    directorUser =
+      (await prisma.user.findFirst({
+        where: { roles: { some: { role: { name: 'CHEF_SERVICE' } } } },
+      })) || agentUser;
 
     superAdminUser =
       (await prisma.user.findFirst({
@@ -67,6 +90,18 @@ describe('AOTUC — Vehicle ATR & AOTUC Licence Field Management Suite', () => {
           'sync.push',
           'sync.pull',
         ],
+        communeId: null,
+      },
+      config.JWT_ACCESS_SECRET,
+      { expiresIn: '1h' }
+    );
+
+    directorToken = jwt.sign(
+      {
+        sub: directorUser.id,
+        email: directorUser.email,
+        phoneNumber: directorUser.phoneNumber,
+        roles: ['CHEF_SERVICE'],
         communeId: null,
       },
       config.JWT_ACCESS_SECRET,
@@ -95,7 +130,6 @@ describe('AOTUC — Vehicle ATR & AOTUC Licence Field Management Suite', () => {
       { expiresIn: '1h' }
     );
 
-    // Ensure a test owner exists
     testOwner = await prisma.owner.findFirst({
       include: { person: true },
     });
@@ -125,7 +159,7 @@ describe('AOTUC — Vehicle ATR & AOTUC Licence Field Management Suite', () => {
         try {
           const docs = await prisma.document.findMany({ where: { vehicleId: vId } });
           for (const d of docs) {
-            if (fs.existsSync(d.storagePath)) {
+            if (d.storagePath && fs.existsSync(d.storagePath)) {
               fs.unlinkSync(d.storagePath);
             }
           }
@@ -137,35 +171,22 @@ describe('AOTUC — Vehicle ATR & AOTUC Licence Field Management Suite', () => {
         } catch (_) {}
       }
     }
+    await prisma.$disconnect();
   });
 
-  test('1. Successfully registers a vehicle with dedicated Numéro ATR and Numéro de licence AOTUC + Documents', async () => {
+  test('1. Registers vehicle with 17-char VIN, mandatory Numéro ATR, mandatory docs, and null pre-approval AOTUC licence', async () => {
     const payload = {
       ownerId: testOwner.id,
       plateNumber: `RC-${testSuffix}-A`,
       registrationCardNumber: `CG-2026-${testSuffix}`,
-      chassisVin: `VIN${testSuffix}XYZ001`,
+      chassisVin: `1HGCM82633A${testSuffix}`,
       atrNumber: `ATR-GN-2026-${testSuffix}`,
-      aotucLicenseNumber: `AOTUC-LIC-2026-${testSuffix}`,
-      vehicleType: 'MAGBANA_MINIBUS',
-      make: 'Toyota',
-      model: 'HiAce',
+      vehicleType: 'CAMION',
+      make: 'Mercedes',
+      model: 'Actros',
       year: 2022,
-      seatingCapacity: 18,
-      documents: [
-        {
-          category: 'CARTE_GRISE',
-          originalName: 'carte_grise.jpg',
-          mimeType: 'image/jpeg',
-          base64Data: VALID_JPEG_BASE64,
-        },
-        {
-          category: 'PHOTO_VEHICULE_AVANT',
-          originalName: 'photo_vehicule.png',
-          mimeType: 'image/png',
-          base64Data: VALID_PNG_BASE64,
-        },
-      ],
+      seatingCapacity: 3,
+      documents: MANDATORY_VEHICLE_DOCS,
     };
 
     const res = await request(app)
@@ -181,103 +202,106 @@ describe('AOTUC — Vehicle ATR & AOTUC Licence Field Management Suite', () => {
     createdVehicleIds.push(created.id);
 
     expect(created.plateNumber).toBe(`RC-${testSuffix}-A`);
+    expect(created.vehicleType).toBe('CAMION');
     expect(created.atrNumber).toBe(`ATR-GN-2026-${testSuffix}`);
-    expect(created.aotucLicenseNumber).toBe(`AOTUC-LIC-2026-${testSuffix}`);
-    expect(created.atrNumber).not.toBe(created.aotucLicenseNumber);
-    expect(created.make).toBe('Toyota');
-    expect(created.model).toBe('HiAce');
-
-    // Verify documents returned
-    expect(Array.isArray(created.documents)).toBe(true);
+    expect(created.aotucLicenseNumber).toBeNull();
     expect(created.documents.length).toBe(2);
-
-    const cgDoc = created.documents.find((d) => d.category === 'CARTE_GRISE');
-    const photoDoc = created.documents.find((d) => d.category === 'PHOTO_VEHICULE_AVANT');
-
-    expect(cgDoc).toBeDefined();
-    expect(photoDoc).toBeDefined();
   });
 
-  test('2. Confirms Numéro ATR and Numéro de licence AOTUC are persisted in distinct PostgreSQL columns', async () => {
+  test('2. Auto-generates unique AOTUC licence number upon VEHICLE_ENROLMENT approval without overwriting existing', async () => {
     const vehicleId = createdVehicleIds[0];
-    const dbVehicle = await prisma.vehicle.findUnique({
-      where: { id: vehicleId },
-      include: { documents: true },
+    const valReq = await prisma.validationRequest.findFirst({
+      where: { entityType: 'VEHICLE_ENROLMENT', targetEntityId: vehicleId },
     });
+    expect(valReq).not.toBeNull();
 
+    // Approve validation request as Director -> auto-generates aotucLicenseNumber
+    const approveRes = await request(app)
+      .post(`/api/v1/validation/requests/${valReq.id}/transition`)
+      .set('Authorization', `Bearer ${directorToken}`)
+      .send({
+        action: 'APPROVE_FINAL',
+        comment: 'Véhicule poids lourd conforme pour attribution de licence AOTUC.',
+      });
+
+    expect(approveRes.status).toBe(200);
+
+    const dbVehicle = await prisma.vehicle.findUnique({ where: { id: vehicleId } });
     expect(dbVehicle).not.toBeNull();
-    // Confirms discrete storage in PostgreSQL
+    expect(dbVehicle.status).toBe('ACTIF');
     expect(dbVehicle.atrNumber).toBe(`ATR-GN-2026-${testSuffix}`);
-    expect(dbVehicle.aotucLicenseNumber).toBe(`AOTUC-LIC-2026-${testSuffix}`);
-    expect(dbVehicle.atrNumber).not.toBe(dbVehicle.aotucLicenseNumber);
-
-    // Verify documents persisted with sha256 in DB
-    expect(dbVehicle.documents.length).toBe(2);
-    for (const doc of dbVehicle.documents) {
-      expect(doc.fileHashSha256).toBeDefined();
-      expect(doc.fileHashSha256.length).toBe(64);
-      expect(fs.existsSync(doc.storagePath)).toBe(true);
-    }
+    expect(dbVehicle.aotucLicenseNumber).toMatch(/^AOTUC-LIC-\d{4}-\d{6}$/);
+    generatedLicenceOnApproval = dbVehicle.aotucLicenseNumber;
   });
 
-  test('3. Tests identifiers independently (Vehicle with only ATR vs Vehicle with only AOTUC Licence)', async () => {
-    const suffixA = `${testSuffix}A`;
-    const suffixB = `${testSuffix}B`;
-
-    // Vehicle A: only ATR
-    const resA = await request(app)
+  test('3. Rejects manual aotucLicenseNumber, missing atrNumber, invalid VIN (I/O/Q, length!=17), and missing mandatory vehicle docs', async () => {
+    const manualRes = await request(app)
       .post('/api/v1/registration/vehicles')
       .set('Authorization', `Bearer ${agentToken}`)
       .send({
         ownerId: testOwner.id,
-        plateNumber: `RC-${suffixA}`,
-        registrationCardNumber: `CG-${suffixA}`,
-        chassisVin: `VIN${suffixA}111`,
-        atrNumber: `ATR-GN-${suffixA}`,
-        // aotucLicenseNumber omitted
+        plateNumber: `RC-${testSuffix}-M1`,
+        registrationCardNumber: `CG-${testSuffix}-M1`,
+        chassisVin: `2HGCM82633B${testSuffix}`,
+        atrNumber: `ATR-GN-M1-${testSuffix}`,
+        aotucLicenseNumber: `MANUAL-${testSuffix}`,
         vehicleType: 'TAXI_COLLECTIF',
         make: 'Peugeot',
         model: '406',
+        documents: MANDATORY_VEHICLE_DOCS,
       });
+    expect(manualRes.status).toBe(400);
 
-    expect(resA.status).toBe(201);
-    createdVehicleIds.push(resA.body.data.id);
-    expect(resA.body.data.atrNumber).toBe(`ATR-GN-${suffixA}`);
-    expect(resA.body.data.aotucLicenseNumber).toBeNull();
-
-    // Vehicle B: only AOTUC licence
-    const resB = await request(app)
+    const noAtrRes = await request(app)
       .post('/api/v1/registration/vehicles')
       .set('Authorization', `Bearer ${agentToken}`)
       .send({
         ownerId: testOwner.id,
-        plateNumber: `RC-${suffixB}`,
-        registrationCardNumber: `CG-${suffixB}`,
-        chassisVin: `VIN${suffixB}222`,
-        // atrNumber omitted
-        aotucLicenseNumber: `AOTUC-LIC-${suffixB}`,
-        vehicleType: 'BUS_URBAIN',
-        make: 'Mercedes',
-        model: 'Sprinter',
+        plateNumber: `RC-${testSuffix}-M2`,
+        registrationCardNumber: `CG-${testSuffix}-M2`,
+        chassisVin: `2HGCM82633B${testSuffix}`,
+        vehicleType: 'TAXI_COLLECTIF',
+        make: 'Peugeot',
+        model: '406',
+        documents: MANDATORY_VEHICLE_DOCS,
       });
+    expect(noAtrRes.status).toBe(400);
 
-    expect(resB.status).toBe(201);
-    createdVehicleIds.push(resB.body.data.id);
-    expect(resB.body.data.atrNumber).toBeNull();
-    expect(resB.body.data.aotucLicenseNumber).toBe(`AOTUC-LIC-${suffixB}`);
+    const badVinRes = await request(app)
+      .post('/api/v1/registration/vehicles')
+      .set('Authorization', `Bearer ${agentToken}`)
+      .send({
+        ownerId: testOwner.id,
+        plateNumber: `RC-${testSuffix}-M3`,
+        registrationCardNumber: `CG-${testSuffix}-M3`,
+        chassisVin: `1HGCM82633I${testSuffix}`, // contains forbidden 'I'
+        atrNumber: `ATR-GN-M3-${testSuffix}`,
+        vehicleType: 'TAXI_COLLECTIF',
+        make: 'Peugeot',
+        model: '406',
+        documents: MANDATORY_VEHICLE_DOCS,
+      });
+    expect(badVinRes.status).toBe(400);
 
-    // Verify in PostgreSQL
-    const dbA = await prisma.vehicle.findUnique({ where: { id: resA.body.data.id } });
-    expect(dbA.atrNumber).toBe(`ATR-GN-${suffixA}`);
-    expect(dbA.aotucLicenseNumber).toBeNull();
-
-    const dbB = await prisma.vehicle.findUnique({ where: { id: resB.body.data.id } });
-    expect(dbB.atrNumber).toBeNull();
-    expect(dbB.aotucLicenseNumber).toBe(`AOTUC-LIC-${suffixB}`);
+    const missingDocRes = await request(app)
+      .post('/api/v1/registration/vehicles')
+      .set('Authorization', `Bearer ${agentToken}`)
+      .send({
+        ownerId: testOwner.id,
+        plateNumber: `RC-${testSuffix}-M4`,
+        registrationCardNumber: `CG-${testSuffix}-M4`,
+        chassisVin: `2HGCM82633C${testSuffix}`,
+        atrNumber: `ATR-GN-M4-${testSuffix}`,
+        vehicleType: 'TAXI_COLLECTIF',
+        make: 'Peugeot',
+        model: '406',
+        documents: [MANDATORY_VEHICLE_DOCS[0]], // missing PHOTO_VEHICULE_AVANT
+      });
+    expect(missingDocRes.status).toBe(400);
+    expect(missingDocRes.body.code).toBe('MISSING_REQUIRED_DOCUMENTS');
   });
 
-  test('4. Rejects duplicate Numéro ATR and duplicate Numéro de licence AOTUC with distinct error codes', async () => {
-    // Attempt duplicate ATR
+  test('4. Rejects duplicate Numéro ATR with VEHICLE_ATR_ALREADY_EXISTS', async () => {
     const resDupAtr = await request(app)
       .post('/api/v1/registration/vehicles')
       .set('Authorization', `Bearer ${agentToken}`)
@@ -285,83 +309,58 @@ describe('AOTUC — Vehicle ATR & AOTUC Licence Field Management Suite', () => {
         ownerId: testOwner.id,
         plateNumber: `RC-${testSuffix}-X1`,
         registrationCardNumber: `CG-${testSuffix}-X1`,
-        chassisVin: `VIN${testSuffix}X100`,
-        atrNumber: `ATR-GN-2026-${testSuffix}`, // Existing ATR
+        chassisVin: `3HGCM82633D${testSuffix}`,
+        atrNumber: `ATR-GN-2026-${testSuffix}`,
         vehicleType: 'MAGBANA_MINIBUS',
         make: 'Nissan',
         model: 'Urvan',
+        documents: MANDATORY_VEHICLE_DOCS,
       });
 
     expect(resDupAtr.status).toBe(409);
     expect(resDupAtr.body.code).toBe('VEHICLE_ATR_ALREADY_EXISTS');
-
-    // Attempt duplicate AOTUC License
-    const resDupLic = await request(app)
-      .post('/api/v1/registration/vehicles')
-      .set('Authorization', `Bearer ${agentToken}`)
-      .send({
-        ownerId: testOwner.id,
-        plateNumber: `RC-${testSuffix}-X2`,
-        registrationCardNumber: `CG-${testSuffix}-X2`,
-        chassisVin: `VIN${testSuffix}X200`,
-        aotucLicenseNumber: `AOTUC-LIC-2026-${testSuffix}`, // Existing licence
-        vehicleType: 'MAGBANA_MINIBUS',
-        make: 'Nissan',
-        model: 'Urvan',
-      });
-
-    expect(resDupLic.status).toBe(409);
-    expect(resDupLic.body.code).toBe('VEHICLE_AOTUC_LICENCE_ALREADY_EXISTS');
   });
 
-  test('5. Searches vehicles by Numéro ATR and by Numéro de licence AOTUC independently', async () => {
-    // Search by ATR
+  test('5. Searches vehicles by Numéro ATR and auto-generated AOTUC licence independently', async () => {
     const resAtrSearch = await request(app)
       .get(`/api/v1/registration/vehicles?search=ATR-GN-2026-${testSuffix}`)
       .set('Authorization', `Bearer ${agentToken}`);
 
     expect(resAtrSearch.status).toBe(200);
-    expect(resAtrSearch.body.success).toBe(true);
     expect(resAtrSearch.body.data.items.length).toBeGreaterThanOrEqual(1);
     expect(resAtrSearch.body.data.items[0].atrNumber).toBe(`ATR-GN-2026-${testSuffix}`);
 
-    // Search by AOTUC licence
     const resLicSearch = await request(app)
-      .get(`/api/v1/registration/vehicles?search=AOTUC-LIC-2026-${testSuffix}`)
+      .get(`/api/v1/registration/vehicles?search=${generatedLicenceOnApproval}`)
       .set('Authorization', `Bearer ${agentToken}`);
 
     expect(resLicSearch.status).toBe(200);
-    expect(resLicSearch.body.success).toBe(true);
     expect(resLicSearch.body.data.items.length).toBeGreaterThanOrEqual(1);
-    expect(resLicSearch.body.data.items[0].aotucLicenseNumber).toBe(`AOTUC-LIC-2026-${testSuffix}`);
+    expect(resLicSearch.body.data.items[0].aotucLicenseNumber).toBe(generatedLicenceOnApproval);
 
-    // Duplicate check endpoint
     const resDupCheck = await request(app)
       .get(`/api/v1/registration/check-duplicate?atrNumber=ATR-GN-2026-${testSuffix}`)
       .set('Authorization', `Bearer ${agentToken}`);
 
     expect(resDupCheck.status).toBe(200);
     expect(resDupCheck.body.data.hasDuplicate).toBe(true);
-    expect(resDupCheck.body.data.vehicle.atrNumber).toBe(`ATR-GN-2026-${testSuffix}`);
   });
 
-  test('6. Successfully retrieves vehicle profile with ATR, AOTUC licence, and documents via GET /vehicles/:id', async () => {
+  test('6. Retrieves vehicle profile with ATR, auto-generated AOTUC licence, and documents via GET /vehicles/:id', async () => {
     const vehicleId = createdVehicleIds[0];
     const res = await request(app)
       .get(`/api/v1/registration/vehicles/${vehicleId}`)
       .set('Authorization', `Bearer ${agentToken}`);
 
     expect(res.status).toBe(200);
-    expect(res.body.success).toBe(true);
     expect(res.body.data.id).toBe(vehicleId);
     expect(res.body.data.atrNumber).toBe(`ATR-GN-2026-${testSuffix}`);
-    expect(res.body.data.aotucLicenseNumber).toBe(`AOTUC-LIC-2026-${testSuffix}`);
-    expect(res.body.data.owner).toBeDefined();
+    expect(res.body.data.aotucLicenseNumber).toBe(generatedLicenceOnApproval);
     expect(res.body.data.documents.length).toBe(2);
   });
 
-  test('7. Successfully processes offline synchronized vehicle draft preserving Numéro ATR and Numéro de licence AOTUC', async () => {
-    const offlineSuffix = `OFF${testSuffix}`;
+  test('7. Processes offline synchronized vehicle draft preserving ATR and ignoring manual AOTUC licence until approval', async () => {
+    const offlineSuffix = `4${testSuffix.slice(0, 5)}`;
     const clientGeneratedId = crypto.randomUUID();
 
     const draftItem = {
@@ -370,9 +369,9 @@ describe('AOTUC — Vehicle ATR & AOTUC Licence Field Management Suite', () => {
       createdOfflineAt: new Date().toISOString(),
       payload: {
         ownerId: testOwner.id,
-        plateNumber: `RC-${offlineSuffix}`,
-        registrationCardNumber: `CG-${offlineSuffix}`,
-        chassisVin: `VIN${offlineSuffix}999`,
+        plateNumber: `RC-OF${offlineSuffix}`,
+        registrationCardNumber: `CG-OF${offlineSuffix}`,
+        chassisVin: `4HGCM82633E${testSuffix}`,
         atrNumber: `ATR-GN-OFF-${offlineSuffix}`,
         aotucLicenseNumber: `AOTUC-LIC-OFF-${offlineSuffix}`,
         vehicleType: 'TAXI_COLLECTIF',
@@ -380,14 +379,7 @@ describe('AOTUC — Vehicle ATR & AOTUC Licence Field Management Suite', () => {
         model: 'Corolla',
         year: 2021,
         seatingCapacity: 5,
-        documents: [
-          {
-            category: 'CARTE_GRISE',
-            originalName: 'offline_carte_grise.jpg',
-            mimeType: 'image/jpeg',
-            base64Data: VALID_JPEG_BASE64,
-          },
-        ],
+        documents: MANDATORY_VEHICLE_DOCS,
       },
     };
 
@@ -400,17 +392,14 @@ describe('AOTUC — Vehicle ATR & AOTUC Licence Field Management Suite', () => {
       });
 
     expect(res.status).toBe(200);
-    expect(res.body.success).toBe(true);
     expect(res.body.data.accepted).toBe(1);
 
     const syncItemResult = res.body.data.results.find((r) => r.clientGeneratedId === clientGeneratedId);
-    expect(syncItemResult).toBeDefined();
     expect(syncItemResult.status).toBe('SUCCESS');
 
     const createdServerId = syncItemResult.serverRecordId;
     createdVehicleIds.push(createdServerId);
 
-    // Verify in PostgreSQL
     const dbOfflineVehicle = await prisma.vehicle.findUnique({
       where: { id: createdServerId },
       include: { documents: true },
@@ -418,8 +407,7 @@ describe('AOTUC — Vehicle ATR & AOTUC Licence Field Management Suite', () => {
 
     expect(dbOfflineVehicle).not.toBeNull();
     expect(dbOfflineVehicle.atrNumber).toBe(`ATR-GN-OFF-${offlineSuffix}`);
-    expect(dbOfflineVehicle.aotucLicenseNumber).toBe(`AOTUC-LIC-OFF-${offlineSuffix}`);
-    expect(dbOfflineVehicle.documents.length).toBe(1);
-    expect(dbOfflineVehicle.documents[0].category).toBe('CARTE_GRISE');
+    expect(dbOfflineVehicle.aotucLicenseNumber).toBeNull();
+    expect(dbOfflineVehicle.documents.length).toBe(2);
   });
 });

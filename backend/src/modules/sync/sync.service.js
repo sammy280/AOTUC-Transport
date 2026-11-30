@@ -3,7 +3,8 @@ import prisma from '../../utils/prisma.js';
 import logger from '../../utils/logger.js';
 import CryptoSignatureService from '../../services/cryptoSignatureService.js';
 import DocumentStorageService from '../../services/documentStorageService.js';
-import { normalizeGuineanPhone } from '../registration/registration.schemas.js';
+import { normalizeGuineanPhone, VIN_REGEX } from '../registration/registration.schemas.js';
+import { matchTransportSector } from '../../config/sectorColors.js';
 import InspectionsService from '../field-operations/inspections.service.js';
 import MissionReportsService from '../field-operations/mission-reports.service.js';
 
@@ -594,11 +595,16 @@ export class SyncService {
               });
             }
 
+            const matchedSector = payload.transportSector
+              ? matchTransportSector(payload.transportSector)
+              : null;
+
             const driver = await tx.driver.create({
               data: {
                 personId: person.id,
                 drivingLicenseNumber: rawLicense,
                 licenseCategory,
+                transportSector: matchedSector ? matchedSector.code : null,
                 licenseExpirationDate,
                 status: 'EN_ATTENTE_VALIDATION',
                 emergencyContactName,
@@ -836,14 +842,30 @@ export class SyncService {
           const cleanedPlate = (payload.plateNumber || '').trim().toUpperCase();
           const cleanedCard = (payload.registrationCardNumber || payload.carteGriseNumber || '').trim().toUpperCase();
           const cleanedVin = (payload.chassisVin || payload.chassisNumber || '').trim().toUpperCase();
+          const cleanedAtr = payload.atrNumber && payload.atrNumber.trim() ? payload.atrNumber.trim().toUpperCase() : null;
 
-          if (!cleanedPlate || !cleanedCard || !cleanedVin || !payload.vehicleType || !payload.make || !payload.model) {
+          if (!cleanedPlate || !cleanedCard || !cleanedVin || !cleanedAtr || !payload.vehicleType || !payload.make || !payload.model) {
             pushResult({
               clientGeneratedId,
               entityType,
               status: 'ERROR',
-              errorCode: 'MISSING_VEHICLE_FIELDS',
-              error: 'Plaque, carte grise, châssis (VIN), type, marque et modèle sont obligatoires.',
+              errorCode: !cleanedAtr ? 'ATR_NUMBER_REQUIRED' : 'MISSING_VEHICLE_FIELDS',
+              error: !cleanedAtr
+                ? 'Le numéro ATR est obligatoire pour tout nouveau véhicule.'
+                : 'Plaque, carte grise, châssis (VIN), ATR, type, marque et modèle sont obligatoires.',
+            });
+            failed++;
+            continue;
+          }
+
+          if (!VIN_REGEX.test(cleanedVin)) {
+            pushResult({
+              clientGeneratedId,
+              entityType,
+              status: 'ERROR',
+              errorCode: 'INVALID_VIN_FORMAT',
+              error:
+                'Le numéro de châssis (VIN) doit contenir exactement 17 caractères alphanumériques majuscules sans espaces ni lettres I, O ou Q.',
             });
             failed++;
             continue;
@@ -957,8 +979,8 @@ export class SyncService {
             }
           }
 
-          const cleanedAtr = payload.atrNumber && payload.atrNumber.trim() ? payload.atrNumber.trim().toUpperCase() : null;
-          const cleanedAotucLicense = payload.aotucLicenseNumber && payload.aotucLicenseNumber.trim() ? payload.aotucLicenseNumber.trim().toUpperCase() : null;
+          // Licence AOTUC is strictly system-generated upon validation approval (never manually entered)
+          const cleanedAotucLicense = null;
 
           const createdVehicle = await prisma.$transaction(async (tx) => {
             const vehicle = await tx.vehicle.create({

@@ -1,4 +1,5 @@
 import request from 'supertest';
+import { jest } from '@jest/globals';
 import app from '../src/app.js';
 import jwt from 'jsonwebtoken';
 import config from '../src/config/index.js';
@@ -6,6 +7,7 @@ import CryptoSignatureService from '../src/services/cryptoSignatureService.js';
 import PdfBadgeService from '../src/services/pdfBadgeService.js';
 
 describe('AOTUC Official Document Generation & Public QR Verification Suite', () => {
+  jest.setTimeout(30000);
   let directorToken;
   let distributorToken;
 

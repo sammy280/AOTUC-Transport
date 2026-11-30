@@ -26,7 +26,11 @@ import {
 import { UserContext } from '../../types';
 import { PERMISSIONS, hasRolePermission } from '../../utils/permissions';
 import { buildApiUrl, getStoredAuthToken } from '../../utils/api';
-import { AOTUC_SECTOR_LIST, resolveSectorConfig } from '../../utils/sectorColors';
+import {
+  AOTUC_CHAUFFEUR_CATEGORIES,
+  AOTUC_SECTOR_LIST,
+  resolveSectorConfig,
+} from '../../utils/sectorColors';
 import PrintCredentialModal, { PrintableCredentialData } from './PrintCredentialModal';
 import ChauffeurBadgeCard from './ChauffeurBadgeCard';
 import DualBranding from '../../components/DualBranding';
@@ -66,8 +70,13 @@ export interface BadgeRecord {
   sectorBadgeTitle?: string;
   sectorColorHex?: string;
   sectorTextColorHex?: string;
+  sectorGeomDarkHex?: string | null;
+  sectorGeomMidHex?: string | null;
+  sectorGeomLightHex?: string | null;
   sectorColorName?: string;
   unionName?: string;
+  atrNumber?: string | null;
+  aotucLicenseNumber?: string | null;
   registrationNumber: string;
   nin: string;
   licenseNumber: string;
@@ -531,6 +540,12 @@ export const BadgeLicenceCenter: React.FC<{ currentUser?: UserContext }> = ({ cu
         sectorBadgeTitle: selectedBadge.sectorBadgeTitle || sector.badgeTitle,
         sectorColorHex: selectedBadge.sectorColorHex || sector.colorHex,
         sectorTextColorHex: selectedBadge.sectorTextColorHex || sector.textColorHex,
+        sectorGeomDarkHex: selectedBadge.sectorGeomDarkHex || sector.geomDarkHex,
+        sectorGeomMidHex: selectedBadge.sectorGeomMidHex || sector.geomMidHex,
+        sectorGeomLightHex: selectedBadge.sectorGeomLightHex || sector.geomLightHex,
+        unionName: selectedBadge.unionName,
+        atrNumber: selectedBadge.atrNumber,
+        aotucLicenseNumber: selectedBadge.aotucLicenseNumber,
         nin: selectedBadge.nin,
         licenseNumber: selectedBadge.licenseNumber,
         categories: selectedBadge.categories,
@@ -1519,6 +1534,9 @@ export const BadgeLicenceCenter: React.FC<{ currentUser?: UserContext }> = ({ cu
                     licenseNumber={selectedBadge.licenseNumber}
                     categories={selectedBadge.categories}
                     commune={selectedBadge.commune}
+                    unionName={selectedBadge.unionName}
+                    atrNumber={selectedBadge.atrNumber}
+                    aotucLicenseNumber={selectedBadge.aotucLicenseNumber}
                     issueDate={selectedBadge.issueDate}
                     expiryDate={selectedBadge.expiryDate}
                     sectorCode={selectedBadge.sectorCode}
@@ -1526,6 +1544,9 @@ export const BadgeLicenceCenter: React.FC<{ currentUser?: UserContext }> = ({ cu
                     sectorBadgeTitle={selectedBadge.sectorBadgeTitle}
                     sectorColorHex={selectedBadge.sectorColorHex}
                     sectorTextColorHex={selectedBadge.sectorTextColorHex}
+                    sectorGeomDarkHex={selectedBadge.sectorGeomDarkHex}
+                    sectorGeomMidHex={selectedBadge.sectorGeomMidHex}
+                    sectorGeomLightHex={selectedBadge.sectorGeomLightHex}
                     activitySector={selectedBadge.activitySector}
                     photoUrl={currentPortraitUrl}
                     qrCodeDataUrl={selectedBadge.qrCodeDataUrl}
@@ -1536,18 +1557,36 @@ export const BadgeLicenceCenter: React.FC<{ currentUser?: UserContext }> = ({ cu
                     side={previewSide}
                   />
 
-                  {/* Official 6-Sector Color Scheme Selector Bar */}
+                  {/* Official 5-Category Chauffeur Selector Bar (with preserved legacy sector compatibility) */}
                   <div className="mt-3 p-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800/60 space-y-2">
                     <div className="flex items-center justify-between">
                       <span className="text-[10px] font-bold uppercase tracking-wider text-slate-700 dark:text-slate-300">
-                        Secteur Officiel du Chauffeur (Couleur CR80)
+                        Catégorie Officielle du Chauffeur (Couleur CR80)
                       </span>
                       <span className="text-[10px] font-mono font-bold text-slate-500">
                         {selectedBadge.sectorColorHex || resolveSectorConfig(selectedBadge).colorHex}
                       </span>
                     </div>
                     <div className="grid grid-cols-2 sm:grid-cols-3 gap-1.5">
-                      {AOTUC_SECTOR_LIST.map((sec) => {
+                      {(
+                        AOTUC_SECTOR_LIST.some(
+                          (s) =>
+                            !s.isPrimaryChauffeurCategory &&
+                            s.code ===
+                              (selectedBadge.sectorCode || resolveSectorConfig(selectedBadge).code)
+                        )
+                          ? [
+                              ...AOTUC_CHAUFFEUR_CATEGORIES,
+                              ...AOTUC_SECTOR_LIST.filter(
+                                (s) =>
+                                  !s.isPrimaryChauffeurCategory &&
+                                  s.code ===
+                                    (selectedBadge.sectorCode ||
+                                      resolveSectorConfig(selectedBadge).code)
+                              ),
+                            ]
+                          : AOTUC_CHAUFFEUR_CATEGORIES
+                      ).map((sec) => {
                         const currentCode =
                           selectedBadge.sectorCode || resolveSectorConfig(selectedBadge).code;
                         const isActive = currentCode === sec.code;
@@ -1557,7 +1596,7 @@ export const BadgeLicenceCenter: React.FC<{ currentUser?: UserContext }> = ({ cu
                             type="button"
                             disabled={isUpdatingSector}
                             onClick={() => handleUpdateDriverSector(selectedBadge, sec.code)}
-                            className={`px-2 py-1.5 rounded-lg text-[9.5px] font-black uppercase tracking-wide flex items-center space-x-1.5 border transition cursor-pointer ${
+                            className={`px-2 py-1.5 rounded-lg text-[9.5px] font-black uppercase tracking-wide flex items-center justify-center border transition cursor-pointer ${
                               isActive
                                 ? 'ring-2 ring-offset-1 ring-slate-900 dark:ring-white shadow-sm'
                                 : 'opacity-80 hover:opacity-100'

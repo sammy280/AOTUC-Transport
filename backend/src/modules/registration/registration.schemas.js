@@ -1,5 +1,20 @@
 import { z } from 'zod';
 
+// Standard ISO 3779 17-character alphanumeric VIN (excludes I, O, Q; uppercase, no spaces)
+export const VIN_REGEX = /^[A-HJ-NPR-Z0-9]{17}$/;
+
+export const REQUIRED_NEW_DRIVER_DOCS = [
+  'PHOTO_PORTRAIT',
+  'PERMIS_CONDUIRE_RECTO',
+  'PERMIS_CONDUIRE_VERSO',
+  'CNI_RECTO',
+];
+
+export const REQUIRED_NEW_VEHICLE_DOCS = [
+  'CARTE_GRISE',
+  'PHOTO_VEHICULE_AVANT',
+];
+
 // Guinean phone normalization regex: +224 6XX XX XX XX
 const phoneRegex = /^(\+224|00224)?[6][0-9]{8}$/;
 
@@ -126,10 +141,32 @@ export const registerVehicleSchema = z.object({
   ownerId: z.string().uuid('Le propriétaire est obligatoire.'),
   plateNumber: z.string().min(4, 'Le numéro d immatriculation est obligatoire.'),
   registrationCardNumber: z.string().min(4, 'Le numéro de carte grise est obligatoire.'),
-  chassisVin: z.string().min(6, 'Le numéro de châssis (VIN) est obligatoire.'),
-  atrNumber: z.string().max(80, 'Numéro ATR trop long.').optional().nullable().transform((v) => (v && v.trim() ? v.trim() : null)),
-  aotucLicenseNumber: z.string().max(80, 'Numéro de licence AOTUC trop long.').optional().nullable().transform((v) => (v && v.trim() ? v.trim() : null)),
-  vehicleType: z.enum(['TAXI_COLLECTIF', 'MAGBANA_MINIBUS', 'BUS_URBAIN', 'MOTOTAXI', 'AUTRE']),
+  chassisVin: z
+    .string({ required_error: 'Le numéro de châssis (VIN) est obligatoire.' })
+    .transform((v) => String(v || '').trim().toUpperCase())
+    .refine((v) => !/\s/.test(v), 'Le numéro de châssis (VIN) ne doit pas contenir d\'espaces.')
+    .refine((v) => v.length === 17, 'Le numéro de châssis (VIN) doit contenir exactement 17 caractères.')
+    .refine((v) => !/[IOQ]/.test(v), 'Le numéro de châssis (VIN) ne peut pas contenir les lettres I, O ou Q.')
+    .refine(
+      (v) => VIN_REGEX.test(v),
+      'Le numéro de châssis (VIN) doit contenir exactement 17 caractères alphanumériques majuscules (hors I, O, Q).'
+    ),
+  atrNumber: z
+    .string({ required_error: 'Le numéro ATR est obligatoire.' })
+    .trim()
+    .min(3, 'Le numéro ATR est obligatoire (minimum 3 caractères).')
+    .max(80, 'Numéro ATR trop long.')
+    .transform((v) => v.trim().toUpperCase()),
+  aotucLicenseNumber: z
+    .string()
+    .optional()
+    .nullable()
+    .transform((v) => (v && v.trim() ? v.trim() : null))
+    .refine(
+      (v) => v === null,
+      'Le numéro de licence AOTUC est généré automatiquement après validation et ne doit pas être saisi manuellement.'
+    ),
+  vehicleType: z.enum(['TAXI_COLLECTIF', 'MAGBANA_MINIBUS', 'BUS_URBAIN', 'MOTOTAXI', 'CAMION', 'AUTRE']),
   make: z.string().min(2, 'La marque du véhicule est obligatoire.'),
   model: z.string().min(1, 'Le modèle du véhicule est obligatoire.'),
   year: z.coerce.number().int().min(1970).max(2030).optional().nullable(),

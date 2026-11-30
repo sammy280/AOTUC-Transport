@@ -2,7 +2,12 @@ import crypto from 'crypto';
 import prisma from '../../utils/prisma.js';
 import { AppError } from '../../middlewares/errorHandler.js';
 import DocumentStorageService from '../../services/documentStorageService.js';
-import { normalizeGuineanPhone } from './registration.schemas.js';
+import {
+  normalizeGuineanPhone,
+  VIN_REGEX,
+  REQUIRED_NEW_DRIVER_DOCS,
+  REQUIRED_NEW_VEHICLE_DOCS,
+} from './registration.schemas.js';
 import { matchTransportSector, resolveDriverTransportSector } from '../../config/sectorColors.js';
 
 const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -36,6 +41,36 @@ async function resolveCommuneId(rawCommune, fallbackCommuneId = null) {
   });
 
   return found ? found.id : fallbackCommuneId || null;
+}
+
+const DOC_CATEGORY_LABELS = {
+  PHOTO_PORTRAIT: 'Photo Portrait',
+  PERMIS_CONDUIRE_RECTO: 'Permis de conduire (Recto)',
+  PERMIS_CONDUIRE_VERSO: 'Permis de conduire (Verso)',
+  CNI_RECTO: 'CNI (Recto)',
+  CARTE_GRISE: 'Carte grise du véhicule',
+  PHOTO_VEHICULE_AVANT: 'Photo du véhicule (Vue avant)',
+};
+
+function validateRequiredDocuments(documents, requiredCategories, contextLabel) {
+  const providedCategories = new Set(
+    Array.isArray(documents)
+      ? documents
+          .filter((doc) => doc && doc.category && doc.base64Data)
+          .map((doc) => String(doc.category).trim().toUpperCase())
+      : []
+  );
+
+  const missing = requiredCategories.filter((cat) => !providedCategories.has(cat));
+  if (missing.length > 0) {
+    const labels = missing.map((cat) => DOC_CATEGORY_LABELS[cat] || cat);
+    throw new AppError(
+      `Pièces justificatives obligatoires manquantes (${contextLabel}) : ${labels.join(', ')}.`,
+      400,
+      'MISSING_REQUIRED_DOCUMENTS',
+      { missingCategories: missing }
+    );
+  }
 }
 
 /**
@@ -187,8 +222,9 @@ export class RegistrationService {
       );
     }
 
-    // 0. Pre-validate any inline documents (photograph, CNI, permis) before opening DB transaction
+    // 0. Pre-validate binary file signatures first, then verify mandatory dossier documents
     validateInlineDocuments(data.documents, actorUser.id);
+    validateRequiredDocuments(data.documents, REQUIRED_NEW_DRIVER_DOCS, 'Enrôlement Chauffeur');
 
     // 1. Duplicate checks
     const existingPerson = await prisma.person.findFirst({
@@ -528,12 +564,39 @@ export class RegistrationService {
   static async registerVehicle(data, actorUser) {
     const cleanedPlate = data.plateNumber.trim().toUpperCase();
     const cleanedCard = data.registrationCardNumber.trim().toUpperCase();
-    const cleanedVin = data.chassisVin.trim().toUpperCase();
+    const cleanedVin = String(data.chassisVin || '').trim().toUpperCase();
     const cleanedAtr = data.atrNumber && data.atrNumber.trim() ? data.atrNumber.trim().toUpperCase() : null;
-    const cleanedAotucLicense = data.aotucLicenseNumber && data.aotucLicenseNumber.trim() ? data.aotucLicenseNumber.trim().toUpperCase() : null;
 
-    // 0. Pre-validate any inline documents before DB writes
+    if (!VIN_REGEX.test(cleanedVin)) {
+      throw new AppError(
+        'Le numéro de châssis (VIN) doit contenir exactement 17 caractères alphanumériques majuscules sans espaces ni lettres I, O ou Q.',
+        400,
+        'INVALID_VIN_FORMAT'
+      );
+    }
+
+    if (!cleanedAtr || cleanedAtr.length < 3) {
+      throw new AppError(
+        'Le numéro ATR est obligatoire lors de l\'enrôlement d\'un nouveau véhicule.',
+        400,
+        'ATR_NUMBER_REQUIRED'
+      );
+    }
+
+    if (data.aotucLicenseNumber && String(data.aotucLicenseNumber).trim()) {
+      throw new AppError(
+        'Le numéro de licence AOTUC est généré automatiquement après validation et ne doit pas être saisi manuellement.',
+        400,
+        'AOTUC_LICENCE_AUTO_GENERATED'
+      );
+    }
+
+    // Never persist a manual AOTUC licence number on creation — allocated automatically on approval
+    const cleanedAotucLicense = null;
+
+    // 0. Pre-validate binary payloads first, then verify mandatory vehicle documents
     validateInlineDocuments(data.documents, actorUser.id);
+    validateRequiredDocuments(data.documents, REQUIRED_NEW_VEHICLE_DOCS, 'Enrôlement Véhicule');
 
     // 1. Verify owner exists
     const owner = await prisma.owner.findUnique({

@@ -7,6 +7,7 @@ import {
   VALID_SECTOR_CODES,
   resolveDriverTransportSector,
 } from '../../config/sectorColors.js';
+import { resolveDriverVehicleAndUnion } from '../badges/badge.service.js';
 import prisma from '../../utils/prisma.js';
 import logger from '../../utils/logger.js';
 
@@ -22,7 +23,18 @@ const BADGE_INCLUDE = {
       union: true,
       assignments: {
         where: { isActive: true },
-        include: { vehicle: true },
+        orderBy: { createdAt: 'desc' },
+        include: {
+          vehicle: {
+            include: {
+              licences: {
+                where: { status: 'ACTIF' },
+                orderBy: { createdAt: 'desc' },
+                take: 1,
+              },
+            },
+          },
+        },
       },
     },
   },
@@ -50,6 +62,8 @@ async function buildDriverBadgeVerificationResponse(badge, { revocation = null, 
   const driverName = `${person?.firstName || ''} ${person?.lastName || ''}`.trim() || 'Conducteur AOTUC';
   const communeName = person?.commune?.name || 'Conakry';
   const sector = resolveDriverTransportSector(driver);
+  const { atrNumber, aotucLicenseNumber, vehiclePlateNumber, unionName } =
+    resolveDriverVehicleAndUnion(driver);
 
   // Resolve real portrait photo from PostgreSQL persistence
   const portraitDocs = (person?.documents || []).filter((d) => d.category === 'PHOTO_PORTRAIT');
@@ -175,6 +189,9 @@ async function buildDriverBadgeVerificationResponse(badge, { revocation = null, 
     sectorBadgeTitle: sector.badgeTitle,
     sectorColorHex: sector.colorHex,
     sectorTextColorHex: sector.textColorHex,
+    sectorGeomDarkHex: sector.geomDarkHex || sector.colorHex,
+    sectorGeomMidHex: sector.geomMidHex || sector.colorHex,
+    sectorGeomLightHex: sector.geomLightHex || sector.colorHex,
     sectorColorName: sector.colorName,
     sector: {
       code: sector.code,
@@ -182,8 +199,15 @@ async function buildDriverBadgeVerificationResponse(badge, { revocation = null, 
       badgeTitle: sector.badgeTitle,
       colorHex: sector.colorHex,
       textColorHex: sector.textColorHex,
+      geomDarkHex: sector.geomDarkHex || sector.colorHex,
+      geomMidHex: sector.geomMidHex || sector.colorHex,
+      geomLightHex: sector.geomLightHex || sector.colorHex,
       colorName: sector.colorName,
     },
+    unionName,
+    atrNumber,
+    aotucLicenseNumber,
+    vehiclePlateNumber,
     licenseNumber: driver?.drivingLicenseNumber || 'N/A',
     licenseCategory: driver?.licenseCategory || 'B',
     commune: communeName,

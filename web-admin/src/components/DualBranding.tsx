@@ -53,6 +53,7 @@ export const DualBranding: React.FC<DualBrandingProps> = ({
       <img
         src={AOTUC_BRANDING.assets.nationalCoatOfArms}
         alt="Armoiries Officielles de la République de Guinée — Ministère des Transports"
+        decoding="sync"
         style={{
           width: `${sizePx}px`,
           height: `${sizePx}px`,
@@ -67,12 +68,13 @@ export const DualBranding: React.FC<DualBrandingProps> = ({
 
   const renderAotucLogo = (outerSizePx: number, innerSizePx: number) => (
     <div
-      className="rounded-full bg-white border border-slate-200 dark:border-slate-700 shadow-2xs flex items-center justify-center shrink-0 select-none"
+      className="rounded-full border border-slate-200 dark:border-slate-700 shadow-2xs flex items-center justify-center shrink-0 select-none"
       style={{
         width: `${outerSizePx}px`,
         height: `${outerSizePx}px`,
         minWidth: `${outerSizePx}px`,
         minHeight: `${outerSizePx}px`,
+        backgroundColor: '#FFFFFF',
         padding: '1.5px',
         boxSizing: 'border-box',
       }}
@@ -80,6 +82,7 @@ export const DualBranding: React.FC<DualBrandingProps> = ({
       <img
         src={AOTUC_BRANDING.assets.logo}
         alt="Logo Officiel AOTUC — Autorité Organisatrice des Transports Urbains de Conakry"
+        decoding="sync"
         style={{
           width: `${innerSizePx}px`,
           height: `${innerSizePx}px`,

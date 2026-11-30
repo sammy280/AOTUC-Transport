@@ -12,6 +12,9 @@ export interface ChauffeurBadgeCardProps {
   licenseNumber: string;
   categories: string;
   commune: string;
+  unionName?: string | null;
+  atrNumber?: string | null;
+  aotucLicenseNumber?: string | null;
   issueDate?: string;
   expiryDate: string;
   sectorCode?: string | null;
@@ -19,6 +22,9 @@ export interface ChauffeurBadgeCardProps {
   sectorBadgeTitle?: string | null;
   sectorColorHex?: string | null;
   sectorTextColorHex?: string | null;
+  sectorGeomDarkHex?: string | null;
+  sectorGeomMidHex?: string | null;
+  sectorGeomLightHex?: string | null;
   activitySector?: string | null;
   photoUrl?: string | null;
   qrCodeDataUrl?: string | null;
@@ -32,16 +38,29 @@ export interface ChauffeurBadgeCardProps {
 }
 
 /**
+ * Computes dark/mid/light geometric facet shades matching any category color.
+ */
+function resolveGeometricShades(
+  resolvedSector: ReturnType<typeof resolveSectorConfig>,
+  overrides?: { dark?: string | null; mid?: string | null; light?: string | null }
+) {
+  return {
+    darkHex: overrides?.dark || resolvedSector.geomDarkHex || resolvedSector.colorHex,
+    midHex: overrides?.mid || resolvedSector.geomMidHex || resolvedSector.colorHex,
+    lightHex: overrides?.light || resolvedSector.geomLightHex || resolvedSector.colorHex,
+  };
+}
+
+/**
  * Official AOTUC CR80 Chauffeur Identification & Authorization Card (85.60mm × 53.98mm)
- * Shared across:
- * 1. On-screen preview in BadgeLicenceCenter.tsx ("Aperçu & Validation Badge CR80")
- * 2. Physical CR80 print modal & print sheet in PrintCredentialModal.tsx
- * 3. Public QR verification portal in PublicVerificationView.tsx
- *
- * Strictly enforces the dual-identity header layout:
- * - LEFT GROUP: Official République de Guinée emblem paired with RÉPUBLIQUE DE GUINÉE / MINISTÈRE DES TRANSPORTS / Travail — Justice — Solidarité
- * - RIGHT GROUP: Official AOTUC circular logo paired with AOTUC-TRANSPORT / Autorité Organisatrice des Transports Urbains de Conakry
- * - No vertical divider between the two groups.
+ * Faithfully reproduces the reference badge composition:
+ * - Crisp white (#FFFFFF) card outer margin framing an inset multi-facet geometric banner in category colors
+ * - Top header inside banner: Left = République de Guinée | Right = AOTUC-TRANSPORT (no vertical divider)
+ * - Prominent uppercase chauffeur category directly visible inside the top geometric banner
+ * - White-framed square portrait photo overlapping the bottom-left edge of the colored banner
+ * - Upper-right identity block: Driver Name, VERY LARGE BOLD HIGH-CONTRAST COMMUNE, and Groupe Syndicat
+ * - Bottom-left 2-column metadata grid: N° Badge, N° ATR, Licence AOTUC, Permis & Cat., Expire le, Statut
+ * - Bottom-right Direction Générale Visa + Scannable Ed25519 QR Code (replacing barcode)
  */
 export const ChauffeurBadgeCard: React.FC<ChauffeurBadgeCardProps> = ({
   badgeNumber,
@@ -49,16 +68,21 @@ export const ChauffeurBadgeCard: React.FC<ChauffeurBadgeCardProps> = ({
   driverName,
   firstName,
   lastName,
-  dateOfBirth,
   licenseNumber,
   categories,
   commune,
+  unionName,
+  atrNumber,
+  aotucLicenseNumber,
   expiryDate,
   sectorCode,
   sectorLabel,
   sectorBadgeTitle,
   sectorColorHex,
   sectorTextColorHex,
+  sectorGeomDarkHex,
+  sectorGeomMidHex,
+  sectorGeomLightHex,
   activitySector,
   photoUrl,
   qrCodeDataUrl,
@@ -79,15 +103,33 @@ export const ChauffeurBadgeCard: React.FC<ChauffeurBadgeCardProps> = ({
   const activeColorHex = sectorColorHex || resolvedSector.colorHex;
   const activeTextColorHex = sectorTextColorHex || resolvedSector.textColorHex;
   const activeBadgeTitle = sectorBadgeTitle || resolvedSector.badgeTitle;
-  const activeSectorLabel = sectorLabel || resolvedSector.label;
+  const { darkHex, midHex, lightHex } = resolveGeometricShades(resolvedSector, {
+    dark: sectorGeomDarkHex,
+    mid: sectorGeomMidHex,
+    light: sectorGeomLightHex,
+  });
+
+  const isYellowCategory = resolvedSector.code === 'MOTO_TAXI';
+  const leftHeaderPrimaryColor = isYellowCategory ? '#0B1E36' : '#FFFFFF';
+  const leftHeaderSecondaryColor = isYellowCategory ? '#1E293B' : '#E2E8F0';
+  const leftHeaderMottoColor = isYellowCategory ? '#0F172A' : '#FEF08A';
+  const categoryTitleTextColor = isYellowCategory ? '#0B1E36' : activeTextColorHex || '#FFFFFF';
 
   const parsedParts = driverName ? driverName.trim().split(/\s+/) : ['Conducteur', ''];
   const displayFirstName = firstName || parsedParts[0] || '';
   const displayLastName = (lastName || parsedParts.slice(1).join(' ') || '').toUpperCase();
   const fullDisplayName = `${displayFirstName} ${displayLastName}`.trim() || driverName;
   const displayBadgeNum = badgeNumber || registrationNumber || 'EN-ATTENTE';
-  const displayDob =
-    dateOfBirth && dateOfBirth !== 'Non renseignée' ? dateOfBirth : null;
+  const displayCommune = (commune || 'CONAKRY').trim().toUpperCase();
+  const displayUnion =
+    unionName && unionName.trim() && unionName.trim().toLowerCase() !== 'indépendant'
+      ? unionName.trim()
+      : 'Non affilié';
+  const displayAtr = atrNumber && atrNumber.trim() ? atrNumber.trim().toUpperCase() : 'Non renseigné';
+  const displayAotucLicence =
+    aotucLicenseNumber && aotucLicenseNumber.trim()
+      ? aotucLicenseNumber.trim().toUpperCase()
+      : 'En attente';
 
   const isValidated =
     badgeWorkflowStatus === 'VALIDE' ||
@@ -113,63 +155,93 @@ export const ChauffeurBadgeCard: React.FC<ChauffeurBadgeCardProps> = ({
   })();
 
   /**
-   * Shared Dual-Identity Header Row (Left: République de Guinée | Right: AOTUC — No Vertical Divider)
+   * Inset faceted geometric top banner shared across Front (Recto) & Back (Verso),
+   * faithfully reproducing the layered diagonal polygons of the reference design.
    */
-  const renderDualIdentityHeader = () => (
+  const renderGeometricBannerBackdrop = (bannerHeightStyle: string) => (
     <div
       style={{
-        backgroundColor: '#0B1E36',
-        color: '#FFFFFF',
-        padding: '5px 8px',
+        position: 'absolute',
+        top: 0,
+        left: 0,
+        right: 0,
+        height: bannerHeightStyle,
+        borderRadius: '4px',
+        overflow: 'hidden',
+        zIndex: 1,
+      }}
+    >
+      <svg
+        viewBox="0 0 1000 400"
+        preserveAspectRatio="none"
+        style={{ width: '100%', height: '100%', display: 'block' }}
+      >
+        <rect x="0" y="0" width="1000" height="400" fill={midHex} />
+        <polygon points="0,0 300,0 190,400 0,400" fill={lightHex} />
+        <polygon points="0,285 880,285 810,400 0,400" fill={activeColorHex} />
+        <polygon points="340,0 1000,0 1000,400 810,400 495,180" fill={darkHex} />
+        <polygon points="260,0 385,0 565,245 435,245" fill={activeColorHex} opacity="0.88" />
+        {/* Subtle dark shading pill behind top-right AOTUC label on yellow banner so white text never fades */}
+        {isYellowCategory && (
+          <polygon points="480,0 1000,0 1000,400 780,400 560,150" fill="#785305" />
+        )}
+      </svg>
+    </div>
+  );
+
+  /**
+   * Paired Horizontal Dual-Identity Top Row inside the Geometric Banner
+   * Left: République de Guinée | Right: AOTUC-TRANSPORT (Zero Vertical Divider)
+   */
+  const renderDualIdentityRow = () => (
+    <div
+      style={{
+        position: 'relative',
+        zIndex: 3,
         display: 'flex',
         alignItems: 'center',
         justifyContent: 'space-between',
-        gap: '8px',
-        flexShrink: 0,
+        gap: '6px',
+        padding: '4px 7px 2px 7px',
       }}
     >
-      {/* LEFT GROUP — RÉPUBLIQUE DE GUINÉE (Emblem slightly larger + official government text) */}
+      {/* LEFT GROUP — RÉPUBLIQUE DE GUINÉE */}
       <div
         style={{
           display: 'flex',
           alignItems: 'center',
-          gap: '5px',
+          gap: '4px',
           minWidth: 0,
           flexShrink: 0,
         }}
       >
         <div
           style={{
-            width: '28px',
-            height: '28px',
-            minWidth: '28px',
-            minHeight: '28px',
+            width: isPrintMode ? '22px' : 'clamp(19px, 4.8vw, 23px)',
+            height: isPrintMode ? '22px' : 'clamp(19px, 4.8vw, 23px)',
+            borderRadius: '9999px',
+            backgroundColor: 'rgba(255,255,255,0.94)',
+            padding: '1.5px',
             display: 'flex',
             alignItems: 'center',
             justifyContent: 'center',
             flexShrink: 0,
+            boxShadow: '0 1px 2px rgba(0,0,0,0.2)',
           }}
         >
           <img
             src="/logo-guinee.png?v=3"
-            alt="Armoiries de la République de Guinée — Ministère des Transports"
-            style={{
-              width: '28px',
-              height: '28px',
-              maxWidth: '28px',
-              maxHeight: '28px',
-              objectFit: 'contain',
-              display: 'block',
-            }}
+            alt="République de Guinée"
+            style={{ width: '100%', height: '100%', objectFit: 'contain', display: 'block' }}
           />
         </div>
-        <div style={{ lineHeight: 1.15, textAlign: 'left' }}>
+        <div style={{ lineHeight: 1.08, textAlign: 'left' }}>
           <div
             style={{
-              fontSize: '6.8px',
+              fontSize: isPrintMode ? '5.8px' : 'clamp(5.2px, 1.3vw, 6.2px)',
               fontWeight: 900,
-              color: '#FFFFFF',
-              letterSpacing: '0.03em',
+              color: leftHeaderPrimaryColor,
+              letterSpacing: '0.02em',
               textTransform: 'uppercase',
               whiteSpace: 'nowrap',
             }}
@@ -178,9 +250,9 @@ export const ChauffeurBadgeCard: React.FC<ChauffeurBadgeCardProps> = ({
           </div>
           <div
             style={{
-              fontSize: '5.5px',
-              fontWeight: 700,
-              color: '#E2E8F0',
+              fontSize: isPrintMode ? '4.6px' : 'clamp(4.2px, 1.05vw, 5px)',
+              fontWeight: 800,
+              color: leftHeaderSecondaryColor,
               textTransform: 'uppercase',
               whiteSpace: 'nowrap',
             }}
@@ -189,10 +261,10 @@ export const ChauffeurBadgeCard: React.FC<ChauffeurBadgeCardProps> = ({
           </div>
           <div
             style={{
-              fontSize: '4.7px',
+              fontSize: isPrintMode ? '4px' : 'clamp(3.6px, 0.9vw, 4.3px)',
               fontWeight: 800,
-              color: '#FCD116',
-              letterSpacing: '0.04em',
+              color: leftHeaderMottoColor,
+              letterSpacing: '0.03em',
               textTransform: 'uppercase',
               whiteSpace: 'nowrap',
             }}
@@ -202,52 +274,42 @@ export const ChauffeurBadgeCard: React.FC<ChauffeurBadgeCardProps> = ({
         </div>
       </div>
 
-      {/* RIGHT GROUP — AOTUC (Circular AOTUC logo + AOTUC-TRANSPORT & full description) */}
+      {/* RIGHT GROUP — AOTUC (Company Logo Slot in Reference) */}
       <div
         style={{
           display: 'flex',
           alignItems: 'center',
-          gap: '5px',
+          gap: '4px',
           minWidth: 0,
           justifyContent: 'flex-end',
         }}
       >
         <div
           style={{
-            width: '24px',
-            height: '24px',
-            minWidth: '24px',
-            minHeight: '24px',
+            width: isPrintMode ? '19px' : 'clamp(17px, 4.2vw, 20px)',
+            height: isPrintMode ? '19px' : 'clamp(17px, 4.2vw, 20px)',
             borderRadius: '9999px',
             backgroundColor: '#FFFFFF',
             padding: '1.5px',
-            boxSizing: 'border-box',
             display: 'flex',
             alignItems: 'center',
             justifyContent: 'center',
             flexShrink: 0,
-            boxShadow: '0 1px 2px rgba(0,0,0,0.25)',
+            boxShadow: '0 1px 2px rgba(0,0,0,0.28)',
           }}
         >
           <img
             src="/aotuc-logo.png?v=3"
-            alt="Logo Officiel AOTUC — Autorité Organisatrice des Transports Urbains de Conakry"
-            style={{
-              width: '21px',
-              height: '21px',
-              maxWidth: '21px',
-              maxHeight: '21px',
-              objectFit: 'contain',
-              display: 'block',
-            }}
+            alt="AOTUC-TRANSPORT"
+            style={{ width: '100%', height: '100%', objectFit: 'contain', display: 'block' }}
           />
         </div>
-        <div style={{ lineHeight: 1.12, textAlign: 'left', minWidth: 0 }}>
+        <div style={{ lineHeight: 1.08, textAlign: 'right', minWidth: 0 }}>
           <div
             style={{
-              fontSize: '6.8px',
+              fontSize: isPrintMode ? '5.8px' : 'clamp(5.2px, 1.3vw, 6.2px)',
               fontWeight: 900,
-              color: '#FCD116',
+              color: '#FFFFFF',
               letterSpacing: '0.02em',
               whiteSpace: 'nowrap',
             }}
@@ -256,7 +318,7 @@ export const ChauffeurBadgeCard: React.FC<ChauffeurBadgeCardProps> = ({
           </div>
           <div
             style={{
-              fontSize: '4.9px',
+              fontSize: isPrintMode ? '4.1px' : 'clamp(3.7px, 0.92vw, 4.5px)',
               fontWeight: 600,
               color: '#E2E8F0',
               whiteSpace: 'nowrap',
@@ -266,7 +328,7 @@ export const ChauffeurBadgeCard: React.FC<ChauffeurBadgeCardProps> = ({
           </div>
           <div
             style={{
-              fontSize: '4.9px',
+              fontSize: isPrintMode ? '4.1px' : 'clamp(3.7px, 0.92vw, 4.5px)',
               fontWeight: 600,
               color: '#E2E8F0',
               whiteSpace: 'nowrap',
@@ -279,511 +341,616 @@ export const ChauffeurBadgeCard: React.FC<ChauffeurBadgeCardProps> = ({
     </div>
   );
 
+  // =========================================================================
+  // VERSO (REVERSE SIDE) — Matching White Card + Faceted Geometric Header
+  // =========================================================================
   if (side === 'verso') {
     return (
       <div
-        className={`aotuc-cr80-card relative select-none rounded-xl overflow-hidden shadow-xl flex flex-col justify-between ${
-          isPrintMode ? 'aotuc-print-exact-size' : 'w-full aspect-[85.6/53.98]'
+        className={`aotuc-cr80-card relative select-none rounded-xl overflow-hidden shadow-xl flex flex-col ${
+          isPrintMode ? 'aotuc-print-exact-size' : 'w-full min-h-[246px] sm:min-h-0 sm:aspect-[85.6/53.98]'
         } ${className}`}
         data-official-document="true"
         style={{
-          backgroundColor: '#F8FAFC',
+          backgroundColor: '#FFFFFF',
           color: '#0F172A',
-          border: `1.5px solid ${activeColorHex}`,
+          border: '1px solid #CBD5E1',
+          padding: isPrintMode ? '2.5mm' : '8px 9px',
           colorScheme: 'light',
           WebkitPrintColorAdjust: 'exact',
           printColorAdjust: 'exact',
         }}
       >
-        {/* 1. Guinea National Tricolor Top Bar */}
-        <div style={{ height: '3.5px', display: 'flex', width: '100%', flexShrink: 0 }}>
-          <div style={{ flex: 1, backgroundColor: '#CE1126' }} />
-          <div style={{ flex: 1, backgroundColor: '#FCD116' }} />
-          <div style={{ flex: 1, backgroundColor: '#009460' }} />
-        </div>
-
-        {/* 2. Institutional Dual-Identity Header (Left: République de Guinée | Right: AOTUC — No Divider) */}
-        {renderDualIdentityHeader()}
-
-        {/* 3. Full-Width Sector Authorization Bar */}
         <div
           style={{
-            backgroundColor: activeColorHex,
-            color: activeTextColorHex,
-            padding: '2.5px 10px',
-            textAlign: 'center',
-            fontSize: '7.5px',
-            fontWeight: 900,
-            letterSpacing: '0.08em',
-            textTransform: 'uppercase',
-            flexShrink: 0,
-          }}
-        >
-          CONDITIONS D’EXERCICE • SECTEUR AUTORISÉ : {activeBadgeTitle}
-        </div>
-
-        {/* 4. Regulatory Notices & Authority Seal */}
-        <div
-          style={{
-            padding: '6px 10px',
+            position: 'relative',
             flex: 1,
             display: 'flex',
             flexDirection: 'column',
             justifyContent: 'space-between',
-            backgroundColor: '#F8FAFC',
-            color: '#1E293B',
-            fontSize: '6.8px',
-            lineHeight: 1.3,
           }}
         >
-          <div style={{ display: 'flex', flexDirection: 'column', gap: '2.5px' }}>
-            <div>
-              <b>1.</b> Cette carte professionnelle est strictement personnelle, incessible et
-              demeure la propriété de l’AOTUC.
-            </div>
-            <div>
-              <b>2.</b> Le conducteur doit la présenter à toute réquisition des agents de contrôle
-              AOTUC et de la Police Routière.
-            </div>
-            <div>
-              <b>3.</b> Le scan du QR code Ed25519 permet de contrôler en temps réel l’identité, le
-              secteur autorisé et la validité du titre.
+          {renderGeometricBannerBackdrop('54px')}
+
+          {/* Header Content inside Geometric Banner */}
+          <div style={{ position: 'relative', zIndex: 3, height: '54px', display: 'flex', flexDirection: 'column', justifyContent: 'space-between' }}>
+            {renderDualIdentityRow()}
+            <div
+              style={{
+                padding: '2px 8px',
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'center',
+              }}
+            >
+              <span
+                style={{
+                  fontSize: '7.5px',
+                  fontWeight: 900,
+                  color: isYellowCategory ? '#0B1E36' : '#FFFFFF',
+                  letterSpacing: '0.07em',
+                  textTransform: 'uppercase',
+                  backgroundColor: isYellowCategory ? 'rgba(254, 240, 138, 0.92)' : 'rgba(11, 30, 54, 0.35)',
+                  padding: '1.5px 8px',
+                  borderRadius: '3px',
+                }}
+              >
+                CONDITIONS D’EXERCICE • {activeBadgeTitle}
+              </span>
             </div>
           </div>
 
+          {/* Regulatory Text & Identity Summary on Crisp White Body */}
           <div
             style={{
-              marginTop: '4px',
-              padding: '4px 8px',
-              borderRadius: '6px',
-              backgroundColor: '#FFFFFF',
-              border: '1px solid #CBD5E1',
+              flex: 1,
               display: 'flex',
-              alignItems: 'center',
+              flexDirection: 'column',
               justifyContent: 'space-between',
+              padding: '5px 3px 2px 3px',
+              fontSize: '6.6px',
+              lineHeight: 1.28,
+              color: '#1E293B',
             }}
           >
-            <div>
-              <div style={{ fontSize: '6px', color: '#64748B', fontWeight: 700 }}>
-                TITULAIRE & RÉFÉRENCE
+            <div style={{ display: 'flex', flexDirection: 'column', gap: '2px' }}>
+              <div>
+                <b>1.</b> Carte professionnelle strictement personnelle, incessible et propriété de l’AOTUC.
               </div>
-              <div style={{ fontSize: '7px', color: '#0B1E36', fontWeight: 800 }}>
-                {fullDisplayName} • <span style={{ fontFamily: 'monospace' }}>{displayBadgeNum}</span>
+              <div>
+                <b>2.</b> Présentation obligatoire à toute réquisition des contrôleurs AOTUC et de la Police Routière.
               </div>
-            </div>
-            <div style={{ textAlign: 'right' }}>
-              <div style={{ fontSize: '6.5px', color: '#0B1E36', fontWeight: 800 }}>
-                Direction Générale de l’AOTUC
-              </div>
-              <div style={{ fontSize: '5.5px', color: '#64748B', fontStyle: 'italic' }}>
-                Signature Électronique Ed25519 Certifiée
+              <div>
+                <b>3.</b> Le scan du QR code Ed25519 certifie l’identité, la commune, le syndicat et la validité en temps réel.
               </div>
             </div>
-          </div>
-        </div>
 
-        {/* 5. Footer */}
-        <div>
-          <div style={{ height: '2px', width: '100%', backgroundColor: activeColorHex }} />
-          <div
-            style={{
-              backgroundColor: '#0B1E36',
-              color: '#CBD5E1',
-              padding: '3px 10px',
-              fontSize: '6px',
-              display: 'flex',
-              alignItems: 'center',
-              justifyContent: 'space-between',
-            }}
-          >
-            <span>Urgence / Contrôle Routier : 117 • Conakry</span>
-            <span style={{ color: '#FCD116', fontWeight: 700 }}>
-              Vérification QR : aotuc.gov.gn/verify
-            </span>
+            <div
+              style={{
+                backgroundColor: '#F8FAFC',
+                border: '1px solid #E2E8F0',
+                borderLeft: `3.5px solid ${activeColorHex}`,
+                borderRadius: '5px',
+                padding: '4px 7px',
+              }}
+            >
+              <div
+                style={{
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'space-between',
+                  gap: '6px',
+                  fontSize: '6.6px',
+                  fontWeight: 800,
+                  color: '#0F172A',
+                }}
+              >
+                <span>TITULAIRE : {fullDisplayName}</span>
+                <span style={{ fontFamily: 'monospace', color: darkHex }}>{displayBadgeNum}</span>
+              </div>
+              <div
+                style={{
+                  fontSize: '6.2px',
+                  color: '#334155',
+                  marginTop: '1px',
+                  display: 'flex',
+                  flexWrap: 'wrap',
+                  gap: '6px',
+                }}
+              >
+                <span>
+                  <b>Commune :</b> {displayCommune}
+                </span>
+                <span>
+                  <b>Syndicat :</b> {displayUnion}
+                </span>
+              </div>
+              <div
+                style={{
+                  fontSize: '6px',
+                  color: '#475569',
+                  marginTop: '1px',
+                  display: 'flex',
+                  flexWrap: 'wrap',
+                  gap: '6px',
+                }}
+              >
+                <span>
+                  <b>N° ATR :</b> {displayAtr}
+                </span>
+                <span>
+                  <b>Licence AOTUC :</b> {displayAotucLicence}
+                </span>
+              </div>
+            </div>
+
+            {/* Bottom Strip */}
+            <div
+              style={{
+                borderTop: `2px solid ${activeColorHex}`,
+                paddingTop: '3px',
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'space-between',
+                fontSize: '5.8px',
+                fontWeight: 700,
+                color: '#475569',
+              }}
+            >
+              <span>Urgence Contrôle : 117 • Conakry</span>
+              <span style={{ color: darkHex, fontWeight: 800 }}>
+                Certifié Ed25519 • aotuc.gov.gn/verify
+              </span>
+            </div>
           </div>
         </div>
       </div>
     );
   }
 
-  // ===========================================================================
-  // RECTO (FRONT) — Official Government Chauffeur Authorization Badge
-  // ===========================================================================
+  // =========================================================================
+  // RECTO (FRONT SIDE) — Faithful Reproduction of Reference Design
+  // =========================================================================
+  const bannerHeight = isPrintMode ? '22.5mm' : '43%';
+
   return (
     <div
-      className={`aotuc-cr80-card relative select-none rounded-xl overflow-hidden shadow-xl flex flex-col justify-between ${
-        isPrintMode ? 'aotuc-print-exact-size' : 'w-full aspect-[85.6/53.98]'
+      className={`aotuc-cr80-card relative select-none rounded-xl overflow-hidden shadow-xl flex flex-col ${
+        isPrintMode ? 'aotuc-print-exact-size' : 'w-full min-h-[246px] sm:min-h-0 sm:aspect-[85.6/53.98]'
       } ${className}`}
       data-official-document="true"
       style={{
-        backgroundColor: '#F8FAFC',
+        backgroundColor: '#FFFFFF',
         color: '#0F172A',
-        border: `1.5px solid ${activeColorHex}`,
+        border: '1px solid #CBD5E1',
+        padding: isPrintMode ? '2.2mm 2.5mm' : '7px 9px',
         colorScheme: 'light',
         WebkitPrintColorAdjust: 'exact',
         printColorAdjust: 'exact',
       }}
     >
-      {/* 1. Guinea National Tricolor Top Bar */}
-      <div style={{ height: '3.5px', display: 'flex', width: '100%', flexShrink: 0 }}>
-        <div style={{ flex: 1, backgroundColor: '#CE1126' }} />
-        <div style={{ flex: 1, backgroundColor: '#FCD116' }} />
-        <div style={{ flex: 1, backgroundColor: '#009460' }} />
-      </div>
-
-      {/* 2. Institutional Dual-Identity Header (Left: République de Guinée | Right: AOTUC — No Divider) */}
-      {renderDualIdentityHeader()}
-
-      {/* 3. Full-Width Prominent Transport Sector Banner */}
       <div
         style={{
-          backgroundColor: activeColorHex,
-          color: activeTextColorHex,
-          width: '100%',
-          padding: '3.5px 10px',
-          textAlign: 'center',
-          borderTop: '1px solid rgba(255,255,255,0.25)',
-          borderBottom: '1px solid rgba(15,23,42,0.12)',
-          flexShrink: 0,
-          display: 'flex',
-          alignItems: 'center',
-          justifyContent: 'center',
-        }}
-      >
-        <span
-          style={{
-            fontSize: activeBadgeTitle.length > 18 ? '10px' : '11.5px',
-            fontWeight: 900,
-            letterSpacing: '0.1em',
-            textTransform: 'uppercase',
-            lineHeight: 1.1,
-          }}
-        >
-          {activeBadgeTitle}
-        </span>
-      </div>
-
-      {/* 4. Balanced 3-Column Identity Body (Portrait Left, Identity Center, QR & Status Right) */}
-      <div
-        style={{
+          position: 'relative',
           flex: 1,
-          padding: '6px 10px',
-          backgroundColor: '#F8FAFC',
           display: 'flex',
-          alignItems: 'center',
+          flexDirection: 'column',
           justifyContent: 'space-between',
-          gap: '10px',
-          minHeight: 0,
         }}
       >
-        {/* Left: Driver Portrait Photo (Preserves aspect ratio, never stretched) */}
+        {/* 1. Inset Layered Faceted Geometric Top Banner */}
+        {renderGeometricBannerBackdrop(bannerHeight)}
+
+        {/* 2. Top Banner Foreground: Paired Dual Logos + Right-Aligned Large Category Title */}
         <div
           style={{
-            width: '62px',
-            height: '76px',
-            borderRadius: '6px',
-            backgroundColor: '#E2E8F0',
-            border: `2px solid ${activeColorHex}`,
-            overflow: 'hidden',
-            flexShrink: 0,
+            position: 'relative',
+            zIndex: 3,
+            height: bannerHeight,
             display: 'flex',
             flexDirection: 'column',
-            alignItems: 'center',
-            justifyContent: 'center',
-            boxShadow: 'inset 0 1px 2px rgba(15,23,42,0.1)',
+            justifyContent: 'space-between',
+            flexShrink: 0,
           }}
         >
-          {photoUrl ? (
-            <img
-              src={photoUrl}
-              alt={fullDisplayName}
+          {renderDualIdentityRow()}
+
+          {/* Category Title Row inside Lower Banner (starts cleanly to the right of the overlapping portrait) */}
+          <div
+            style={{
+              paddingLeft: '28%',
+              paddingRight: '7px',
+              paddingBottom: '6px',
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'flex-end',
+            }}
+          >
+            <div
               style={{
-                width: '100%',
-                height: '100%',
-                objectFit: 'cover',
-                objectPosition: 'center',
-                display: 'block',
+                display: 'inline-block',
+                padding: isYellowCategory ? '1.5px 8px' : '1px 7px',
+                borderRadius: '3px',
+                backgroundColor: isYellowCategory
+                  ? 'rgba(254, 240, 138, 0.94)'
+                  : 'rgba(11, 30, 54, 0.28)',
+                color: categoryTitleTextColor,
+                fontSize:
+                  activeBadgeTitle.length > 16
+                    ? isPrintMode
+                      ? '9.5px'
+                      : 'clamp(9.5px, 2.3vw, 11.5px)'
+                    : isPrintMode
+                    ? '11px'
+                    : 'clamp(11px, 2.7vw, 13.5px)',
+                fontWeight: 900,
+                letterSpacing: '0.07em',
+                textTransform: 'uppercase',
+                lineHeight: 1.1,
+                textShadow: isYellowCategory ? 'none' : '0 1px 2px rgba(0,0,0,0.35)',
+                whiteSpace: 'nowrap',
               }}
-            />
-          ) : (
+            >
+              {activeBadgeTitle}
+            </div>
+          </div>
+        </div>
+
+        {/* 3. White Card Lower Body + Overlapping Square Portrait */}
+        <div
+          style={{
+            position: 'relative',
+            zIndex: 4,
+            flex: 1,
+            display: 'flex',
+            flexDirection: 'column',
+            justifyContent: 'space-between',
+            paddingTop: '3px',
+          }}
+        >
+          {/* Upper Identity Block: Overlapping Portrait on Left + Name / LARGE COMMUNE / Union on Right */}
+          <div
+            style={{
+              display: 'flex',
+              alignItems: 'flex-start',
+              gap: '9px',
+              paddingLeft: '6px',
+              paddingRight: '2px',
+            }}
+          >
+            {/* Square Portrait Box overlapping bottom edge of top geometric banner */}
+            <div
+              style={{
+                width: isPrintMode ? '17.5mm' : '22%',
+                aspectRatio: '1 / 1',
+                marginTop: isPrintMode ? '-7.5mm' : '-11%',
+                borderRadius: '5px',
+                border: '3px solid #FFFFFF',
+                backgroundColor: '#E0F2FE',
+                boxShadow: '0 3px 8px rgba(15, 23, 42, 0.24)',
+                overflow: 'hidden',
+                display: 'flex',
+                flexDirection: 'column',
+                alignItems: 'center',
+                justifyContent: 'center',
+                flexShrink: 0,
+              }}
+            >
+              {photoUrl ? (
+                <img
+                  src={photoUrl}
+                  alt={fullDisplayName}
+                  style={{
+                    width: '100%',
+                    height: '100%',
+                    objectFit: 'cover',
+                    objectPosition: 'center top',
+                    display: 'block',
+                  }}
+                />
+              ) : (
+                <div
+                  style={{
+                    display: 'flex',
+                    flexDirection: 'column',
+                    alignItems: 'center',
+                    justifyContent: 'center',
+                    color: '#64748B',
+                    padding: '4px',
+                  }}
+                >
+                  <User style={{ width: '20px', height: '20px' }} />
+                  <span style={{ fontSize: '5px', fontWeight: 800, marginTop: '2px' }}>
+                    PORTRAIT
+                  </span>
+                </div>
+              )}
+            </div>
+
+            {/* Upper-Right Driver Identity Block: Name -> VERY LARGE COMMUNE -> Groupe Syndicat */}
+            <div style={{ flex: 1, minWidth: 0, paddingTop: '1px' }}>
+              <div
+                style={{
+                  fontSize: isPrintMode ? '11.5px' : 'clamp(11px, 2.8vw, 14px)',
+                  fontWeight: 900,
+                  color: '#0F172A',
+                  lineHeight: 1.08,
+                  whiteSpace: 'nowrap',
+                  overflow: 'hidden',
+                  textOverflow: 'ellipsis',
+                }}
+              >
+                {fullDisplayName}
+              </div>
+
+              {/* COMMUNE in VERY LARGE, BOLD, HIGH-CONTRAST Typography */}
+              <div
+                style={{
+                  display: 'flex',
+                  alignItems: 'baseline',
+                  gap: '4px',
+                  marginTop: '2px',
+                  minWidth: 0,
+                }}
+              >
+                <span
+                  style={{
+                    fontSize: '6px',
+                    fontWeight: 800,
+                    color: darkHex,
+                    textTransform: 'uppercase',
+                    letterSpacing: '0.06em',
+                    flexShrink: 0,
+                  }}
+                >
+                  COMMUNE :
+                </span>
+                <span
+                  style={{
+                    fontSize: isPrintMode ? '12.5px' : 'clamp(12px, 3vw, 15.5px)',
+                    fontWeight: 900,
+                    color: '#0B1E36',
+                    letterSpacing: '0.03em',
+                    lineHeight: 1.02,
+                    textTransform: 'uppercase',
+                    whiteSpace: 'nowrap',
+                    overflow: 'hidden',
+                    textOverflow: 'ellipsis',
+                  }}
+                >
+                  {displayCommune}
+                </span>
+              </div>
+
+              {/* GROUPE SYNDICAT directly underneath commune */}
+              <div
+                style={{
+                  fontSize: isPrintMode ? '7px' : 'clamp(6.8px, 1.65vw, 8px)',
+                  fontWeight: 700,
+                  color: '#334155',
+                  marginTop: '1.5px',
+                  whiteSpace: 'nowrap',
+                  overflow: 'hidden',
+                  textOverflow: 'ellipsis',
+                }}
+              >
+                <span style={{ color: '#64748B', fontWeight: 700 }}>Syndicat : </span>
+                <span style={{ color: '#0F172A', fontWeight: 800 }}>{displayUnion}</span>
+              </div>
+            </div>
+          </div>
+
+          {/* Bottom Section: 2-Col Metadata Grid on Left + Authority Signature & Ed25519 QR on Right */}
+          <div
+            style={{
+              display: 'flex',
+              alignItems: 'flex-end',
+              justifyContent: 'space-between',
+              gap: '8px',
+              padding: '2px 4px 1px 6px',
+            }}
+          >
+            {/* Bottom-Left 2-Column Metadata Grid (ID No / Joined / D.O.B / Expire position in Reference) */}
+            <div
+              style={{
+                flex: 1,
+                minWidth: 0,
+                display: 'grid',
+                gridTemplateColumns: 'minmax(0, 1fr) minmax(0, 1.08fr)',
+                columnGap: '8px',
+                rowGap: '3px',
+              }}
+            >
+              <div>
+                <div style={{ fontSize: '5.5px', fontWeight: 800, color: darkHex, textTransform: 'uppercase' }}>
+                  N° Badge
+                </div>
+                <div
+                  style={{
+                    fontSize: '7.2px',
+                    fontWeight: 900,
+                    fontFamily: 'monospace',
+                    color: '#0F172A',
+                    whiteSpace: 'nowrap',
+                    overflow: 'hidden',
+                    textOverflow: 'ellipsis',
+                  }}
+                >
+                  {displayBadgeNum}
+                </div>
+              </div>
+
+              <div>
+                <div style={{ fontSize: '5.5px', fontWeight: 800, color: darkHex, textTransform: 'uppercase' }}>
+                  Licence AOTUC
+                </div>
+                <div
+                  style={{
+                    fontSize: '6.8px',
+                    fontWeight: 800,
+                    fontFamily: 'monospace',
+                    color: '#0F172A',
+                    whiteSpace: 'nowrap',
+                    overflow: 'hidden',
+                    textOverflow: 'ellipsis',
+                  }}
+                >
+                  {displayAotucLicence}
+                </div>
+              </div>
+
+              <div>
+                <div style={{ fontSize: '5.5px', fontWeight: 800, color: darkHex, textTransform: 'uppercase' }}>
+                  N° ATR
+                </div>
+                <div
+                  style={{
+                    fontSize: '7px',
+                    fontWeight: 800,
+                    fontFamily: 'monospace',
+                    color: '#0F172A',
+                    whiteSpace: 'nowrap',
+                    overflow: 'hidden',
+                    textOverflow: 'ellipsis',
+                  }}
+                >
+                  {displayAtr}
+                </div>
+              </div>
+
+              <div>
+                <div style={{ fontSize: '5.5px', fontWeight: 800, color: darkHex, textTransform: 'uppercase' }}>
+                  Permis &amp; Cat.
+                </div>
+                <div
+                  style={{
+                    fontSize: '6.8px',
+                    fontWeight: 800,
+                    color: '#0F172A',
+                    whiteSpace: 'nowrap',
+                    overflow: 'hidden',
+                    textOverflow: 'ellipsis',
+                  }}
+                >
+                  {licenseNumber} ({categories})
+                </div>
+              </div>
+
+              <div>
+                <div style={{ fontSize: '5.5px', fontWeight: 800, color: darkHex, textTransform: 'uppercase' }}>
+                  Expire le
+                </div>
+                <div style={{ fontSize: '7px', fontWeight: 800, color: '#0F172A' }}>
+                  {formattedExpiry}
+                </div>
+              </div>
+
+              <div style={{ display: 'flex', alignItems: 'flex-end' }}>
+                {isValidated && isPaymentConfirmed !== false ? (
+                  <span
+                    style={{
+                      display: 'inline-flex',
+                      alignItems: 'center',
+                      gap: '2px',
+                      padding: '1px 5px',
+                      borderRadius: '9999px',
+                      backgroundColor: '#DCFCE7',
+                      border: '1px solid #86EFAC',
+                      color: '#166534',
+                      fontSize: '5.5px',
+                      fontWeight: 800,
+                      textTransform: 'uppercase',
+                    }}
+                  >
+                    <CheckCircle2 style={{ width: '6.5px', height: '6.5px', color: '#16A34A' }} />
+                    BADGE VALIDÉ
+                  </span>
+                ) : isRejectedOrRevoked ? (
+                  <span
+                    style={{
+                      display: 'inline-flex',
+                      alignItems: 'center',
+                      gap: '2px',
+                      padding: '1px 5px',
+                      borderRadius: '9999px',
+                      backgroundColor: '#FFE4E6',
+                      border: '1px solid #FDA4AF',
+                      color: '#9F1239',
+                      fontSize: '5.5px',
+                      fontWeight: 800,
+                      textTransform: 'uppercase',
+                    }}
+                  >
+                    <XCircle style={{ width: '6.5px', height: '6.5px', color: '#E11D48' }} />
+                    {status === 'SUSPENDU' || status === 'SUSPENDED' ? 'SUSPENDU' : 'RÉVOQUÉ'}
+                  </span>
+                ) : (
+                  <span
+                    style={{
+                      display: 'inline-flex',
+                      alignItems: 'center',
+                      gap: '2px',
+                      padding: '1px 5px',
+                      borderRadius: '9999px',
+                      backgroundColor: '#FEF3C7',
+                      border: '1px solid #FDE68A',
+                      color: '#92400E',
+                      fontSize: '5.5px',
+                      fontWeight: 800,
+                      textTransform: 'uppercase',
+                    }}
+                  >
+                    <Clock style={{ width: '6.5px', height: '6.5px', color: '#D97706' }} />
+                    APERÇU
+                  </span>
+                )}
+              </div>
+            </div>
+
+            {/* Bottom-Right Authority Signature + Scannable Ed25519 QR Code (Replaces Barcode) */}
             <div
               style={{
                 display: 'flex',
                 flexDirection: 'column',
                 alignItems: 'center',
-                justifyContent: 'center',
-                padding: '4px',
-                textAlign: 'center',
+                gap: '2px',
+                flexShrink: 0,
               }}
             >
-              <User style={{ width: '22px', height: '22px', color: '#64748B' }} />
-              <span
+              <div style={{ textAlign: 'center', lineHeight: 1.08 }}>
+                <div style={{ fontSize: '5.2px', color: '#64748B', fontWeight: 700 }}>
+                  Direction Générale
+                </div>
+                <div style={{ fontSize: '5.8px', color: '#0F172A', fontWeight: 800 }}>
+                  Visa AOTUC • Conakry
+                </div>
+              </div>
+
+              <div
                 style={{
-                  fontSize: '5px',
-                  fontWeight: 800,
-                  color: '#475569',
-                  lineHeight: 1.15,
-                  marginTop: '3px',
+                  width: isPrintMode ? '13.5mm' : 'clamp(44px, 11.5vw, 52px)',
+                  height: isPrintMode ? '13.5mm' : 'clamp(44px, 11.5vw, 52px)',
+                  backgroundColor: '#FFFFFF',
+                  borderRadius: '4px',
+                  border: '1px solid #CBD5E1',
+                  padding: '2px',
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'center',
                 }}
               >
-                AUCUNE PHOTO
-              </span>
-            </div>
-          )}
-        </div>
-
-        {/* Center: Driver Identity & Official Registration Details */}
-        <div
-          style={{
-            flex: 1,
-            minWidth: 0,
-            display: 'flex',
-            flexDirection: 'column',
-            justifyContent: 'center',
-            gap: '2.5px',
-          }}
-        >
-          {/* Full Driver Name */}
-          <div>
-            <div
-              style={{
-                fontSize: '5.5px',
-                fontWeight: 700,
-                color: '#64748B',
-                textTransform: 'uppercase',
-                letterSpacing: '0.04em',
-              }}
-            >
-              NOM & PRÉNOM DU CHAUFFEUR
-            </div>
-            <div
-              style={{
-                fontSize: '10.5px',
-                fontWeight: 900,
-                color: '#0B1E36',
-                lineHeight: 1.15,
-                whiteSpace: 'nowrap',
-                overflow: 'hidden',
-                textOverflow: 'ellipsis',
-              }}
-            >
-              {displayFirstName}{' '}
-              <span style={{ color: '#0F172A' }}>{displayLastName}</span>
+                {qrCodeDataUrl ? (
+                  <img
+                    src={qrCodeDataUrl}
+                    alt="QR Code de vérification Ed25519"
+                    style={{ width: '100%', height: '100%', objectFit: 'contain', display: 'block' }}
+                  />
+                ) : (
+                  <QrCode style={{ width: '36px', height: '36px', color: '#0F172A' }} />
+                )}
+              </div>
             </div>
           </div>
-
-          {/* Official Badge Number */}
-          <div style={{ display: 'flex', alignItems: 'center', gap: '4px' }}>
-            <span
-              style={{
-                fontSize: '6px',
-                fontWeight: 700,
-                color: '#64748B',
-                textTransform: 'uppercase',
-              }}
-            >
-              N° BADGE :
-            </span>
-            <span
-              style={{
-                fontSize: '8.5px',
-                fontWeight: 900,
-                fontFamily: 'monospace',
-                color: '#0B1E36',
-                backgroundColor: '#E2E8F0',
-                padding: '0.5px 5px',
-                borderRadius: '3px',
-                whiteSpace: 'nowrap',
-                overflow: 'hidden',
-                textOverflow: 'ellipsis',
-              }}
-            >
-              {displayBadgeNum}
-            </span>
-          </div>
-
-          {/* Driver's Licence Number & Category */}
-          <div
-            style={{
-              fontSize: '7.5px',
-              color: '#1E293B',
-              whiteSpace: 'nowrap',
-              overflow: 'hidden',
-              textOverflow: 'ellipsis',
-            }}
-          >
-            <span style={{ color: '#64748B', fontWeight: 700 }}>Permis : </span>
-            <span style={{ fontFamily: 'monospace', fontWeight: 800, color: '#0F172A' }}>
-              {licenseNumber}
-            </span>{' '}
-            <span style={{ fontWeight: 700, color: '#334155' }}>(Cat. {categories})</span>
-          </div>
-
-          {/* Commune & Date of Birth */}
-          <div
-            style={{
-              fontSize: '7.5px',
-              color: '#1E293B',
-              whiteSpace: 'nowrap',
-              overflow: 'hidden',
-              textOverflow: 'ellipsis',
-            }}
-          >
-            <span style={{ color: '#64748B', fontWeight: 700 }}>Commune : </span>
-            <span style={{ fontWeight: 800, color: '#0F172A' }}>{commune}</span>
-            {displayDob && (
-              <span style={{ color: '#475569', fontSize: '7px' }}> • Né(e) : {displayDob}</span>
-            )}
-          </div>
-
-          {/* Transport Sector Label */}
-          <div
-            style={{
-              fontSize: '7px',
-              color: '#334155',
-              whiteSpace: 'nowrap',
-              overflow: 'hidden',
-              textOverflow: 'ellipsis',
-            }}
-          >
-            <span style={{ color: '#64748B', fontWeight: 700 }}>Catégorie : </span>
-            <span style={{ fontWeight: 800, color: '#0B1E36' }}>{activeSectorLabel}</span>
-          </div>
-        </div>
-
-        {/* Right: Scannable QR Code & Subtle Validation Status Pill */}
-        <div
-          style={{
-            display: 'flex',
-            flexDirection: 'column',
-            alignItems: 'center',
-            justifyContent: 'center',
-            gap: '3px',
-            flexShrink: 0,
-          }}
-        >
-          <div
-            style={{
-              width: '62px',
-              height: '62px',
-              backgroundColor: '#FFFFFF',
-              borderRadius: '6px',
-              border: '1.5px solid #CBD5E1',
-              padding: '3px',
-              display: 'flex',
-              alignItems: 'center',
-              justifyContent: 'center',
-              boxShadow: '0 1px 2px rgba(15,23,42,0.08)',
-            }}
-          >
-            {qrCodeDataUrl ? (
-              <img
-                src={qrCodeDataUrl}
-                alt="QR Code de vérification Ed25519"
-                style={{
-                  width: '54px',
-                  height: '54px',
-                  maxWidth: '54px',
-                  maxHeight: '54px',
-                  objectFit: 'contain',
-                  display: 'block',
-                }}
-              />
-            ) : (
-              <QrCode style={{ width: '44px', height: '44px', color: '#0F172A' }} />
-            )}
-          </div>
-
-          {/* Validation Status Pill */}
-          {isValidated && isPaymentConfirmed !== false ? (
-            <div
-              style={{
-                display: 'inline-flex',
-                alignItems: 'center',
-                gap: '2px',
-                padding: '1px 5px',
-                borderRadius: '9999px',
-                backgroundColor: '#DCFCE7',
-                border: '1px solid #86EFAC',
-                color: '#166534',
-                fontSize: '5.5px',
-                fontWeight: 800,
-                textTransform: 'uppercase',
-              }}
-            >
-              <CheckCircle2 style={{ width: '7px', height: '7px', color: '#16A34A' }} />
-              <span>BADGE VALIDÉ</span>
-            </div>
-          ) : isRejectedOrRevoked ? (
-            <div
-              style={{
-                display: 'inline-flex',
-                alignItems: 'center',
-                gap: '2px',
-                padding: '1px 5px',
-                borderRadius: '9999px',
-                backgroundColor: '#FFE4E6',
-                border: '1px solid #FDA4AF',
-                color: '#9F1239',
-                fontSize: '5.5px',
-                fontWeight: 800,
-                textTransform: 'uppercase',
-              }}
-            >
-              <XCircle style={{ width: '7px', height: '7px', color: '#E11D48' }} />
-              <span>{status === 'SUSPENDU' || status === 'SUSPENDED' ? 'SUSPENDU' : 'RÉVOQUÉ'}</span>
-            </div>
-          ) : (
-            <div
-              style={{
-                display: 'inline-flex',
-                alignItems: 'center',
-                gap: '2px',
-                padding: '1px 5px',
-                borderRadius: '9999px',
-                backgroundColor: '#FEF3C7',
-                border: '1px solid #FDE68A',
-                color: '#92400E',
-                fontSize: '5.5px',
-                fontWeight: 800,
-                textTransform: 'uppercase',
-              }}
-            >
-              <Clock style={{ width: '7px', height: '7px', color: '#D97706' }} />
-              <span>APERÇU</span>
-            </div>
-          )}
-        </div>
-      </div>
-
-      {/* 5. Official Institutional Footer Bar */}
-      <div style={{ flexShrink: 0 }}>
-        <div style={{ height: '2px', width: '100%', backgroundColor: activeColorHex }} />
-        <div
-          style={{
-            backgroundColor: '#0B1E36',
-            color: '#FFFFFF',
-            padding: '3px 10px',
-            fontSize: '6px',
-            display: 'flex',
-            alignItems: 'center',
-            justifyContent: 'space-between',
-          }}
-        >
-          <span style={{ color: '#CBD5E1', fontWeight: 600 }}>
-            Validité / Expire le :{' '}
-            <b style={{ color: '#FFFFFF', fontWeight: 800 }}>{formattedExpiry}</b>
-          </span>
-          <span
-            style={{
-              color: '#FCD116',
-              fontWeight: 800,
-              letterSpacing: '0.04em',
-              textTransform: 'uppercase',
-            }}
-          >
-            CERTIFIÉ RFC 8032 Ed25519 • AOTUC CONAKRY
-          </span>
         </div>
       </div>
     </div>

@@ -16,6 +16,17 @@ const SAMPLE_PORTRAIT_PNG_BUFFER = fs.readFileSync(
   path.resolve(__dirname, '../assets/aotuc-logo.png')
 );
 const SAMPLE_PORTRAIT_DATA_URI = `data:image/png;base64,${SAMPLE_PORTRAIT_PNG_BUFFER.toString('base64')}`;
+const TINY_PNG_DATA_URI = `data:image/png;base64,${Buffer.from([
+  0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a,
+  0x00, 0x00, 0x00, 0x0d, 0x49, 0x48, 0x44, 0x52,
+  0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01,
+  0x08, 0x06, 0x00, 0x00, 0x00, 0x1f, 0x15, 0xc4,
+  0x89, 0x00, 0x00, 0x00, 0x0a, 0x49, 0x44, 0x41,
+  0x54, 0x78, 0x9c, 0x63, 0x00, 0x01, 0x00, 0x00,
+  0x05, 0x00, 0x01, 0x0d, 0x0a, 0x2d, 0xb4, 0x00,
+  0x00, 0x00, 0x00, 0x49, 0x45, 0x4e, 0x44, 0xae,
+  0x42, 0x60, 0x82,
+]).toString('base64')}`;
 
 describe('Milestone 4 — Badges, Licences & Asymmetric Ed25519 Cryptography', () => {
   let directorToken;
@@ -278,6 +289,12 @@ describe('Milestone 4 — Badges, Licences & Asymmetric Ed25519 Cryptography', (
           licenseCategory: 'B',
           licenseExpirationDate: '2029-12-31',
           communeId: matotoCommune.id,
+          documents: [
+            { category: 'PHOTO_PORTRAIT', originalName: 'p.png', mimeType: 'image/png', base64Data: TINY_PNG_DATA_URI },
+            { category: 'PERMIS_CONDUIRE_RECTO', originalName: 'r.png', mimeType: 'image/png', base64Data: TINY_PNG_DATA_URI },
+            { category: 'PERMIS_CONDUIRE_VERSO', originalName: 'v.png', mimeType: 'image/png', base64Data: TINY_PNG_DATA_URI },
+            { category: 'CNI_RECTO', originalName: 'c.png', mimeType: 'image/png', base64Data: TINY_PNG_DATA_URI },
+          ],
         });
 
       expect(enrolRes.status).toBe(201);
@@ -446,16 +463,17 @@ describe('Milestone 4 — Badges, Licences & Asymmetric Ed25519 Cryptography', (
       expect(pdfWithPhotoRes.body.length).toBeGreaterThan(noPhotoPdfSize + 10000);
     });
 
-    it('Step 6b: Verifies all 6 approved transport sectors (color hex, GRAND title, portrait photo, QR scan verification sheet, and CR80 PDF)', async () => {
+    it('Step 6b: Verifies all 5 official chauffeur categories + 2 legacy sectors (color hex, title, portrait photo, QR verification sheet, and CR80 PDF)', async () => {
       const expectedSectors = [
-        { code: 'MOTO_TAXI', badgeTitle: 'MOTO-TAXI', colorHex: '#E5B323' },
-        { code: 'TAXI', badgeTitle: 'TAXI', colorHex: '#E87524' },
+        { code: 'MOTO_TAXI', badgeTitle: 'MOTO TAXI', colorHex: '#E5B323' },
+        { code: 'TAXI', badgeTitle: 'CHAUFFEUR TAXI', colorHex: '#E87524' },
         {
           code: 'MINIBUS_TAXI_COLLECTIF',
-          badgeTitle: 'MINIBUS / TAXI COLLECTIF',
+          badgeTitle: 'CHAUFFEUR MINI BUS',
           colorHex: '#2878B8',
         },
-        { code: 'BUS', badgeTitle: 'BUS', colorHex: '#25834A' },
+        { code: 'BUS', badgeTitle: 'CHAUFFEUR BUS', colorHex: '#25834A' },
+        { code: 'CHAUFFEUR_CAMION', badgeTitle: 'CHAUFFEUR CAMION', colorHex: '#334155' },
         {
           code: 'TRANSPORT_INTERURBAIN',
           badgeTitle: 'TRANSPORT INTERURBAIN',
@@ -471,7 +489,7 @@ describe('Milestone 4 — Badges, Licences & Asymmetric Ed25519 Cryptography', (
       // Check centralized GET /api/v1/badges/sectors endpoint
       const schemeRes = await request(app).get('/api/v1/badges/sectors');
       expect(schemeRes.status).toBe(200);
-      expect(schemeRes.body.data.length).toBe(6);
+      expect(schemeRes.body.data.length).toBe(7);
 
       for (const expected of expectedSectors) {
         const updateSecRes = await request(app)

@@ -3,6 +3,7 @@ import prisma from '../../utils/prisma.js';
 import logger from '../../utils/logger.js';
 import { AppError } from '../../middlewares/errorHandler.js';
 import ValidationStateMachine from './validation.machine.js';
+import { ensureVehicleAotucLicenseNumber } from '../../services/aotucLicenceGenerator.js';
 
 const DOCUMENT_METADATA_SELECT = {
   id: true,
@@ -358,6 +359,7 @@ export class ValidationService {
             where: { id: request.targetEntityId },
             data: { status: 'ACTIF' },
           });
+          await ensureVehicleAotucLicenseNumber(tx, request.targetEntityId);
         }
       } else if (isFinalRejection) {
         if (request.entityType === 'DRIVER_ENROLMENT') {

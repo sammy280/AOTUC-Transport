@@ -313,6 +313,7 @@ enum VehicleType {
   MAGBANA_MINIBUS
   BUS_URBAIN
   MOTOTAXI
+  CAMION
   AUTRE
 }
 
@@ -332,7 +333,7 @@ model Vehicle {
   registrationCardNumber String        @unique @map("registration_card_number") // Numéro carte grise
   chassisVin             String        @unique @map("chassis_vin") // Numéro de châssis / VIN
   atrNumber              String?       @map("atr_number") // Numéro officiel d'autorisation du transporteur en Guinée (ATR)
-  aotucLicenseNumber     String?       @map("aotuc_license_number") // Numéro de licence AOTUC
+  aotucLicenseNumber     String?       @unique @map("aotuc_license_number") // Numéro de licence AOTUC généré automatiquement
   vehicleType            VehicleType   @map("vehicle_type")
   make                   String // Marque (ex: Toyota)
   model                  String // Modèle (ex: Corolla)

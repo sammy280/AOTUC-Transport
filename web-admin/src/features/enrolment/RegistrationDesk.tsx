@@ -27,7 +27,12 @@ import {
 } from 'lucide-react';
 import { UserContext } from '../../types';
 import { buildApiUrl, getStoredAuthToken, getStoredAuthUser, parseApiResponse } from '../../utils/api';
-import { AOTUC_SECTOR_LIST, TransportSectorCode } from '../../utils/sectorColors';
+import {
+  AOTUC_CHAUFFEUR_CATEGORIES,
+  TransportSectorCode,
+} from '../../utils/sectorColors';
+
+const VIN_REGEX = /^[A-HJ-NPR-Z0-9]{17}$/;
 import { CONAKRY_COMMUNES } from '../../config/communes';
 import {
   saveOfflineDraft,
@@ -152,6 +157,7 @@ const VEHICLE_TYPE_LABELS: Record<string, string> = {
   MAGBANA_MINIBUS: 'Minibus Magbana',
   BUS_URBAIN: 'Bus Urbain',
   MOTOTAXI: 'Moto-Taxi',
+  CAMION: 'Camion / Poids Lourd',
   AUTRE: 'Autre',
 };
 
@@ -206,7 +212,6 @@ export const RegistrationDesk: React.FC<RegistrationDeskProps> = ({ currentUser 
     setVehicleRegistrationCard('');
     setVehicleVin('');
     setVehicleAtrNumber('');
-    setVehicleAotucLicenseNumber('');
     setVehicleMake('');
     setVehicleModel('');
     setVehicleDriverId('');
@@ -335,13 +340,12 @@ export const RegistrationDesk: React.FC<RegistrationDeskProps> = ({ currentUser 
   const [vehicleRegistrationCard, setVehicleRegistrationCard] = useState('');
   const [vehicleVin, setVehicleVin] = useState('');
   const [vehicleAtrNumber, setVehicleAtrNumber] = useState('');
-  const [vehicleAotucLicenseNumber, setVehicleAotucLicenseNumber] = useState('');
   const [vehicleMake, setVehicleMake] = useState('');
   const [vehicleModel, setVehicleModel] = useState('');
   const [vehicleYear, setVehicleYear] = useState<string>('2022');
   const [vehicleCapacity, setVehicleCapacity] = useState<string>('18');
   const [vehicleType, setVehicleType] = useState<
-    'TAXI_COLLECTIF' | 'MAGBANA_MINIBUS' | 'BUS_URBAIN' | 'MOTOTAXI' | 'AUTRE'
+    'TAXI_COLLECTIF' | 'MAGBANA_MINIBUS' | 'BUS_URBAIN' | 'MOTOTAXI' | 'CAMION' | 'AUTRE'
   >('MAGBANA_MINIBUS');
   const [vehicleDriverId, setVehicleDriverId] = useState<string>('');
   const [vehicleCommune, setVehicleCommune] = useState(lockedCommune);
@@ -873,6 +877,23 @@ export const RegistrationDesk: React.FC<RegistrationDeskProps> = ({ currentUser 
       return;
     }
 
+    if (!driverPhotoBase64) {
+      setErrorMessage('La photographie portrait du chauffeur est obligatoire pour tout nouvel enrôlement.');
+      return;
+    }
+    if (!licenceRectoBase64) {
+      setErrorMessage('La numérisation du permis de conduire (Face Avant / Recto) est obligatoire.');
+      return;
+    }
+    if (!licenceVersoBase64) {
+      setErrorMessage('La numérisation du permis de conduire (Face Arrière / Verso) est obligatoire.');
+      return;
+    }
+    if (!cniDocBase64) {
+      setErrorMessage('La copie de la pièce d\'identité nationale (CNI Recto) est obligatoire.');
+      return;
+    }
+
     const token = getStoredAuthToken();
     if (!token) {
       setErrorMessage('Session expirée. Veuillez vous reconnecter.');
@@ -1059,14 +1080,44 @@ export const RegistrationDesk: React.FC<RegistrationDeskProps> = ({ currentUser 
 
     const cleanedPlate = vehiclePlate.trim().toUpperCase();
     const cleanedCard = vehicleRegistrationCard.trim().toUpperCase();
-    const cleanedVin = vehicleVin.trim().toUpperCase();
+    const cleanedVin = vehicleVin.replace(/\s+/g, '').trim().toUpperCase();
+    const cleanedAtr = vehicleAtrNumber.trim().toUpperCase();
     const cleanedMake = vehicleMake.trim();
     const cleanedModel = vehicleModel.trim();
 
-    if (!cleanedPlate || !cleanedCard || !cleanedVin || !cleanedMake || !cleanedModel) {
+    if (!cleanedPlate || !cleanedCard || !cleanedVin || !cleanedAtr || !cleanedMake || !cleanedModel) {
       setErrorMessage(
-        "Veuillez renseigner la plaque d'immatriculation, le N° de carte grise, le châssis (VIN), la marque et le modèle."
+        "Veuillez renseigner la plaque d'immatriculation, le N° de carte grise, le châssis (VIN), le numéro ATR, la marque et le modèle."
       );
+      return;
+    }
+
+    if (/[IOQ]/.test(cleanedVin)) {
+      setErrorMessage(
+        'Le numéro de châssis (VIN) est invalide : les lettres I, O et Q ne sont pas autorisées.'
+      );
+      return;
+    }
+
+    if (!VIN_REGEX.test(cleanedVin)) {
+      setErrorMessage(
+        `Le numéro de châssis (VIN) doit contenir exactement 17 caractères alphanumériques majuscules sans espaces (${cleanedVin.length}/17 saisis).`
+      );
+      return;
+    }
+
+    if (cleanedAtr.length < 3) {
+      setErrorMessage('Le numéro ATR doit contenir au moins 3 caractères.');
+      return;
+    }
+
+    if (!carteGriseBase64) {
+      setErrorMessage('La numérisation de la Carte Grise du véhicule est obligatoire.');
+      return;
+    }
+
+    if (!photoVehiculeBase64) {
+      setErrorMessage('La photographie avant du véhicule est obligatoire.');
       return;
     }
 
@@ -1152,8 +1203,8 @@ export const RegistrationDesk: React.FC<RegistrationDeskProps> = ({ currentUser 
           plateNumber: cleanedPlate,
           registrationCardNumber: cleanedCard,
           chassisVin: cleanedVin,
-          atrNumber: vehicleAtrNumber.trim() || null,
-          aotucLicenseNumber: vehicleAotucLicenseNumber.trim() || null,
+          atrNumber: cleanedAtr,
+          aotucLicenseNumber: null,
           vehicleType,
           make: cleanedMake,
           model: cleanedModel,
@@ -1255,8 +1306,8 @@ export const RegistrationDesk: React.FC<RegistrationDeskProps> = ({ currentUser 
           plateNumber: cleanedPlate,
           registrationCardNumber: cleanedCard,
           chassisVin: cleanedVin,
-          atrNumber: vehicleAtrNumber.trim() || null,
-          aotucLicenseNumber: vehicleAotucLicenseNumber.trim() || null,
+          atrNumber: cleanedAtr,
+          aotucLicenseNumber: null,
           vehicleType,
           make: cleanedMake,
           model: cleanedModel,
@@ -1803,13 +1854,13 @@ export const RegistrationDesk: React.FC<RegistrationDeskProps> = ({ currentUser 
                 </div>
               </div>
 
-              {/* Official Transport Sector Selection (Determines CR80 Badge Color & GRAND Title) */}
+              {/* Official 5 Chauffeur Categories (Determines CR80 Badge Color & Header Title) */}
               <div>
                 <label className="block text-xs font-bold text-slate-700 uppercase mb-1">
-                  Secteur de Transport Officiel AOTUC (Couleur Badge CR80) *
+                  Catégorie Officielle du Chauffeur (Couleur Badge CR80) *
                 </label>
                 <div className="grid grid-cols-2 sm:grid-cols-3 gap-1.5">
-                  {AOTUC_SECTOR_LIST.map((sec) => {
+                  {AOTUC_CHAUFFEUR_CATEGORIES.map((sec) => {
                     const isSelected = driverTransportSector === sec.code;
                     return (
                       <button
@@ -1858,10 +1909,10 @@ export const RegistrationDesk: React.FC<RegistrationDeskProps> = ({ currentUser 
                 <div className="flex items-center justify-between">
                   <span className="text-xs font-extrabold text-slate-800 uppercase tracking-wider flex items-center">
                     <Camera className="w-4 h-4 mr-1.5 text-emerald-700" />
-                    Photographie du Conducteur (Portrait)
+                    Photographie du Conducteur (Portrait) *
                   </span>
-                  <span className="text-[10px] font-semibold text-slate-500">
-                    JPEG / PNG • Max 5 Mo
+                  <span className="text-[10px] font-bold text-rose-700 bg-rose-50 px-2 py-0.5 rounded">
+                    Obligatoire • JPEG / PNG • Max 5 Mo
                   </span>
                 </div>
 
@@ -2105,7 +2156,7 @@ export const RegistrationDesk: React.FC<RegistrationDeskProps> = ({ currentUser 
                   {/* Face Arrière (Verso) */}
                   <div className="bg-white p-3 rounded-xl border border-slate-200 space-y-2">
                     <div className="flex items-center justify-between">
-                      <span className="text-xs font-bold text-slate-700">Face Arrière (Verso)</span>
+                      <span className="text-xs font-bold text-slate-700">Face Arrière (Verso) *</span>
                       {licenceVersoBase64 && (
                         <span className="text-[10px] font-bold text-emerald-700 bg-emerald-50 px-1.5 py-0.5 rounded">
                           ✓ Capturé
@@ -2151,7 +2202,7 @@ export const RegistrationDesk: React.FC<RegistrationDeskProps> = ({ currentUser 
                       <div className="space-y-2">
                         <div className="rounded-lg border border-dashed border-slate-300 aspect-[16/10] flex flex-col items-center justify-center p-3 text-center text-slate-400 bg-slate-50">
                           <FileText className="w-6 h-6 mb-1 text-slate-300" />
-                          <span className="text-[10px] font-medium">Optionnel (Verso)</span>
+                          <span className="text-[10px] font-medium">Photo du verso obligatoire</span>
                         </div>
                         <div className="grid grid-cols-2 gap-1.5">
                           <button
@@ -2192,13 +2243,15 @@ export const RegistrationDesk: React.FC<RegistrationDeskProps> = ({ currentUser 
                 </div>
               </div>
 
-              {/* Pièce d'Identité Nationale (CNI / Passeport - Optionnel) */}
+              {/* Pièce d'Identité Nationale (CNI Recto - Obligatoire) */}
               <div className="p-3.5 rounded-xl bg-slate-50 border border-slate-200 space-y-2">
                 <div className="flex items-center justify-between">
                   <label className="block text-xs font-bold text-slate-700 uppercase">
-                    Pièce d'Identité Nationale (CNI / Passeport - Optionnel)
+                    Pièce d'Identité Nationale (CNI Recto — Obligatoire) *
                   </label>
-                  <span className="text-[10px] text-slate-500">PDF / JPEG / PNG</span>
+                  <span className="text-[10px] font-bold text-emerald-800 bg-emerald-100 px-2 py-0.5 rounded">
+                    Obligatoire • PDF / JPEG / PNG
+                  </span>
                 </div>
                 <label className="border border-dashed border-slate-300 rounded-lg p-2.5 text-center bg-white hover:bg-slate-100 transition-colors cursor-pointer block">
                   <input
@@ -2293,17 +2346,38 @@ export const RegistrationDesk: React.FC<RegistrationDeskProps> = ({ currentUser 
 
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <div>
-                  <label className="block text-xs font-bold text-slate-700 uppercase mb-1">
-                    N° Châssis (VIN) *
-                  </label>
+                  <div className="flex items-center justify-between mb-1">
+                    <label className="block text-xs font-bold text-slate-700 uppercase">
+                      N° Châssis (VIN — 17 caractères) *
+                    </label>
+                    <span
+                      className={`text-[10px] font-mono font-bold ${
+                        VIN_REGEX.test(vehicleVin.replace(/\s+/g, '').toUpperCase())
+                          ? 'text-emerald-700'
+                          : 'text-slate-500'
+                      }`}
+                    >
+                      {vehicleVin.replace(/\s+/g, '').length}/17
+                    </span>
+                  </div>
                   <input
                     type="text"
                     required
+                    maxLength={17}
                     value={vehicleVin}
-                    onChange={(e) => setVehicleVin(e.target.value)}
-                    placeholder="JTFHX02P7000..."
-                    className="w-full px-3.5 py-2 border border-slate-300 rounded-lg text-sm font-mono uppercase focus:ring-2 focus:ring-emerald-600 focus:outline-none"
+                    onChange={(e) =>
+                      setVehicleVin(e.target.value.toUpperCase().replace(/[^A-HJ-NPR-Z0-9]/g, ''))
+                    }
+                    placeholder="1HGCM82633A004352"
+                    className={`w-full px-3.5 py-2 border rounded-lg text-sm font-mono uppercase focus:ring-2 focus:outline-none ${
+                      vehicleVin.length > 0 && !VIN_REGEX.test(vehicleVin)
+                        ? 'border-amber-400 focus:ring-amber-500 bg-amber-50/40'
+                        : 'border-slate-300 focus:ring-emerald-600'
+                    }`}
                   />
+                  <span className="text-[10px] text-slate-500 mt-0.5 block">
+                    Exactement 17 caractères alphanumériques majuscules (sans espaces ni lettres I, O, Q)
+                  </span>
                 </div>
                 <div>
                   <label className="block text-xs font-bold text-slate-700 uppercase mb-1">
@@ -2318,42 +2392,37 @@ export const RegistrationDesk: React.FC<RegistrationDeskProps> = ({ currentUser 
                     <option value="TAXI_COLLECTIF">Taxi Collectif</option>
                     <option value="BUS_URBAIN">Bus Urbain</option>
                     <option value="MOTOTAXI">Moto-Taxi</option>
+                    <option value="CAMION">Camion / Poids Lourd</option>
                     <option value="AUTRE">Autre</option>
                   </select>
                 </div>
               </div>
 
-              {/* Dedicated Identifiers: Numéro ATR and Numéro de licence AOTUC */}
+              {/* Dedicated Identifiers: Numéro ATR (Mandatory) & Auto-Generated AOTUC Licence */}
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 p-3.5 rounded-xl bg-amber-50/60 border border-amber-200">
                 <div>
                   <label className="block text-xs font-extrabold text-amber-900 uppercase mb-1">
-                    Numéro ATR
+                    Numéro ATR *
                   </label>
                   <input
                     type="text"
+                    required
                     value={vehicleAtrNumber}
-                    onChange={(e) => setVehicleAtrNumber(e.target.value)}
+                    onChange={(e) => setVehicleAtrNumber(e.target.value.toUpperCase())}
                     placeholder="Ex: ATR-GN-2026-001"
                     className="w-full px-3 py-2 border border-amber-300 bg-white rounded-lg text-xs font-mono uppercase focus:ring-2 focus:ring-emerald-600 focus:outline-none"
                   />
                   <span className="text-[10px] text-amber-800/80 mt-0.5 block">
-                    Numéro officiel d'autorisation du transporteur en Guinée
+                    Obligatoire • Numéro officiel d'autorisation du transporteur en Guinée
                   </span>
                 </div>
-                <div>
-                  <label className="block text-xs font-extrabold text-emerald-900 uppercase mb-1">
-                    Numéro de licence AOTUC
-                  </label>
-                  <input
-                    type="text"
-                    value={vehicleAotucLicenseNumber}
-                    onChange={(e) => setVehicleAotucLicenseNumber(e.target.value)}
-                    placeholder="Ex: AOTUC-LIC-2026-001"
-                    className="w-full px-3 py-2 border border-emerald-300 bg-white rounded-lg text-xs font-mono uppercase focus:ring-2 focus:ring-emerald-600 focus:outline-none"
-                  />
-                  <span className="text-[10px] text-emerald-800/80 mt-0.5 block">
-                    Numéro de licence d'exploitation AOTUC
+                <div className="p-2.5 rounded-lg bg-emerald-50/90 border border-emerald-200 flex flex-col justify-center">
+                  <span className="text-[10px] font-extrabold text-emerald-900 uppercase">
+                    Licence d'Exploitation AOTUC (Automatique)
                   </span>
+                  <p className="text-[11px] font-semibold text-emerald-800 mt-0.5">
+                    Générée automatiquement et de façon unique (AOTUC-LIC-AAAA-XXXXXX) dès l'approbation officielle du véhicule.
+                  </p>
                 </div>
               </div>
 
@@ -2558,16 +2627,18 @@ export const RegistrationDesk: React.FC<RegistrationDeskProps> = ({ currentUser 
                 <div className="flex items-center justify-between">
                   <span className="text-xs font-extrabold text-slate-800 uppercase tracking-wider flex items-center">
                     <Camera className="w-4 h-4 mr-1.5 text-emerald-700" />
-                    Numérisation Documents Véhicule
+                    Numérisation Documents Véhicule (Obligatoires)
                   </span>
-                  <span className="text-[10px] text-slate-500 font-semibold">Caméra ou Téléversement</span>
+                  <span className="text-[10px] text-rose-700 bg-rose-50 px-2 py-0.5 rounded font-bold">
+                    2 pièces obligatoires • Caméra ou Fichier
+                  </span>
                 </div>
 
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                   {/* Carte Grise */}
                   <div className="bg-white p-3 rounded-xl border border-slate-200 space-y-2">
                     <div className="flex items-center justify-between">
-                      <span className="text-xs font-bold text-slate-700">Carte Grise</span>
+                      <span className="text-xs font-bold text-slate-700">Carte Grise *</span>
                       {carteGriseBase64 && (
                         <span className="text-[10px] font-bold text-emerald-700 bg-emerald-50 px-1.5 py-0.5 rounded">
                           ✓ Capturé
@@ -2655,7 +2726,7 @@ export const RegistrationDesk: React.FC<RegistrationDeskProps> = ({ currentUser 
                   {/* Photo Véhicule */}
                   <div className="bg-white p-3 rounded-xl border border-slate-200 space-y-2">
                     <div className="flex items-center justify-between">
-                      <span className="text-xs font-bold text-slate-700">Photo Véhicule</span>
+                      <span className="text-xs font-bold text-slate-700">Photo Véhicule (Vue Avant) *</span>
                       {photoVehiculeBase64 && (
                         <span className="text-[10px] font-bold text-emerald-700 bg-emerald-50 px-1.5 py-0.5 rounded">
                           ✓ Capturé

@@ -12,6 +12,47 @@ import {
   resolveDriverTransportSector,
 } from '../../config/sectorColors.js';
 
+const VEHICLE_ASSIGNMENTS_INCLUDE = {
+  where: { isActive: true },
+  orderBy: { createdAt: 'desc' },
+  include: {
+    vehicle: {
+      include: {
+        licences: {
+          where: { status: 'ACTIF' },
+          orderBy: { createdAt: 'desc' },
+          take: 1,
+        },
+      },
+    },
+  },
+};
+
+export function resolveDriverVehicleAndUnion(driver) {
+  const activeAssignment =
+    (driver?.assignments || []).find((a) => a?.isActive !== false && a?.vehicle) ||
+    driver?.assignments?.[0] ||
+    null;
+  const activeVehicle = activeAssignment?.vehicle || null;
+  const activeTransportLicence = activeVehicle?.licences?.[0]?.licenceNumber || null;
+  const atrNumber = activeVehicle?.atrNumber ? String(activeVehicle.atrNumber).trim() : null;
+  const aotucLicenseNumber = activeVehicle?.aotucLicenseNumber
+    ? String(activeVehicle.aotucLicenseNumber).trim()
+    : activeTransportLicence;
+  const rawUnionName = driver?.union?.name ? String(driver.union.name).trim() : '';
+  const unionName = rawUnionName || 'Non affilié';
+
+  return {
+    activeVehicle,
+    atrNumber,
+    aotucLicenseNumber,
+    activeTransportLicence,
+    vehiclePlateNumber: activeVehicle?.plateNumber || null,
+    vehicleType: activeVehicle?.vehicleType || null,
+    unionName,
+  };
+}
+
 export class BadgeService {
   /**
    * Enforces territorial and role scope for badge validation/rejection.
@@ -201,6 +242,14 @@ export class BadgeService {
         : `EN-ATTENTE (${driver.drivingLicenseNumber})`;
 
     const sector = resolveDriverTransportSector(driver);
+    const {
+      atrNumber,
+      aotucLicenseNumber,
+      activeTransportLicence,
+      vehiclePlateNumber,
+      vehicleType,
+      unionName,
+    } = resolveDriverVehicleAndUnion(driver);
     const rawQrPayload =
       activeBadge?.qrPayload ||
       `APERÇU_NON_SIGNÉ.ed25519_2026_01.DRV_${driver.id.slice(0, 8)}.${driver.drivingLicenseNumber}`;
@@ -234,9 +283,17 @@ export class BadgeService {
       sectorBadgeTitle: sector.badgeTitle,
       sectorColorHex: sector.colorHex,
       sectorTextColorHex: sector.textColorHex,
+      sectorGeomDarkHex: sector.geomDarkHex || sector.colorHex,
+      sectorGeomMidHex: sector.geomMidHex || sector.colorHex,
+      sectorGeomLightHex: sector.geomLightHex || sector.colorHex,
       sectorColorName: sector.colorName,
       activitySector: sector.label,
-      unionName: driver.union?.name || 'Indépendant',
+      unionName,
+      atrNumber,
+      aotucLicenseNumber,
+      activeTransportLicence,
+      vehiclePlateNumber,
+      vehicleType,
       commune: driver.person?.commune?.name || 'Conakry',
       communeId: driver.person?.communeId || null,
       issueDate: issueDateObj.toISOString().slice(0, 10),
@@ -355,10 +412,7 @@ export class BadgeService {
           },
         },
         union: true,
-        assignments: {
-          where: { isActive: true },
-          include: { vehicle: true },
-        },
+        assignments: VEHICLE_ASSIGNMENTS_INCLUDE,
         badges: {
           orderBy: { createdAt: 'desc' },
         },
@@ -467,10 +521,7 @@ export class BadgeService {
       include: {
         person: { include: { commune: true, documents: true } },
         union: true,
-        assignments: {
-          where: { isActive: true },
-          include: { vehicle: true },
-        },
+        assignments: VEHICLE_ASSIGNMENTS_INCLUDE,
         badges: { orderBy: { createdAt: 'desc' } },
       },
     });
@@ -483,10 +534,7 @@ export class BadgeService {
             include: {
               person: { include: { commune: true, documents: true } },
               union: true,
-              assignments: {
-                where: { isActive: true },
-                include: { vehicle: true },
-              },
+              assignments: VEHICLE_ASSIGNMENTS_INCLUDE,
               badges: { orderBy: { createdAt: 'desc' } },
             },
           },
@@ -579,10 +627,7 @@ export class BadgeService {
       include: {
         person: { include: { commune: true, documents: true } },
         union: true,
-        assignments: {
-          where: { isActive: true },
-          include: { vehicle: true },
-        },
+        assignments: VEHICLE_ASSIGNMENTS_INCLUDE,
         badges: {
           where: { status: 'ACTIF' },
         },
@@ -605,10 +650,7 @@ export class BadgeService {
           include: {
             person: { include: { commune: true, documents: true } },
             union: true,
-            assignments: {
-              where: { isActive: true },
-              include: { vehicle: true },
-            },
+            assignments: VEHICLE_ASSIGNMENTS_INCLUDE,
             badges: {
               where: { status: 'ACTIF' },
             },
@@ -1127,10 +1169,7 @@ export class BadgeService {
               },
             },
             union: true,
-            assignments: {
-              where: { isActive: true },
-              include: { vehicle: true },
-            },
+            assignments: VEHICLE_ASSIGNMENTS_INCLUDE,
           },
         },
       },
@@ -1149,10 +1188,7 @@ export class BadgeService {
                 },
               },
               union: true,
-              assignments: {
-                where: { isActive: true },
-                include: { vehicle: true },
-              },
+              assignments: VEHICLE_ASSIGNMENTS_INCLUDE,
             },
           },
         },
@@ -1198,6 +1234,7 @@ export class BadgeService {
     }
 
     const sector = resolveDriverTransportSector(badge.driver);
+    const { atrNumber, aotucLicenseNumber, unionName } = resolveDriverVehicleAndUnion(badge.driver);
     const verificationUrl = CryptoSignatureService.buildVerificationUrl(badge.qrPayload);
 
     const pdfBuffer = await PdfBadgeService.generateDriverBadgePdf({
@@ -1207,6 +1244,9 @@ export class BadgeService {
       lastName: badge.driver.person.lastName,
       dateOfBirth: badge.driver.person.dateOfBirth,
       commune: badge.driver.person?.commune?.name || 'Conakry',
+      unionName,
+      atrNumber,
+      aotucLicenseNumber,
       licenseNumber: badge.driver.drivingLicenseNumber,
       category: badge.driver.licenseCategory,
       sectorCode: sector.code,
@@ -1214,6 +1254,9 @@ export class BadgeService {
       sectorBadgeTitle: sector.badgeTitle,
       sectorColorHex: sector.colorHex,
       sectorTextColorHex: sector.textColorHex,
+      sectorGeomDarkHex: sector.geomDarkHex || sector.colorHex,
+      sectorGeomMidHex: sector.geomMidHex || sector.colorHex,
+      sectorGeomLightHex: sector.geomLightHex || sector.colorHex,
       expiresAt: badge.expiresAt,
       qrPayload: verificationUrl,
       rawQrPayload: badge.qrPayload,

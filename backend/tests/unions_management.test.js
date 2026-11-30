@@ -334,6 +334,12 @@ describe('AOTUC Transport Unions / Syndicats Management & Affiliation Suite', ()
       emergencyContactRelation: 'Épouse',
       commune: 'Kaloum',
       unionId: createdUnionId,
+      documents: ['PHOTO_PORTRAIT', 'PERMIS_CONDUIRE_RECTO', 'PERMIS_CONDUIRE_VERSO', 'CNI_RECTO'].map((cat) => ({
+        category: cat,
+        originalName: `${cat.toLowerCase()}.jpg`,
+        mimeType: 'image/jpeg',
+        base64Data: Buffer.from([0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10, 0x4a, 0x46, 0x49, 0x46, 0x00, 0x01, 0x01, 0x01, 0x00, 0x48, 0x00, 0x48, 0x00, 0x00, 0xff, 0xd9]).toString('base64'),
+      })),
     };
 
     const driverRes = await request(app)

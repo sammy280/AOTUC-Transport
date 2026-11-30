@@ -4,6 +4,7 @@ import logger from '../../utils/logger.js';
 import { AppError } from '../../middlewares/errorHandler.js';
 import CryptoSignatureService from '../../services/cryptoSignatureService.js';
 import PdfBadgeService from '../../services/pdfBadgeService.js';
+import { ensureVehicleAotucLicenseNumber } from '../../services/aotucLicenceGenerator.js';
 
 export class LicenceService {
   /**
@@ -116,18 +117,31 @@ export class LicenceService {
         },
       });
 
+      // Guarantee vehicle has an official auto-generated AOTUC licence number (without overwriting existing)
+      const { aotucLicenseNumber } = await ensureVehicleAotucLicenseNumber(tx, vehicle.id);
+
       await tx.auditLog.create({
         data: {
           actorId: actorUser.id,
           action: 'TRANSPORT_LICENCE_ISSUED',
           targetModule: 'LICENCES',
           targetRecordId: newLicence.id,
-          newValues: { licenceNumber, vehicleId: vehicle.id, plateNumber: vehicle.plateNumber },
+          newValues: {
+            licenceNumber,
+            aotucLicenseNumber,
+            vehicleId: vehicle.id,
+            plateNumber: vehicle.plateNumber,
+          },
         },
       });
 
-      return newLicence;
-    });
+      return {
+        ...newLicence,
+        vehicle: newLicence.vehicle
+          ? { ...newLicence.vehicle, aotucLicenseNumber }
+          : newLicence.vehicle,
+      };
+    }, { maxWait: 10000, timeout: 25000 });
   }
 
   /**

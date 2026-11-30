@@ -255,7 +255,7 @@ describe('AOTUC Web-Admin Offline Enrollment & Synchronization Suite', () => {
 
     const plateNumber = `RC-${testSuffix.slice(0, 4)}-W`;
     const carteGrise = `CG-W-${testSuffix}`;
-    const chassisVin = `VIN-W-${testSuffix}`;
+    const chassisVin = `1HGCM82633W${testSuffix.padStart(6, '0').slice(-6)}`;
 
     it('synchronizes a full web-admin offline batch containing Driver, Owner, Vehicle and Photos', async () => {
       const res = await request(app)
@@ -313,6 +313,7 @@ describe('AOTUC Web-Admin Offline Enrollment & Synchronization Suite', () => {
                 plateNumber,
                 registrationCardNumber: carteGrise,
                 chassisVin,
+                atrNumber: `ATR-W-${testSuffix}`,
                 vehicleType: 'TAXI_COLLECTIF',
                 make: 'Toyota',
                 model: 'Corolla',

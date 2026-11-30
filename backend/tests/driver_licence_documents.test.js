@@ -196,12 +196,17 @@ describe('AOTUC — Driver Driving Licence Document Capture, Storage & Streaming
     expect(categories).toContain('PERMIS_CONDUIRE_VERSO');
     expect(categories).toContain('CNI_RECTO');
 
-    // Confirm files exist on disk and have valid SHA-256 hashes
+    // Confirm files are persistently stored (PostgreSQL Data-URI or disk) and have valid SHA-256 hashes
     for (const doc of dbDocs) {
       expect(doc.storagePath).toBeDefined();
-      expect(fs.existsSync(doc.storagePath)).toBe(true);
+      const isDataUri = String(doc.storagePath).startsWith('data:');
+      if (!isDataUri) {
+        expect(fs.existsSync(doc.storagePath)).toBe(true);
+      }
 
-      const fileContent = fs.readFileSync(doc.storagePath);
+      const fileContent = isDataUri
+        ? Buffer.from(String(doc.storagePath).split(',')[1], 'base64')
+        : fs.readFileSync(doc.storagePath);
       const computedHash = crypto.createHash('sha256').update(fileContent).digest('hex');
       expect(doc.fileHashSha256).toBe(computedHash);
     }

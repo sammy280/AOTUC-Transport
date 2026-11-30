@@ -36,7 +36,7 @@ describe('Phase 1 — Real PostgreSQL Mobile Synchronization & Field Foundations
 
   const testPlate = `RC-${suffix.slice(0, 4)}-A`;
   const testCard = `CG-GN-${suffix}`;
-  const testVin = `VIN-GN-2026-${suffix}`;
+  const testVin = `1HGCM82633A${suffix.padStart(6, '0').slice(-6)}`;
 
   let createdDriverId = null;
   let createdOwnerId = null;
@@ -216,6 +216,7 @@ describe('Phase 1 — Real PostgreSQL Mobile Synchronization & Field Foundations
                 plateNumber: testPlate,
                 registrationCardNumber: testCard,
                 chassisVin: testVin,
+                atrNumber: `ATR-GN-SYNC-${suffix}`,
                 vehicleType: 'MAGBANA_MINIBUS',
                 make: 'Toyota',
                 model: 'HiAce',
@@ -338,6 +339,7 @@ describe('Phase 1 — Real PostgreSQL Mobile Synchronization & Field Foundations
                 plateNumber: testPlate,
                 registrationCardNumber: testCard,
                 chassisVin: testVin,
+                atrNumber: `ATR-GN-SYNC-${suffix}`,
                 vehicleType: 'MAGBANA_MINIBUS',
                 make: 'Toyota',
                 model: 'HiAce',
@@ -462,7 +464,8 @@ describe('Phase 1 — Real PostgreSQL Mobile Synchronization & Field Foundations
                 ownerId: createdOwnerId,
                 plateNumber: testPlate, // Already registered!
                 registrationCardNumber: `CG-NEW-${suffix}`,
-                chassisVin: `VIN-NEW-2026-${suffix}`,
+                chassisVin: `2HGCM82633B${suffix.padStart(6, '0').slice(-6)}`,
+                atrNumber: `ATR-GN-CONF-${suffix}`,
                 vehicleType: 'TAXI_COLLECTIF',
                 make: 'Peugeot',
                 model: '406',
