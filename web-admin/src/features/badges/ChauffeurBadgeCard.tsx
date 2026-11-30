@@ -158,14 +158,11 @@ export const ChauffeurBadgeCard: React.FC<ChauffeurBadgeCardProps> = ({
    * Inset faceted geometric top banner shared across Front (Recto) & Back (Verso),
    * faithfully reproducing the layered diagonal polygons of the reference design.
    */
-  const renderGeometricBannerBackdrop = (bannerHeightStyle: string) => (
+  const renderGeometricBannerBackdrop = () => (
     <div
       style={{
         position: 'absolute',
-        top: 0,
-        left: 0,
-        right: 0,
-        height: bannerHeightStyle,
+        inset: 0,
         borderRadius: '4px',
         overflow: 'hidden',
         zIndex: 1,
@@ -348,14 +345,14 @@ export const ChauffeurBadgeCard: React.FC<ChauffeurBadgeCardProps> = ({
     return (
       <div
         className={`aotuc-cr80-card relative select-none rounded-xl overflow-hidden shadow-xl flex flex-col ${
-          isPrintMode ? 'aotuc-print-exact-size' : 'w-full min-h-[246px] sm:min-h-0 sm:aspect-[85.6/53.98]'
+          isPrintMode ? 'aotuc-print-exact-size' : 'w-full aspect-[85.6/53.98]'
         } ${className}`}
         data-official-document="true"
         style={{
           backgroundColor: '#FFFFFF',
           color: '#0F172A',
           border: '1px solid #CBD5E1',
-          padding: isPrintMode ? '2.5mm' : '8px 9px',
+          padding: isPrintMode ? '2.5mm' : '2.2% 2.6%',
           colorScheme: 'light',
           WebkitPrintColorAdjust: 'exact',
           printColorAdjust: 'exact',
@@ -370,14 +367,25 @@ export const ChauffeurBadgeCard: React.FC<ChauffeurBadgeCardProps> = ({
             justifyContent: 'space-between',
           }}
         >
-          {renderGeometricBannerBackdrop('54px')}
-
-          {/* Header Content inside Geometric Banner */}
-          <div style={{ position: 'relative', zIndex: 3, height: '54px', display: 'flex', flexDirection: 'column', justifyContent: 'space-between' }}>
+          {/* Header Content inside Self-Contained Geometric Banner */}
+          <div
+            style={{
+              position: 'relative',
+              height: '29%',
+              minHeight: '46px',
+              display: 'flex',
+              flexDirection: 'column',
+              justifyContent: 'space-between',
+              flexShrink: 0,
+            }}
+          >
+            {renderGeometricBannerBackdrop()}
             {renderDualIdentityRow()}
             <div
               style={{
-                padding: '2px 8px',
+                position: 'relative',
+                zIndex: 3,
+                padding: '2px 8px 4px 8px',
                 display: 'flex',
                 alignItems: 'center',
                 justifyContent: 'center',
@@ -385,7 +393,7 @@ export const ChauffeurBadgeCard: React.FC<ChauffeurBadgeCardProps> = ({
             >
               <span
                 style={{
-                  fontSize: '7.5px',
+                  fontSize: 'clamp(6px, 1.5vw, 7.5px)',
                   fontWeight: 900,
                   color: isYellowCategory ? '#0B1E36' : '#FFFFFF',
                   letterSpacing: '0.07em',
@@ -393,6 +401,7 @@ export const ChauffeurBadgeCard: React.FC<ChauffeurBadgeCardProps> = ({
                   backgroundColor: isYellowCategory ? 'rgba(254, 240, 138, 0.92)' : 'rgba(11, 30, 54, 0.35)',
                   padding: '1.5px 8px',
                   borderRadius: '3px',
+                  whiteSpace: 'nowrap',
                 }}
               >
                 CONDITIONS D’EXERCICE • {activeBadgeTitle}
@@ -516,14 +525,14 @@ export const ChauffeurBadgeCard: React.FC<ChauffeurBadgeCardProps> = ({
   return (
     <div
       className={`aotuc-cr80-card relative select-none rounded-xl overflow-hidden shadow-xl flex flex-col ${
-        isPrintMode ? 'aotuc-print-exact-size' : 'w-full min-h-[246px] sm:min-h-0 sm:aspect-[85.6/53.98]'
+        isPrintMode ? 'aotuc-print-exact-size' : 'w-full aspect-[85.6/53.98]'
       } ${className}`}
       data-official-document="true"
       style={{
         backgroundColor: '#FFFFFF',
         color: '#0F172A',
         border: '1px solid #CBD5E1',
-        padding: isPrintMode ? '2.2mm 2.5mm' : '7px 9px',
+        padding: isPrintMode ? '2.2mm 2.5mm' : '2.2% 2.6%',
         colorScheme: 'light',
         WebkitPrintColorAdjust: 'exact',
         printColorAdjust: 'exact',
@@ -538,14 +547,11 @@ export const ChauffeurBadgeCard: React.FC<ChauffeurBadgeCardProps> = ({
           justifyContent: 'space-between',
         }}
       >
-        {/* 1. Inset Layered Faceted Geometric Top Banner */}
-        {renderGeometricBannerBackdrop(bannerHeight)}
-
-        {/* 2. Top Banner Foreground: Paired Dual Logos + Right-Aligned Large Category Title */}
+        {/* 1 & 2. Self-Contained Inset Layered Geometric Top Banner + Dual Logos + Category Title */}
         <div
           style={{
             position: 'relative',
-            zIndex: 3,
+            zIndex: 2,
             height: bannerHeight,
             display: 'flex',
             flexDirection: 'column',
@@ -553,14 +559,18 @@ export const ChauffeurBadgeCard: React.FC<ChauffeurBadgeCardProps> = ({
             flexShrink: 0,
           }}
         >
+          {renderGeometricBannerBackdrop()}
+
           {renderDualIdentityRow()}
 
           {/* Category Title Row inside Lower Banner (starts cleanly to the right of the overlapping portrait) */}
           <div
             style={{
-              paddingLeft: '28%',
+              position: 'relative',
+              zIndex: 3,
+              paddingLeft: '27%',
               paddingRight: '7px',
-              paddingBottom: '6px',
+              paddingBottom: '5px',
               display: 'flex',
               alignItems: 'center',
               justifyContent: 'flex-end',
@@ -621,11 +631,11 @@ export const ChauffeurBadgeCard: React.FC<ChauffeurBadgeCardProps> = ({
             {/* Square Portrait Box overlapping bottom edge of top geometric banner */}
             <div
               style={{
-                width: isPrintMode ? '17.5mm' : '22%',
+                width: isPrintMode ? '17.5mm' : '20.5%',
                 aspectRatio: '1 / 1',
-                marginTop: isPrintMode ? '-7.5mm' : '-11%',
+                marginTop: isPrintMode ? '-7.5mm' : '-9.5%',
                 borderRadius: '5px',
-                border: '3px solid #FFFFFF',
+                border: '2.5px solid #FFFFFF',
                 backgroundColor: '#E0F2FE',
                 boxShadow: '0 3px 8px rgba(15, 23, 42, 0.24)',
                 overflow: 'hidden',

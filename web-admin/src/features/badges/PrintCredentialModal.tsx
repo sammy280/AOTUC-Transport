@@ -295,16 +295,18 @@ export const PrintCredentialModal: React.FC<PrintCredentialModalProps> = ({
           </div>
 
           {/* Interactive Live Card / Sticker Preview Container */}
-          <div className="p-6 bg-slate-900/90 dark:bg-slate-950 flex flex-col items-center justify-center min-h-[360px] overflow-x-auto">
+          <div className="p-4 sm:p-6 bg-slate-900/90 dark:bg-slate-950 flex flex-col items-center justify-center min-h-[340px]">
             <div
-              className={`transition-all duration-200 flex flex-col sm:flex-row items-center justify-center gap-6 ${
-                colorMode === 'grayscale' ? 'grayscale contrast-125' : ''
-              }`}
+              className={`transition-all duration-200 w-full ${
+                badgeSide === 'both'
+                  ? 'grid grid-cols-1 lg:grid-cols-2 gap-4 max-w-[780px] mx-auto place-items-center'
+                  : 'flex flex-col items-center justify-center gap-5'
+              } ${colorMode === 'grayscale' ? 'grayscale contrast-125' : ''}`}
             >
               {isBadge && badgeData && (
                 <>
                   {(badgeSide === 'recto' || badgeSide === 'both') && (
-                    <div className="flex flex-col items-center space-y-1.5">
+                    <div className="flex flex-col items-center space-y-1.5 w-full max-w-[385px]">
                       <span className="text-[10px] font-bold uppercase tracking-wider text-slate-400">
                         Recto (Face avant)
                       </span>
@@ -313,7 +315,7 @@ export const PrintCredentialModal: React.FC<PrintCredentialModalProps> = ({
                   )}
 
                   {(badgeSide === 'verso' || badgeSide === 'both') && (
-                    <div className="flex flex-col items-center space-y-1.5">
+                    <div className="flex flex-col items-center space-y-1.5 w-full max-w-[385px]">
                       <span className="text-[10px] font-bold uppercase tracking-wider text-slate-400">
                         Verso (Face arrière)
                       </span>
@@ -474,7 +476,7 @@ function renderBadgeRecto(badge: PrintableBadgeData, isPrintMode = false) {
       isPaymentConfirmed={badge.isPaymentConfirmed}
       isPrintMode={isPrintMode}
       side="recto"
-      className={isPrintMode ? '' : 'w-[360px] sm:w-[395px]'}
+      className={isPrintMode ? '' : 'w-full'}
     />
   );
 }
@@ -514,7 +516,7 @@ function renderBadgeVerso(badge: PrintableBadgeData, isPrintMode = false) {
       isPaymentConfirmed={badge.isPaymentConfirmed}
       isPrintMode={isPrintMode}
       side="verso"
-      className={isPrintMode ? '' : 'w-[360px] sm:w-[395px]'}
+      className={isPrintMode ? '' : 'w-full'}
     />
   );
 }
