@@ -437,12 +437,17 @@ export async function validateLeaseAndClock(
   return { valid: true };
 }
 
+function normalizePhoneDigits(value?: string | null): string {
+  return String(value || '').replace(/[\s\-().]/g, '').trim().toLowerCase();
+}
+
 /**
- * Retrieves the enrolled user record by identifier.
+ * Retrieves the enrolled user record by identifier (email, userId, or phoneNumber).
  */
 export async function findEnrolledUser(identifier: string): Promise<EnrolledUserRecord | null> {
   const db = await openOfflineDatabase();
   const clean = String(identifier || '').trim().toLowerCase();
+  const cleanPhone = normalizePhoneDigits(identifier);
   const idHash = await hashIdentifier(clean);
 
   return new Promise((resolve, reject) => {
@@ -459,16 +464,26 @@ export async function findEnrolledUser(identifier: string): Promise<EnrolledUser
             resolve(req.result as EnrolledUserRecord);
             return;
           }
-          // Fallback scan all users if not found by hash
+          // Fallback scan all users if not found by primary hash (supports phoneNumber or alternate email)
           const cursorReq = store.openCursor();
           cursorReq.onsuccess = () => {
             const cursor = cursorReq.result;
             if (cursor) {
               const val = cursor.value as EnrolledUserRecord;
+              const storedPhone = normalizePhoneDigits(val.phoneNumber);
+              const matchesPhone =
+                cleanPhone.length >= 8 &&
+                storedPhone.length >= 8 &&
+                /^\+?\d+$/.test(cleanPhone) &&
+                /^\+?\d+$/.test(storedPhone) &&
+                (storedPhone === cleanPhone ||
+                  storedPhone.endsWith(cleanPhone) ||
+                  cleanPhone.endsWith(storedPhone));
               if (
                 val.identifier.toLowerCase() === clean ||
                 val.userId === identifier ||
-                (val.email && val.email.toLowerCase() === clean)
+                (val.email && val.email.toLowerCase() === clean) ||
+                matchesPhone
               ) {
                 resolve(val);
                 return;

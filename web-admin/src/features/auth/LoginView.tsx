@@ -15,11 +15,18 @@ import {
 import { UserContext, RoleType } from '../../types';
 import ThemeSelector from '../../components/ThemeSelector';
 import DualBranding from '../../components/DualBranding';
-import { buildApiUrl, storeAuthToken, storeRefreshToken } from '../../utils/api';
+import {
+  buildApiUrl,
+  storeAuthToken,
+  storeRefreshToken,
+  checkBackendAvailability,
+  BackendAvailabilityStatus,
+} from '../../utils/api';
 import {
   enrollUserForOfflineAuth,
   authenticateOfflineWithPassword,
   getEnrolledOfflineUsers,
+  findEnrolledUser,
   EnrolledUserSummary,
 } from '../../utils/offlineAuthService';
 
@@ -64,14 +71,38 @@ export const LoginView: React.FC<LoginViewProps> = ({
   const [isNetworkOnline, setIsNetworkOnline] = useState<boolean>(() =>
     typeof navigator !== 'undefined' ? navigator.onLine : true
   );
+  const [backendStatus, setBackendStatus] = useState<BackendAvailabilityStatus | 'CHECKING'>(() =>
+    typeof navigator !== 'undefined' && !navigator.onLine ? 'OFFLINE' : 'CHECKING'
+  );
+  const [backendHttpStatus, setBackendHttpStatus] = useState<number | null>(null);
   const [enrolledUsers, setEnrolledUsers] = useState<EnrolledUserSummary[]>([]);
+
+  const verifyBackendConnectivity = React.useCallback(async () => {
+    const navigatorOnline = typeof navigator !== 'undefined' ? navigator.onLine : true;
+    setIsNetworkOnline(navigatorOnline);
+    if (!navigatorOnline) {
+      setBackendStatus('OFFLINE');
+      setBackendHttpStatus(null);
+      return;
+    }
+
+    setBackendStatus('CHECKING');
+    const health = await checkBackendAvailability(6500);
+    setBackendStatus(health.status);
+    setBackendHttpStatus(health.httpStatus);
+  }, []);
+
   // Connectivity and Enrolled Accounts Discovery
   useEffect(() => {
     const handleOnline = () => {
       setIsNetworkOnline(true);
+      setErrorMessage(null);
+      void verifyBackendConnectivity();
     };
     const handleOffline = () => {
       setIsNetworkOnline(false);
+      setBackendStatus('OFFLINE');
+      setBackendHttpStatus(null);
       getEnrolledOfflineUsers().then((users) => {
         setEnrolledUsers(users);
         if (users.length > 0) {
@@ -82,6 +113,8 @@ export const LoginView: React.FC<LoginViewProps> = ({
 
     window.addEventListener('online', handleOnline);
     window.addEventListener('offline', handleOffline);
+
+    void verifyBackendConnectivity();
 
     // Pre-load locally enrolled accounts (ready for offline transitions)
     getEnrolledOfflineUsers().then((users) => {
@@ -96,7 +129,7 @@ export const LoginView: React.FC<LoginViewProps> = ({
       window.removeEventListener('online', handleOnline);
       window.removeEventListener('offline', handleOffline);
     };
-  }, []);
+  }, [verifyBackendConnectivity]);
 
   const handleLogin = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -114,9 +147,39 @@ export const LoginView: React.FC<LoginViewProps> = ({
 
     setIsLoading(true);
 
+    const attemptOnlineLogin = async (): Promise<{
+      response: Response | null;
+      aborted: boolean;
+    }> => {
+      const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
+      const timeoutId = controller ? setTimeout(() => controller.abort(), 20000) : null;
+      try {
+        const res = await fetch(buildApiUrl('/api/v1/auth/login'), {
+          method: 'POST',
+          cache: 'no-store',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            identifier: cleanIdentifier,
+            password: cleanPassword,
+          }),
+          signal: controller?.signal,
+        });
+        return { response: res, aborted: false };
+      } catch (err: any) {
+        return { response: null, aborted: err?.name === 'AbortError' };
+      } finally {
+        if (timeoutId) clearTimeout(timeoutId);
+      }
+    };
+
     try {
-      // 1. If currently offline, directly trigger offline authentication
-      if (!isNetworkOnline) {
+      const deviceOnline =
+        typeof navigator !== 'undefined' ? navigator.onLine : isNetworkOnline;
+      setIsNetworkOnline(deviceOnline);
+
+      // 1. Only use direct offline authentication when the terminal is genuinely offline
+      if (!deviceOnline) {
+        setBackendStatus('OFFLINE');
         const offlineResult = await authenticateOfflineWithPassword(cleanIdentifier, cleanPassword);
         if (offlineResult.success && offlineResult.user) {
           onLoginSuccess(offlineResult.user, undefined, true);
@@ -126,17 +189,30 @@ export const LoginView: React.FC<LoginViewProps> = ({
         return;
       }
 
-      // 2. Online Authentication Attempt
-      const response = await fetch(buildApiUrl('/api/v1/auth/login'), {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          identifier: cleanIdentifier,
-          password: cleanPassword,
-        }),
-      }).catch(() => null);
+      // 2. Online Authentication Attempt (with backend availability verification on network failure)
+      let { response } = await attemptOnlineLogin();
+
+      if (!response && (typeof navigator === 'undefined' || navigator.onLine)) {
+        const health = await checkBackendAvailability(5000);
+        setBackendStatus(health.status);
+        setBackendHttpStatus(health.httpStatus);
+        if (health.status === 'ONLINE') {
+          ({ response } = await attemptOnlineLogin());
+        }
+      }
 
       if (response) {
+        if (response.status >= 500) {
+          setBackendStatus('BACKEND_UNAVAILABLE');
+          setBackendHttpStatus(response.status);
+          setErrorMessage(
+            `Le terminal est connecté à Internet, mais le serveur d'authentification AOTUC est temporairement indisponible (HTTP ${response.status}). Veuillez réessayer dans quelques instants ou contacter la DSI.`
+          );
+          return;
+        }
+
+        setBackendStatus('ONLINE');
+        setBackendHttpStatus(response.status);
         const payload = await response.json().catch(() => ({}));
 
         if (response.ok && payload.success && payload.data?.accessToken) {
@@ -196,18 +272,39 @@ export const LoginView: React.FC<LoginViewProps> = ({
         return;
       }
 
-      // 3. Fallback: Network unreachable during request -> Attempt offline login
-      const fallbackOffline = await authenticateOfflineWithPassword(cleanIdentifier, cleanPassword);
-      if (fallbackOffline.success && fallbackOffline.user) {
-        onLoginSuccess(fallbackOffline.user, undefined, true);
+      // 3. Re-check whether the device actually lost network during the request
+      const stillOnline = typeof navigator !== 'undefined' ? navigator.onLine : true;
+      if (!stillOnline) {
+        setIsNetworkOnline(false);
+        setBackendStatus('OFFLINE');
+        const offlineResult = await authenticateOfflineWithPassword(cleanIdentifier, cleanPassword);
+        if (offlineResult.success && offlineResult.user) {
+          onLoginSuccess(offlineResult.user, undefined, true);
+          return;
+        }
+        setErrorMessage(offlineResult.error || 'Identifiant ou mot de passe hors ligne invalide.');
         return;
-      } else if (fallbackOffline.error) {
-        setErrorMessage(fallbackOffline.error);
+      }
+
+      // 4. Device IS connected to the Internet, but backend could not be reached (e.g., 503 suspended / CORS / DNS outage)
+      setBackendStatus('BACKEND_UNAVAILABLE');
+      const enrolledRecord = await findEnrolledUser(cleanIdentifier).catch(() => null);
+      if (enrolledRecord) {
+        const emergencyOffline = await authenticateOfflineWithPassword(cleanIdentifier, cleanPassword);
+        if (emergencyOffline.success && emergencyOffline.user) {
+          onLoginSuccess(emergencyOffline.user, undefined, true);
+          return;
+        }
+        setErrorMessage(
+          `Serveur d'authentification AOTUC inaccessible malgré la connexion Internet. ${
+            emergencyOffline.error || 'Échec de vérification hors ligne.'
+          }`
+        );
         return;
       }
 
       setErrorMessage(
-        'Impossible de joindre le serveur d authentification AOTUC et aucun compte enrôlé ne correspond à ces identifiants.'
+        "Le terminal est connecté à Internet, mais le serveur d'authentification AOTUC est actuellement inaccessible (service indisponible, suspendu ou erreur réseau). Veuillez réessayer ou contacter l'administrateur DSI."
       );
     } catch {
       setErrorMessage(
@@ -288,6 +385,31 @@ export const LoginView: React.FC<LoginViewProps> = ({
                     Connexion réseau indisponible. L authentification s effectue localement via vos accréditations chiffrées sur ce terminal (PBKDF2-SHA512 600k itérations / WebAuthn).
                   </span>
                 </div>
+              </div>
+            )}
+
+            {/* Backend Unreachable While Terminal Is Online */}
+            {isNetworkOnline && backendStatus === 'BACKEND_UNAVAILABLE' && (
+              <div className="mx-6 sm:mx-8 mt-6 p-3.5 bg-orange-50 dark:bg-orange-950/40 border border-orange-300 dark:border-orange-700/60 rounded-xl flex items-start justify-between gap-3 text-orange-900 dark:text-orange-200 text-xs shadow-sm">
+                <div className="flex items-start space-x-3">
+                  <AlertCircle className="w-4 h-4 text-orange-600 dark:text-orange-400 flex-shrink-0 mt-0.5" />
+                  <div>
+                    <span className="font-bold block">
+                      Serveur AOTUC Temporairement Inaccessible
+                      {backendHttpStatus ? ` (HTTP ${backendHttpStatus})` : ''}
+                    </span>
+                    <span className="text-[11px] leading-relaxed text-orange-800 dark:text-orange-300">
+                      Votre connexion Internet est active, mais le serveur d authentification AOTUC ne répond pas (service suspendu, en maintenance ou démarrage en cours).
+                    </span>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => void verifyBackendConnectivity()}
+                  className="shrink-0 px-2.5 py-1.5 rounded-lg bg-orange-600 hover:bg-orange-700 text-white text-[11px] font-semibold transition cursor-pointer"
+                >
+                  Réessayer
+                </button>
               </div>
             )}
 

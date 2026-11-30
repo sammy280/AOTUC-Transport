@@ -268,3 +268,61 @@ export async function parseApiResponse<T = any>(response: Response): Promise<T |
     return null;
   }
 }
+
+export type BackendAvailabilityStatus = 'ONLINE' | 'BACKEND_UNAVAILABLE' | 'OFFLINE';
+
+export interface BackendAvailabilityResult {
+  status: BackendAvailabilityStatus;
+  reachable: boolean;
+  httpStatus: number | null;
+  networkError?: boolean;
+}
+
+/**
+ * Probes `/api/v1/health` directly to distinguish:
+ * - true device offline (`navigator.onLine === false`)
+ * - healthy backend (`ONLINE`)
+ * - device online but backend unreachable / 503 suspended / CORS failure (`BACKEND_UNAVAILABLE`).
+ */
+export async function checkBackendAvailability(timeoutMs = 7000): Promise<BackendAvailabilityResult> {
+  if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+    return { status: 'OFFLINE', reachable: false, httpStatus: null };
+  }
+
+  const fetchImpl =
+    nativeFetchRef ||
+    (typeof window !== 'undefined' && window.fetch ? window.fetch.bind(window) : fetch);
+  const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
+  const timer = controller ? setTimeout(() => controller.abort(), timeoutMs) : null;
+
+  try {
+    const response = await fetchImpl(buildApiUrl('/api/v1/health'), {
+      method: 'GET',
+      cache: 'no-store',
+      headers: { Accept: 'application/json' },
+      signal: controller?.signal,
+    });
+
+    if (response.ok) {
+      return { status: 'ONLINE', reachable: true, httpStatus: response.status };
+    }
+
+    return {
+      status: 'BACKEND_UNAVAILABLE',
+      reachable: false,
+      httpStatus: response.status,
+    };
+  } catch (_) {
+    if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+      return { status: 'OFFLINE', reachable: false, httpStatus: null, networkError: true };
+    }
+    return {
+      status: 'BACKEND_UNAVAILABLE',
+      reachable: false,
+      httpStatus: null,
+      networkError: true,
+    };
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
+}
