@@ -57,14 +57,16 @@ export class ValidationController {
 
   static async listRequests(req, res, next) {
     try {
-      const page = parseInt(req.query.page) || 1;
-      const limit = parseInt(req.query.limit) || 20;
+      const page = Math.max(1, parseInt(req.query.page, 10) || 1);
+      const limit = Math.min(200, Math.max(1, parseInt(req.query.limit, 10) || 50));
       const status = req.query.status || null;
-      const level = req.query.level ? parseInt(req.query.level) : null;
-      const communeId = req.query.communeId || null;
+      const entityType = req.query.entityType || null;
+      const search = req.query.search || '';
+      const level = req.query.level ? parseInt(req.query.level, 10) : null;
+      const communeId = req.query.communeId || req.query.commune || null;
 
       const result = await ValidationService.listRequests(
-        { page, limit, status, level, communeId },
+        { page, limit, status, entityType, search, level, communeId },
         req.user
       );
 

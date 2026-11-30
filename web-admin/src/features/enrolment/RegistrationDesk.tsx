@@ -24,9 +24,13 @@ import {
   Wifi,
   WifiOff,
   Layers,
+  Edit3,
+  ChevronLeft,
+  ChevronRight,
 } from 'lucide-react';
 import { UserContext } from '../../types';
 import { buildApiUrl, getStoredAuthToken, getStoredAuthUser, parseApiResponse } from '../../utils/api';
+import { hasRolePermission, PERMISSIONS } from '../../utils/permissions';
 import {
   AOTUC_CHAUFFEUR_CATEGORIES,
   TransportSectorCode,
@@ -162,11 +166,19 @@ const VEHICLE_TYPE_LABELS: Record<string, string> = {
 };
 
 export const RegistrationDesk: React.FC<RegistrationDeskProps> = ({ currentUser }) => {
-  const assignedCommune =
-    currentUser?.commune ||
-    (currentUser?.communeId ? currentUser.communeName : null);
+  const rawCommuneName =
+    typeof (currentUser as any)?.commune === 'string'
+      ? (currentUser as any).commune
+      : (currentUser as any)?.commune?.name || currentUser?.communeName;
+  const isGlobalRole =
+    currentUser?.role === 'SUPER_ADMIN' ||
+    currentUser?.role === 'DIRECTOR' ||
+    currentUser?.role === 'IT' ||
+    currentUser?.role === 'AUTHORITY';
+  const assignedCommune = !isGlobalRole && currentUser?.communeId ? rawCommuneName || null : null;
   const isCommuneLocked = Boolean(assignedCommune);
   const lockedCommune = assignedCommune || 'Matoto';
+  const canEditRecords = hasRolePermission(currentUser?.role || 'AGENT_TERRAIN', PERMISSIONS.DRIVERS_UPDATE);
 
   const [activeTab, setActiveTab] = useState<'drivers' | 'vehicles'>('drivers');
   const [drivers, setDrivers] = useState<DriverRecord[]>([]);
@@ -175,7 +187,31 @@ export const RegistrationDesk: React.FC<RegistrationDeskProps> = ({ currentUser 
   const [isLoading, setIsLoading] = useState<boolean>(true);
   const [isSubmitting, setIsSubmitting] = useState<boolean>(false);
   const [searchQuery, setSearchQuery] = useState('');
+  const [appliedSearch, setAppliedSearch] = useState('');
+  const [statusFilter, setStatusFilter] = useState<string>('ALL');
   const [communeFilter, setCommuneFilter] = useState<string>(isCommuneLocked ? lockedCommune : 'ALL');
+  const [driversPage, setDriversPage] = useState<number>(1);
+  const [vehiclesPage, setVehiclesPage] = useState<number>(1);
+  const [driversPagination, setDriversPagination] = useState<{ page: number; limit: number; total: number; totalPages: number }>({
+    page: 1,
+    limit: 50,
+    total: 0,
+    totalPages: 1,
+  });
+  const [vehiclesPagination, setVehiclesPagination] = useState<{ page: number; limit: number; total: number; totalPages: number }>({
+    page: 1,
+    limit: 50,
+    total: 0,
+    totalPages: 1,
+  });
+  const [editModal, setEditModal] = useState<{
+    type: 'driver' | 'vehicle';
+    record: any;
+    form: Record<string, string>;
+    error: string | null;
+    saving: boolean;
+  } | null>(null);
+  const [docStreamErrorNotice, setDocStreamErrorNotice] = useState<string | null>(null);
   const [showSuccessBanner, setShowSuccessBanner] = useState<string | null>(null);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
 
@@ -373,6 +409,16 @@ export const RegistrationDesk: React.FC<RegistrationDeskProps> = ({ currentUser 
     };
   }, [stopCameraStream]);
 
+  // Debounce server search query
+  useEffect(() => {
+    const timer = setTimeout(() => {
+      setDriversPage(1);
+      setVehiclesPage(1);
+      setAppliedSearch(searchQuery.trim());
+    }, 250);
+    return () => clearTimeout(timer);
+  }, [searchQuery]);
+
   const fetchAllRegistrationData = useCallback(async () => {
     setIsLoading(true);
     const token = getStoredAuthToken();
@@ -387,10 +433,31 @@ export const RegistrationDesk: React.FC<RegistrationDeskProps> = ({ currentUser 
         Accept: 'application/json',
       };
 
+      const driverParams = new URLSearchParams({
+        page: String(driversPage),
+        limit: '50',
+      });
+      const vehicleParams = new URLSearchParams({
+        page: String(vehiclesPage),
+        limit: '50',
+      });
+      if (appliedSearch) {
+        driverParams.append('search', appliedSearch);
+        vehicleParams.append('search', appliedSearch);
+      }
+      if (statusFilter !== 'ALL') {
+        driverParams.append('status', statusFilter);
+        vehicleParams.append('status', statusFilter);
+      }
+      if (!isCommuneLocked && communeFilter !== 'ALL') {
+        driverParams.append('communeId', communeFilter);
+        vehicleParams.append('communeId', communeFilter);
+      }
+
       const [driversRes, vehiclesRes, ownersRes, unionsRes] = await Promise.all([
-        fetch(buildApiUrl('/api/v1/registration/drivers?limit=100'), { headers }),
-        fetch(buildApiUrl('/api/v1/registration/vehicles?limit=100'), { headers }),
-        fetch(buildApiUrl('/api/v1/registration/owners?limit=100'), { headers }),
+        fetch(buildApiUrl(`/api/v1/registration/drivers?${driverParams.toString()}`), { headers }),
+        fetch(buildApiUrl(`/api/v1/registration/vehicles?${vehicleParams.toString()}`), { headers }),
+        fetch(buildApiUrl('/api/v1/registration/owners?limit=200'), { headers }),
         fetch(buildApiUrl('/api/v1/unions?limit=100'), { headers }),
       ]);
 
@@ -411,10 +478,16 @@ export const RegistrationDesk: React.FC<RegistrationDeskProps> = ({ currentUser 
 
       if (driversRes.ok && driversBody?.data?.items) {
         setDrivers(driversBody.data.items);
+        if (driversBody.data.pagination) {
+          setDriversPagination(driversBody.data.pagination);
+        }
         cacheReferenceData('drivers', driversBody.data.items).catch(() => {});
       }
       if (vehiclesRes.ok && vehiclesBody?.data?.items) {
         setVehicles(vehiclesBody.data.items);
+        if (vehiclesBody.data.pagination) {
+          setVehiclesPagination(vehiclesBody.data.pagination);
+        }
         cacheReferenceData('vehicles', vehiclesBody.data.items).catch(() => {});
       }
       if (ownersRes.ok && ownersBody?.data?.items) {
@@ -465,11 +538,151 @@ export const RegistrationDesk: React.FC<RegistrationDeskProps> = ({ currentUser 
     } finally {
       setIsLoading(false);
     }
-  }, []);
+  }, [driversPage, vehiclesPage, appliedSearch, statusFilter, communeFilter, isCommuneLocked]);
 
   useEffect(() => {
     fetchAllRegistrationData();
   }, [fetchAllRegistrationData]);
+
+  const handleOpenEditDriverModal = (driver: DriverRecord) => {
+    setEditModal({
+      type: 'driver',
+      record: driver,
+      error: null,
+      saving: false,
+      form: {
+        firstName: driver.person?.firstName || '',
+        lastName: driver.person?.lastName || '',
+        phoneNumber: driver.person?.phoneNumber || '',
+        commune: driver.person?.commune?.name || 'Matoto',
+        drivingLicenseNumber: driver.drivingLicenseNumber || '',
+        licenseCategory: driver.licenseCategory || 'B',
+        transportSector: (driver as any).transportSector || '',
+        licenseExpirationDate: driver.licenseExpirationDate ? String(driver.licenseExpirationDate).slice(0, 10) : '',
+        unionId: driver.unionId || '',
+        emergencyContactName: driver.emergencyContactName || '',
+        emergencyContactPhone: driver.emergencyContactPhone || '',
+        emergencyContactRelation: driver.emergencyContactRelation || '',
+        address: driver.person?.address || '',
+        correctionReason: '',
+      },
+    });
+  };
+
+  const handleOpenEditVehicleModal = (vehicle: VehicleRecord) => {
+    setEditModal({
+      type: 'vehicle',
+      record: vehicle,
+      error: null,
+      saving: false,
+      form: {
+        plateNumber: vehicle.plateNumber || '',
+        registrationCardNumber: vehicle.registrationCardNumber || '',
+        chassisVin: vehicle.chassisVin || '',
+        atrNumber: vehicle.atrNumber || '',
+        vehicleType: vehicle.vehicleType || 'TAXI_COLLECTIF',
+        make: vehicle.make || '',
+        model: vehicle.model || '',
+        year: vehicle.year ? String(vehicle.year) : '',
+        seatingCapacity: vehicle.seatingCapacity ? String(vehicle.seatingCapacity) : '',
+        commune: vehicle.owner?.person?.commune?.name || 'Matoto',
+        correctionReason: '',
+      },
+    });
+  };
+
+  const handleSaveEditModal = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!editModal) return;
+
+    setEditModal((prev) => (prev ? { ...prev, saving: true, error: null } : null));
+    try {
+      const token = getStoredAuthToken();
+      if (!token) throw new Error('Authentification requise.');
+
+      const isDriver = editModal.type === 'driver';
+      const endpoint = isDriver
+        ? `/api/v1/registration/drivers/${editModal.record.id}`
+        : `/api/v1/registration/vehicles/${editModal.record.id}`;
+
+      const payload: Record<string, any> = isDriver
+        ? {
+            firstName: editModal.form.firstName.trim(),
+            lastName: editModal.form.lastName.trim(),
+            phoneNumber: editModal.form.phoneNumber.trim(),
+            drivingLicenseNumber: editModal.form.drivingLicenseNumber.trim(),
+            licenseCategory: editModal.form.licenseCategory,
+            transportSector: editModal.form.transportSector || null,
+            licenseExpirationDate: editModal.form.licenseExpirationDate || undefined,
+            unionId: editModal.form.unionId || null,
+            emergencyContactName: editModal.form.emergencyContactName.trim() || null,
+            emergencyContactPhone: editModal.form.emergencyContactPhone.trim() || null,
+            emergencyContactRelation: editModal.form.emergencyContactRelation.trim() || null,
+            address: editModal.form.address.trim() || null,
+            correctionReason: editModal.form.correctionReason.trim() || null,
+          }
+        : {
+            plateNumber: editModal.form.plateNumber.trim(),
+            registrationCardNumber: editModal.form.registrationCardNumber.trim(),
+            atrNumber: editModal.form.atrNumber.trim(),
+            vehicleType: editModal.form.vehicleType,
+            make: editModal.form.make.trim(),
+            model: editModal.form.model.trim(),
+            year: editModal.form.year ? Number(editModal.form.year) : null,
+            seatingCapacity: editModal.form.seatingCapacity ? Number(editModal.form.seatingCapacity) : null,
+            correctionReason: editModal.form.correctionReason.trim() || null,
+          };
+
+      if (
+        !isDriver &&
+        editModal.form.chassisVin &&
+        editModal.form.chassisVin.trim() !== (editModal.record.chassisVin || '').trim()
+      ) {
+        payload.chassisVin = editModal.form.chassisVin.trim().toUpperCase();
+      }
+      if (!isCommuneLocked && editModal.form.commune) {
+        payload.commune = editModal.form.commune;
+      }
+
+      const res = await fetch(buildApiUrl(endpoint), {
+        method: 'PATCH',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${token}`,
+        },
+        body: JSON.stringify(payload),
+      });
+
+      const body = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        throw new Error(body?.message || 'Erreur lors de la sauvegarde des corrections.');
+      }
+
+      setEditModal(null);
+      setShowSuccessBanner(
+        isDriver
+          ? `✓ Dossier conducteur corrigé et journalisé dans PostgreSQL.`
+          : `✓ Dossier véhicule corrigé et journalisé dans PostgreSQL.`
+      );
+      if (selectedDriver && isDriver && selectedDriver.id === editModal.record.id) {
+        setSelectedDriver(body.data);
+      }
+      if (selectedVehicle && !isDriver && selectedVehicle.id === editModal.record.id) {
+        setSelectedVehicle(body.data);
+      }
+      fetchAllRegistrationData();
+    } catch (err: any) {
+      setEditModal((prev) =>
+        prev
+          ? {
+              ...prev,
+              saving: false,
+              error: err?.message || 'Impossible d enregistrer les modifications.',
+            }
+          : null
+      );
+    }
+  };
 
   // Start device camera via WebRTC getUserMedia with fallback for desktop/mobile webcams
   const handleStartCamera = async (
@@ -727,6 +940,7 @@ export const RegistrationDesk: React.FC<RegistrationDeskProps> = ({ currentUser 
     setSelectedVehicle(vehicle);
     setSelectedVehicleCarteGriseUrl(null);
     setSelectedVehiclePhotoUrl(null);
+    setDocStreamErrorNotice(null);
 
     const allDocs = vehicle.documents || [];
     const token = getStoredAuthToken();
@@ -739,7 +953,10 @@ export const RegistrationDesk: React.FC<RegistrationDeskProps> = ({ currentUser 
         });
         if (res.ok) {
           const blob = await res.blob();
-          return URL.createObjectURL(blob);
+          return { url: URL.createObjectURL(blob), mimeType: blob.type || '' };
+        }
+        if (res.status === 404) {
+          setDocStreamErrorNotice('Certaines pièces anciennes ne sont plus disponibles sur le serveur de stockage.');
         }
       } catch (_) {}
       return null;
@@ -747,15 +964,15 @@ export const RegistrationDesk: React.FC<RegistrationDeskProps> = ({ currentUser 
 
     const cgDoc = allDocs.find((d) => d.category === 'CARTE_GRISE');
     if (cgDoc) {
-      fetchDocBlobUrl(cgDoc.id).then((url) => {
-        if (url) setSelectedVehicleCarteGriseUrl(url);
+      fetchDocBlobUrl(cgDoc.id).then((res) => {
+        if (res?.url) setSelectedVehicleCarteGriseUrl(res.url);
       });
     }
 
     const photoDoc = allDocs.find((d) => d.category === 'PHOTO_VEHICULE_AVANT' || d.category === 'AUTRE');
     if (photoDoc) {
-      fetchDocBlobUrl(photoDoc.id).then((url) => {
-        if (url) setSelectedVehiclePhotoUrl(url);
+      fetchDocBlobUrl(photoDoc.id).then((res) => {
+        if (res?.url && !res.mimeType.includes('pdf')) setSelectedVehiclePhotoUrl(res.url);
       });
     }
   };
@@ -767,6 +984,7 @@ export const RegistrationDesk: React.FC<RegistrationDeskProps> = ({ currentUser 
     setSelectedVehicle(null);
     setSelectedVehicleCarteGriseUrl(null);
     setSelectedVehiclePhotoUrl(null);
+    setDocStreamErrorNotice(null);
   };
 
   const handleOpenDriverDetails = async (driver: DriverRecord) => {
@@ -775,6 +993,7 @@ export const RegistrationDesk: React.FC<RegistrationDeskProps> = ({ currentUser 
     setSelectedDriverLicenceRectoUrl(null);
     setSelectedDriverLicenceVersoUrl(null);
     setSelectedDriverCniUrl(null);
+    setDocStreamErrorNotice(null);
 
     const allDocs = driver.person?.documents || driver.documents || [];
     const token = getStoredAuthToken();
@@ -788,6 +1007,9 @@ export const RegistrationDesk: React.FC<RegistrationDeskProps> = ({ currentUser 
         if (res.ok) {
           const blob = await res.blob();
           return URL.createObjectURL(blob);
+        }
+        if (res.status === 404) {
+          setDocStreamErrorNotice('Certaines pièces numérisées antérieures ne sont plus disponibles sur le serveur.');
         }
       } catch (_) {}
       return null;
@@ -1501,7 +1723,7 @@ export const RegistrationDesk: React.FC<RegistrationDeskProps> = ({ currentUser 
               }`}
             >
               <UserPlus className="w-4 h-4" />
-              <span>Conducteurs ({drivers.length})</span>
+              <span>Conducteurs ({driversPagination.total || drivers.length})</span>
             </button>
             <button
               type="button"
@@ -1516,7 +1738,7 @@ export const RegistrationDesk: React.FC<RegistrationDeskProps> = ({ currentUser 
               }`}
             >
               <Car className="w-4 h-4" />
-              <span>Véhicules ({vehicles.length})</span>
+              <span>Véhicules ({vehiclesPagination.total || vehicles.length})</span>
             </button>
           </div>
 
@@ -2840,12 +3062,12 @@ export const RegistrationDesk: React.FC<RegistrationDeskProps> = ({ currentUser 
               </h3>
               <p className="text-xs text-slate-500">
                 {activeTab === 'drivers'
-                  ? `${filteredDrivers.length} dossier(s) conducteur persisté(s) en base centrale`
-                  : `${filteredVehicles.length} dossier(s) véhicule persisté(s) en base centrale`}
+                  ? `${filteredDrivers.length} affiché(s) sur ${driversPagination.total || filteredDrivers.length} dossier(s) conducteur en base centrale`
+                  : `${filteredVehicles.length} affiché(s) sur ${vehiclesPagination.total || filteredVehicles.length} dossier(s) véhicule en base centrale`}
               </p>
             </div>
 
-            <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2">
+            <div className="flex flex-col sm:flex-row flex-wrap items-stretch sm:items-center gap-2">
               <div className="relative flex-1 sm:flex-initial">
                 <Search className="w-4 h-4 text-slate-400 absolute left-3 top-2.5" />
                 <input
@@ -2853,9 +3075,26 @@ export const RegistrationDesk: React.FC<RegistrationDeskProps> = ({ currentUser 
                   value={searchQuery}
                   onChange={(e) => setSearchQuery(e.target.value)}
                   placeholder="Rechercher NIN, Nom, Plaque..."
-                  className="pl-9 pr-3 py-1.5 border border-slate-300 rounded-lg text-xs focus:ring-2 focus:ring-emerald-600 focus:outline-none w-full sm:w-48"
+                  className="pl-9 pr-3 py-1.5 border border-slate-300 rounded-lg text-xs focus:ring-2 focus:ring-emerald-600 focus:outline-none w-full sm:w-44"
                 />
               </div>
+
+              <select
+                value={statusFilter}
+                onChange={(e) => {
+                  setStatusFilter(e.target.value);
+                  setDriversPage(1);
+                  setVehiclesPage(1);
+                }}
+                aria-label="Filtrer par statut"
+                className="px-2.5 py-1.5 border border-slate-300 rounded-lg text-xs font-semibold focus:outline-none w-full sm:w-auto"
+              >
+                <option value="ALL">Tous statuts</option>
+                <option value="EN_ATTENTE_VALIDATION">En attente validation</option>
+                <option value="ACTIF">Actif / Validé</option>
+                <option value="BROUILLON">À corriger / Brouillon</option>
+                <option value="REJETE">Rejeté / Suspendu</option>
+              </select>
 
               {isCommuneLocked ? (
                 <span className="px-2.5 py-1.5 border border-emerald-200 bg-emerald-50 text-emerald-800 rounded-lg text-xs font-bold flex items-center justify-center space-x-1">
@@ -2865,7 +3104,12 @@ export const RegistrationDesk: React.FC<RegistrationDeskProps> = ({ currentUser 
               ) : (
                 <select
                   value={communeFilter}
-                  onChange={(e) => setCommuneFilter(e.target.value)}
+                  onChange={(e) => {
+                    setCommuneFilter(e.target.value);
+                    setDriversPage(1);
+                    setVehiclesPage(1);
+                  }}
+                  aria-label="Filtrer par commune"
                   className="px-2.5 py-1.5 border border-slate-300 rounded-lg text-xs font-semibold focus:outline-none w-full sm:w-auto"
                 >
                   <option value="ALL">Toutes Communes</option>
@@ -3029,7 +3273,7 @@ export const RegistrationDesk: React.FC<RegistrationDeskProps> = ({ currentUser 
                                 )}
                               </td>
                               <td className="py-3.5 px-4">{renderStatusBadge(d.status, d.rejectionReason)}</td>
-                              <td className="py-3.5 px-4 text-right">
+                              <td className="py-3.5 px-4 text-right space-x-1.5 whitespace-nowrap">
                                 <button
                                   type="button"
                                   onClick={() => handleOpenDriverDetails(d)}
@@ -3038,6 +3282,17 @@ export const RegistrationDesk: React.FC<RegistrationDeskProps> = ({ currentUser 
                                   <Eye className="w-3.5 h-3.5 mr-1" />
                                   Consulter
                                 </button>
+                                {canEditRecords && (
+                                  <button
+                                    type="button"
+                                    onClick={() => handleOpenEditDriverModal(d)}
+                                    className="inline-flex items-center text-xs font-bold text-slate-700 hover:text-slate-900 bg-slate-100 hover:bg-slate-200 px-2.5 py-1.5 rounded-lg transition-colors"
+                                    title="Corriger les données du conducteur"
+                                  >
+                                    <Edit3 className="w-3.5 h-3.5 mr-1" />
+                                    Corriger
+                                  </button>
+                                )}
                               </td>
                             </tr>
                           );
@@ -3183,7 +3438,7 @@ export const RegistrationDesk: React.FC<RegistrationDeskProps> = ({ currentUser 
                               )}
                             </td>
                             <td className="py-3.5 px-4">{renderStatusBadge(v.status, v.rejectionReason)}</td>
-                            <td className="py-3.5 px-4 text-right">
+                            <td className="py-3.5 px-4 text-right space-x-1.5 whitespace-nowrap">
                               <button
                                 type="button"
                                 onClick={() => handleOpenVehicleDetails(v)}
@@ -3192,6 +3447,17 @@ export const RegistrationDesk: React.FC<RegistrationDeskProps> = ({ currentUser 
                                 <Eye className="w-3.5 h-3.5 mr-1" />
                                 Consulter
                               </button>
+                              {canEditRecords && (
+                                <button
+                                  type="button"
+                                  onClick={() => handleOpenEditVehicleModal(v)}
+                                  className="inline-flex items-center text-xs font-bold text-slate-700 hover:text-slate-900 bg-slate-100 hover:bg-slate-200 px-2.5 py-1.5 rounded-lg transition-colors"
+                                  title="Corriger les données du véhicule"
+                                >
+                                  <Edit3 className="w-3.5 h-3.5 mr-1" />
+                                  Corriger
+                                </button>
+                              )}
                             </td>
                           </tr>
                         );
@@ -3200,6 +3466,65 @@ export const RegistrationDesk: React.FC<RegistrationDeskProps> = ({ currentUser 
                   </table>
                 </div>
               </>
+            )}
+
+            {/* Pagination Footer */}
+            {!isLoading && (
+              <div className="px-4 py-3 border-t border-slate-200 bg-slate-50 flex items-center justify-between text-xs">
+                {activeTab === 'drivers' ? (
+                  <>
+                    <span className="text-slate-600 font-medium">
+                      Page <strong>{driversPagination.page}</strong> / <strong>{driversPagination.totalPages}</strong> ({driversPagination.total} conducteur{driversPagination.total > 1 ? 's' : ''})
+                    </span>
+                    <div className="flex items-center space-x-1.5">
+                      <button
+                        type="button"
+                        disabled={driversPagination.page <= 1}
+                        onClick={() => setDriversPage((p) => Math.max(1, p - 1))}
+                        className="p-1.5 rounded-lg border border-slate-300 bg-white hover:bg-slate-100 disabled:opacity-40"
+                        title="Page précédente"
+                      >
+                        <ChevronLeft className="w-4 h-4" />
+                      </button>
+                      <button
+                        type="button"
+                        disabled={driversPagination.page >= driversPagination.totalPages}
+                        onClick={() => setDriversPage((p) => Math.min(driversPagination.totalPages, p + 1))}
+                        className="p-1.5 rounded-lg border border-slate-300 bg-white hover:bg-slate-100 disabled:opacity-40"
+                        title="Page suivante"
+                      >
+                        <ChevronRight className="w-4 h-4" />
+                      </button>
+                    </div>
+                  </>
+                ) : (
+                  <>
+                    <span className="text-slate-600 font-medium">
+                      Page <strong>{vehiclesPagination.page}</strong> / <strong>{vehiclesPagination.totalPages}</strong> ({vehiclesPagination.total} véhicule{vehiclesPagination.total > 1 ? 's' : ''})
+                    </span>
+                    <div className="flex items-center space-x-1.5">
+                      <button
+                        type="button"
+                        disabled={vehiclesPagination.page <= 1}
+                        onClick={() => setVehiclesPage((p) => Math.max(1, p - 1))}
+                        className="p-1.5 rounded-lg border border-slate-300 bg-white hover:bg-slate-100 disabled:opacity-40"
+                        title="Page précédente"
+                      >
+                        <ChevronLeft className="w-4 h-4" />
+                      </button>
+                      <button
+                        type="button"
+                        disabled={vehiclesPagination.page >= vehiclesPagination.totalPages}
+                        onClick={() => setVehiclesPage((p) => Math.min(vehiclesPagination.totalPages, p + 1))}
+                        className="p-1.5 rounded-lg border border-slate-300 bg-white hover:bg-slate-100 disabled:opacity-40"
+                        title="Page suivante"
+                      >
+                        <ChevronRight className="w-4 h-4" />
+                      </button>
+                    </div>
+                  </>
+                )}
+              </div>
             )}
           </div>
         </div>
@@ -3461,7 +3786,24 @@ export const RegistrationDesk: React.FC<RegistrationDeskProps> = ({ currentUser 
                 </div>
               )}
 
-              <div className="flex justify-end">
+              {docStreamErrorNotice && (
+                <div className="p-2.5 rounded-lg bg-amber-50 border border-amber-200 text-amber-900 text-[11px] font-medium flex items-center space-x-2">
+                  <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0" />
+                  <span>{docStreamErrorNotice}</span>
+                </div>
+              )}
+
+              <div className="flex justify-end space-x-2">
+                {canEditRecords && (
+                  <button
+                    type="button"
+                    onClick={() => handleOpenEditDriverModal(selectedDriver)}
+                    className="px-4 py-2 bg-amber-600 hover:bg-amber-700 text-white text-xs font-bold rounded-lg inline-flex items-center space-x-1.5"
+                  >
+                    <Edit3 className="w-3.5 h-3.5" />
+                    <span>Corriger le dossier</span>
+                  </button>
+                )}
                 <button
                   type="button"
                   onClick={handleCloseDriverDetails}
@@ -3718,7 +4060,24 @@ export const RegistrationDesk: React.FC<RegistrationDeskProps> = ({ currentUser 
                 </div>
               </div>
 
-              <div className="flex justify-end pt-2">
+              {docStreamErrorNotice && (
+                <div className="p-2.5 rounded-lg bg-amber-50 border border-amber-200 text-amber-900 text-[11px] font-medium flex items-center space-x-2">
+                  <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0" />
+                  <span>{docStreamErrorNotice}</span>
+                </div>
+              )}
+
+              <div className="flex justify-end space-x-2 pt-2">
+                {canEditRecords && (
+                  <button
+                    type="button"
+                    onClick={() => handleOpenEditVehicleModal(selectedVehicle)}
+                    className="px-4 py-2 bg-amber-600 hover:bg-amber-700 text-white text-xs font-bold rounded-lg inline-flex items-center space-x-1.5"
+                  >
+                    <Edit3 className="w-3.5 h-3.5" />
+                    <span>Corriger le dossier</span>
+                  </button>
+                )}
                 <button
                   type="button"
                   onClick={handleCloseVehicleDetails}
@@ -3731,6 +4090,332 @@ export const RegistrationDesk: React.FC<RegistrationDeskProps> = ({ currentUser 
           </div>
         </div>
       )}
+      {/* Authorized Dossier Correction Modal */}
+      {editModal && (
+        <div className="fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-sm flex items-center justify-center p-4">
+          <form
+            onSubmit={handleSaveEditModal}
+            className="bg-white rounded-2xl shadow-2xl border border-slate-200 max-w-xl w-full overflow-hidden max-h-[90vh] flex flex-col"
+          >
+            <div className="bg-slate-900 text-white px-6 py-4 flex items-center justify-between shrink-0">
+              <div>
+                <h4 className="text-sm font-extrabold">
+                  {editModal.type === 'driver'
+                    ? 'Corriger le Dossier Conducteur'
+                    : 'Corriger le Dossier Véhicule'}
+                </h4>
+                <p className="text-[11px] text-slate-300">
+                  Modifications journalisées dans AuditLog • La validation métier reste réservée au Chef des Agents.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setEditModal(null)}
+                className="p-2 rounded-lg bg-white/10 hover:bg-white/20 text-white"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="p-5 space-y-3 overflow-y-auto flex-1 text-xs">
+              {editModal.error && (
+                <div className="p-3 bg-red-50 border border-red-200 text-red-800 rounded-xl font-bold flex items-center space-x-2">
+                  <AlertCircle className="w-4 h-4 shrink-0" />
+                  <span>{editModal.error}</span>
+                </div>
+              )}
+
+              {editModal.type === 'driver' ? (
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <div>
+                    <label className="font-bold text-slate-700 block mb-1">Prénom</label>
+                    <input
+                      type="text"
+                      required
+                      value={editModal.form.firstName || ''}
+                      onChange={(e) =>
+                        setEditModal((p) => (p ? { ...p, form: { ...p.form, firstName: e.target.value } } : null))
+                      }
+                      className="w-full px-3 py-2 border border-slate-300 rounded-lg"
+                    />
+                  </div>
+                  <div>
+                    <label className="font-bold text-slate-700 block mb-1">Nom</label>
+                    <input
+                      type="text"
+                      required
+                      value={editModal.form.lastName || ''}
+                      onChange={(e) =>
+                        setEditModal((p) => (p ? { ...p, form: { ...p.form, lastName: e.target.value } } : null))
+                      }
+                      className="w-full px-3 py-2 border border-slate-300 rounded-lg"
+                    />
+                  </div>
+                  <div>
+                    <label className="font-bold text-slate-700 block mb-1">Téléphone Principal</label>
+                    <input
+                      type="text"
+                      required
+                      value={editModal.form.phoneNumber || ''}
+                      onChange={(e) =>
+                        setEditModal((p) => (p ? { ...p, form: { ...p.form, phoneNumber: e.target.value } } : null))
+                      }
+                      className="w-full px-3 py-2 border border-slate-300 rounded-lg font-mono"
+                    />
+                  </div>
+                  <div>
+                    <label className="font-bold text-slate-700 block mb-1">N° Permis</label>
+                    <input
+                      type="text"
+                      required
+                      value={editModal.form.drivingLicenseNumber || ''}
+                      onChange={(e) =>
+                        setEditModal((p) =>
+                          p ? { ...p, form: { ...p.form, drivingLicenseNumber: e.target.value } } : null
+                        )
+                      }
+                      className="w-full px-3 py-2 border border-slate-300 rounded-lg font-mono"
+                    />
+                  </div>
+                  <div>
+                    <label className="font-bold text-slate-700 block mb-1">Catégorie Permis</label>
+                    <select
+                      value={editModal.form.licenseCategory || 'B'}
+                      onChange={(e) =>
+                        setEditModal((p) =>
+                          p ? { ...p, form: { ...p.form, licenseCategory: e.target.value } } : null
+                        )
+                      }
+                      className="w-full px-3 py-2 border border-slate-300 rounded-lg"
+                    >
+                      {['A', 'B', 'C', 'C1', 'D', 'E'].map((c) => (
+                        <option key={c} value={c}>{c}</option>
+                      ))}
+                    </select>
+                  </div>
+                  <div>
+                    <label className="font-bold text-slate-700 block mb-1">Catégorie Transport</label>
+                    <select
+                      value={editModal.form.transportSector || ''}
+                      onChange={(e) =>
+                        setEditModal((p) =>
+                          p ? { ...p, form: { ...p.form, transportSector: e.target.value } } : null
+                        )
+                      }
+                      className="w-full px-3 py-2 border border-slate-300 rounded-lg"
+                    >
+                      <option value="">Auto / Par défaut</option>
+                      {AOTUC_CHAUFFEUR_CATEGORIES.map((cat) => (
+                        <option key={cat.code} value={cat.code}>{cat.badgeTitle}</option>
+                      ))}
+                    </select>
+                  </div>
+                  <div>
+                    <label className="font-bold text-slate-700 block mb-1">Expiration Permis</label>
+                    <input
+                      type="date"
+                      value={editModal.form.licenseExpirationDate || ''}
+                      onChange={(e) =>
+                        setEditModal((p) =>
+                          p ? { ...p, form: { ...p.form, licenseExpirationDate: e.target.value } } : null
+                        )
+                      }
+                      className="w-full px-3 py-2 border border-slate-300 rounded-lg"
+                    />
+                  </div>
+                  <div>
+                    <label className="font-bold text-slate-700 block mb-1">Syndicat</label>
+                    <select
+                      value={editModal.form.unionId || ''}
+                      onChange={(e) =>
+                        setEditModal((p) => (p ? { ...p, form: { ...p.form, unionId: e.target.value } } : null))
+                      }
+                      className="w-full px-3 py-2 border border-slate-300 rounded-lg"
+                    >
+                      <option value="">Indépendant</option>
+                      {availableUnions.map((u) => (
+                        <option key={u.id} value={u.id}>{u.code} — {u.name}</option>
+                      ))}
+                    </select>
+                  </div>
+                  {!isCommuneLocked && (
+                    <div>
+                      <label className="font-bold text-slate-700 block mb-1">Commune</label>
+                      <select
+                        value={editModal.form.commune || 'Matoto'}
+                        onChange={(e) =>
+                          setEditModal((p) => (p ? { ...p, form: { ...p.form, commune: e.target.value } } : null))
+                        }
+                        className="w-full px-3 py-2 border border-slate-300 rounded-lg"
+                      >
+                        {CONAKRY_COMMUNES.map((c) => (
+                          <option key={c} value={c}>{c}</option>
+                        ))}
+                      </select>
+                    </div>
+                  )}
+                  <div>
+                    <label className="font-bold text-slate-700 block mb-1">Contact Urgence (Tél)</label>
+                    <input
+                      type="text"
+                      value={editModal.form.emergencyContactPhone || ''}
+                      onChange={(e) =>
+                        setEditModal((p) =>
+                          p ? { ...p, form: { ...p.form, emergencyContactPhone: e.target.value } } : null
+                        )
+                      }
+                      className="w-full px-3 py-2 border border-slate-300 rounded-lg font-mono"
+                    />
+                  </div>
+                </div>
+              ) : (
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <div>
+                    <label className="font-bold text-slate-700 block mb-1">Immatriculation</label>
+                    <input
+                      type="text"
+                      required
+                      value={editModal.form.plateNumber || ''}
+                      onChange={(e) =>
+                        setEditModal((p) => (p ? { ...p, form: { ...p.form, plateNumber: e.target.value } } : null))
+                      }
+                      className="w-full px-3 py-2 border border-slate-300 rounded-lg font-mono"
+                    />
+                  </div>
+                  <div>
+                    <label className="font-bold text-slate-700 block mb-1">Carte Grise</label>
+                    <input
+                      type="text"
+                      required
+                      value={editModal.form.registrationCardNumber || ''}
+                      onChange={(e) =>
+                        setEditModal((p) =>
+                          p ? { ...p, form: { ...p.form, registrationCardNumber: e.target.value } } : null
+                        )
+                      }
+                      className="w-full px-3 py-2 border border-slate-300 rounded-lg font-mono"
+                    />
+                  </div>
+                  <div>
+                    <label className="font-bold text-slate-700 block mb-1">Châssis (VIN 17 car.)</label>
+                    <input
+                      type="text"
+                      value={editModal.form.chassisVin || ''}
+                      onChange={(e) =>
+                        setEditModal((p) =>
+                          p ? { ...p, form: { ...p.form, chassisVin: e.target.value.toUpperCase() } } : null
+                        )
+                      }
+                      className="w-full px-3 py-2 border border-slate-300 rounded-lg font-mono"
+                    />
+                  </div>
+                  <div>
+                    <label className="font-bold text-slate-700 block mb-1">Numéro ATR</label>
+                    <input
+                      type="text"
+                      required
+                      value={editModal.form.atrNumber || ''}
+                      onChange={(e) =>
+                        setEditModal((p) =>
+                          p ? { ...p, form: { ...p.form, atrNumber: e.target.value.toUpperCase() } } : null
+                        )
+                      }
+                      className="w-full px-3 py-2 border border-slate-300 rounded-lg font-mono"
+                    />
+                  </div>
+                  <div>
+                    <label className="font-bold text-slate-700 block mb-1">Marque</label>
+                    <input
+                      type="text"
+                      required
+                      value={editModal.form.make || ''}
+                      onChange={(e) =>
+                        setEditModal((p) => (p ? { ...p, form: { ...p.form, make: e.target.value } } : null))
+                      }
+                      className="w-full px-3 py-2 border border-slate-300 rounded-lg"
+                    />
+                  </div>
+                  <div>
+                    <label className="font-bold text-slate-700 block mb-1">Modèle</label>
+                    <input
+                      type="text"
+                      required
+                      value={editModal.form.model || ''}
+                      onChange={(e) =>
+                        setEditModal((p) => (p ? { ...p, form: { ...p.form, model: e.target.value } } : null))
+                      }
+                      className="w-full px-3 py-2 border border-slate-300 rounded-lg"
+                    />
+                  </div>
+                  <div>
+                    <label className="font-bold text-slate-700 block mb-1">Type Véhicule</label>
+                    <select
+                      value={editModal.form.vehicleType || 'TAXI_COLLECTIF'}
+                      onChange={(e) =>
+                        setEditModal((p) =>
+                          p ? { ...p, form: { ...p.form, vehicleType: e.target.value } } : null
+                        )
+                      }
+                      className="w-full px-3 py-2 border border-slate-300 rounded-lg"
+                    >
+                      {Object.entries(VEHICLE_TYPE_LABELS).map(([k, v]) => (
+                        <option key={k} value={k}>{v}</option>
+                      ))}
+                    </select>
+                  </div>
+                  {!isCommuneLocked && (
+                    <div>
+                      <label className="font-bold text-slate-700 block mb-1">Commune</label>
+                      <select
+                        value={editModal.form.commune || 'Matoto'}
+                        onChange={(e) =>
+                          setEditModal((p) => (p ? { ...p, form: { ...p.form, commune: e.target.value } } : null))
+                        }
+                        className="w-full px-3 py-2 border border-slate-300 rounded-lg"
+                      >
+                        {CONAKRY_COMMUNES.map((c) => (
+                          <option key={c} value={c}>{c}</option>
+                        ))}
+                      </select>
+                    </div>
+                  )}
+                </div>
+              )}
+
+              <div>
+                <label className="font-bold text-slate-700 block mb-1">Motif de la correction (AuditLog)</label>
+                <input
+                  type="text"
+                  placeholder="Ex : Correction erreur de saisie / pièce justificative..."
+                  value={editModal.form.correctionReason || ''}
+                  onChange={(e) =>
+                    setEditModal((p) => (p ? { ...p, form: { ...p.form, correctionReason: e.target.value } } : null))
+                  }
+                  className="w-full px-3 py-2 border border-slate-300 rounded-lg"
+                />
+              </div>
+            </div>
+
+            <div className="px-6 py-3.5 border-t border-slate-200 flex justify-end space-x-2 shrink-0">
+              <button
+                type="button"
+                onClick={() => setEditModal(null)}
+                className="px-4 py-2 rounded-lg text-xs font-bold text-slate-600 hover:bg-slate-100"
+              >
+                Annuler
+              </button>
+              <button
+                type="submit"
+                disabled={editModal.saving}
+                className="px-4 py-2 rounded-lg text-xs font-bold bg-slate-900 hover:bg-slate-800 text-white disabled:opacity-50"
+              >
+                {editModal.saving ? 'Sauvegarde...' : 'Enregistrer les corrections'}
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
+
       {/* Offline Queue Modal */}
       <OfflineQueueModal
         isOpen={showQueueModal}

@@ -41,6 +41,12 @@ router.patch(
   RegistrationController.updateOwner
 );
 
+router.patch(
+  '/vehicles/:id',
+  requirePermissions(PERMISSIONS.DRIVERS_UPDATE),
+  RegistrationController.updateVehicle
+);
+
 router.get(
   '/check-duplicate',
   requirePermissions(PERMISSIONS.DRIVERS_READ, PERMISSIONS.DRIVERS_CREATE),

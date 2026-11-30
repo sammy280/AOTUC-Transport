@@ -130,7 +130,20 @@ export const App: React.FC = () => {
         fetch(buildApiUrl('/api/v1/auth/me'), {
           headers: { Authorization: `Bearer ${token}` },
         })
-          .then((res) => (res.ok ? res.json() : null))
+          .then((res) => {
+            if (res.status === 401 && typeof navigator !== 'undefined' && navigator.onLine) {
+              // Stale or expired token: clear session cleanly so login screen appears instead of empty lists
+              sessionStorage.removeItem('aotuc_session_active');
+              sessionStorage.removeItem('aotuc_user');
+              sessionStorage.removeItem('aotuc_auth_token');
+              localStorage.removeItem('aotuc_auth_token');
+              localStorage.removeItem('aotuc_user');
+              setIsAuthenticated(false);
+              setUser(null);
+              return null;
+            }
+            return res.ok ? res.json() : null;
+          })
           .then((body) => {
             const apiUser = body?.data?.user || body?.data;
             if (apiUser && apiUser.id) {
@@ -143,6 +156,8 @@ export const App: React.FC = () => {
                   phoneNumber: apiUser.phoneNumber || prev.phoneNumber,
                   jobTitle: apiUser.jobTitle || prev.jobTitle,
                   avatarUrl: apiUser.avatarUrl ?? prev.avatarUrl ?? null,
+                  communeId: apiUser.communeId ?? prev.communeId ?? null,
+                  communeName: apiUser.commune?.name || prev.communeName,
                 };
                 sessionStorage.setItem('aotuc_user', JSON.stringify(updated));
                 if (localStorage.getItem('aotuc_user')) {

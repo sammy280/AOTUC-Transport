@@ -21,7 +21,7 @@ async function resolveCommuneId(rawCommune, fallbackCommuneId = null) {
   }
   if (!rawCommune) return fallbackCommuneId || null;
   const trimmed = String(rawCommune).trim();
-  if (!trimmed) return fallbackCommuneId || null;
+  if (!trimmed || trimmed.toUpperCase() === 'ALL') return fallbackCommuneId || null;
   if (UUID_REGEX.test(trimmed)) return trimmed;
 
   const upper = trimmed.toUpperCase();
@@ -41,6 +41,32 @@ async function resolveCommuneId(rawCommune, fallbackCommuneId = null) {
   });
 
   return found ? found.id : fallbackCommuneId || null;
+}
+
+function isGlobalRegistrationAuthority(actorUser) {
+  const roles = actorUser?.roles || [];
+  return roles.includes('SUPER_ADMIN') || roles.includes('DIRECTOR') || roles.includes('IT');
+}
+
+function assertRegistrationScope(actorUser, entityCommuneId, entityLabel = 'dossier') {
+  if (isGlobalRegistrationAuthority(actorUser)) return;
+  if (actorUser?.communeId && entityCommuneId && actorUser.communeId !== entityCommuneId) {
+    throw new AppError(
+      `Accès refusé. Ce ${entityLabel} relève d une autre commune.`,
+      403,
+      'FORBIDDEN_COMMUNE_SCOPE'
+    );
+  }
+}
+
+function mapEntityStatusFilter(rawStatus, isVehicle = false) {
+  if (!rawStatus || rawStatus === 'ALL') return null;
+  const s = String(rawStatus).trim().toUpperCase();
+  if (s === 'VALIDE') return 'ACTIF';
+  if (s === 'SOUMIS_NIVEAU2' || s === 'EN_ATTENTE_NIVEAU3') return 'EN_ATTENTE_VALIDATION';
+  if (s === 'RETOURNE_POUR_CORRECTION') return 'BROUILLON';
+  if (s === 'REJETE') return { in: isVehicle ? ['SUSPENDU', 'INACTIF'] : ['INACTIF', 'SUSPENDU'] };
+  return s;
 }
 
 const DOC_CATEGORY_LABELS = {
@@ -778,22 +804,28 @@ export class RegistrationService {
   /**
    * List Drivers with Pagination and Commune Scope
    */
-  static async listDrivers({ page = 1, limit = 20, search = '', communeId = null }, actorUser) {
-    const skip = (page - 1) * limit;
+  static async listDrivers({ page = 1, limit = 20, search = '', communeId = null, status = null }, actorUser) {
+    const safePage = Math.max(1, Number(page) || 1);
+    const safeLimit = Math.min(200, Math.max(1, Number(limit) || 20));
+    const skip = (safePage - 1) * safeLimit;
     let filterCommuneId = undefined;
-    const hasExplicitFilter = Boolean(communeId);
-    if (communeId) {
+    const isGlobal = isGlobalRegistrationAuthority(actorUser);
+    const hasExplicitFilter = Boolean(communeId && String(communeId).toUpperCase() !== 'ALL');
+    if (hasExplicitFilter) {
       filterCommuneId = await resolveCommuneId(communeId);
     }
-    if (actorUser.communeId) {
+    if (!isGlobal && actorUser.communeId) {
       filterCommuneId = actorUser.communeId;
     }
 
+    const mappedStatus = mapEntityStatusFilter(status, false);
+
     const where = {
+      ...(mappedStatus ? { status: mappedStatus } : {}),
       ...(filterCommuneId
         ? {
             person:
-              hasExplicitFilter && !actorUser.communeId
+              hasExplicitFilter && (!actorUser.communeId || isGlobal)
                 ? { communeId: filterCommuneId }
                 : {
                     OR: [
@@ -822,7 +854,7 @@ export class RegistrationService {
       prisma.driver.findMany({
         where,
         skip,
-        take: limit,
+        take: safeLimit,
         include: {
           person: {
             include: {
@@ -910,10 +942,10 @@ export class RegistrationService {
     return {
       items,
       pagination: {
-        page,
-        limit,
+        page: safePage,
+        limit: safeLimit,
         total,
-        totalPages: Math.ceil(total / limit),
+        totalPages: Math.max(1, Math.ceil(total / safeLimit)),
       },
     };
   }
@@ -1054,21 +1086,27 @@ export class RegistrationService {
   /**
    * List Vehicles with Pagination and Scope
    */
-  static async listVehicles({ page = 1, limit = 20, search = '', communeId = null }, actorUser) {
-    const skip = (page - 1) * limit;
+  static async listVehicles({ page = 1, limit = 20, search = '', communeId = null, status = null }, actorUser) {
+    const safePage = Math.max(1, Number(page) || 1);
+    const safeLimit = Math.min(200, Math.max(1, Number(limit) || 20));
+    const skip = (safePage - 1) * safeLimit;
     let filterCommuneId = undefined;
-    const hasExplicitFilter = Boolean(communeId);
-    if (communeId) {
+    const isGlobal = isGlobalRegistrationAuthority(actorUser);
+    const hasExplicitFilter = Boolean(communeId && String(communeId).toUpperCase() !== 'ALL');
+    if (hasExplicitFilter) {
       filterCommuneId = await resolveCommuneId(communeId);
     }
-    if (actorUser.communeId) {
+    if (!isGlobal && actorUser.communeId) {
       filterCommuneId = actorUser.communeId;
     }
 
+    const mappedStatus = mapEntityStatusFilter(status, true);
+
     const where = {
+      ...(mappedStatus ? { status: mappedStatus } : {}),
       ...(filterCommuneId
         ? {
-            ...(hasExplicitFilter && !actorUser.communeId
+            ...(hasExplicitFilter && (!actorUser.communeId || isGlobal)
               ? { owner: { person: { communeId: filterCommuneId } } }
               : {
                   OR: [
@@ -1088,6 +1126,8 @@ export class RegistrationService {
               { aotucLicenseNumber: { contains: search, mode: 'insensitive' } },
               { make: { contains: search, mode: 'insensitive' } },
               { model: { contains: search, mode: 'insensitive' } },
+              { owner: { person: { firstName: { contains: search, mode: 'insensitive' } } } },
+              { owner: { person: { lastName: { contains: search, mode: 'insensitive' } } } },
             ],
           }
         : {}),
@@ -1097,7 +1137,7 @@ export class RegistrationService {
       prisma.vehicle.findMany({
         where,
         skip,
-        take: limit,
+        take: safeLimit,
         include: {
           owner: { include: { person: { include: { commune: true } } } },
           documents: {
@@ -1184,10 +1224,10 @@ export class RegistrationService {
     return {
       items,
       pagination: {
-        page,
-        limit,
+        page: safePage,
+        limit: safeLimit,
         total,
-        totalPages: Math.ceil(total / limit),
+        totalPages: Math.max(1, Math.ceil(total / safeLimit)),
       },
     };
   }
@@ -1278,16 +1318,19 @@ export class RegistrationService {
   }
 
   /**
-   * Update an existing Driver record (including union affiliation)
+   * Update / correct an existing Driver dossier (identity, license, contact, commune, union).
+   * Never allows direct operational status bypass; records full field diff in AuditLog.
    */
   static async updateDriver(id, data, actorUser) {
     const existing = await prisma.driver.findUnique({
       where: { id },
-      include: { person: true, union: true },
+      include: { person: { include: { commune: true } }, union: true },
     });
     if (!existing) {
       throw new AppError('Conducteur introuvable.', 404, 'DRIVER_NOT_FOUND');
     }
+
+    assertRegistrationScope(actorUser, existing.person?.communeId, 'dossier conducteur');
 
     if (data.unionId) {
       const unionExists = await prisma.transportUnion.findUnique({ where: { id: data.unionId } });
@@ -1296,20 +1339,109 @@ export class RegistrationService {
       }
     }
 
-    const driverUpdate = {};
-    if (data.unionId !== undefined) driverUpdate.unionId = data.unionId || null;
-    if (data.licenseCategory !== undefined) driverUpdate.licenseCategory = data.licenseCategory;
-    if (data.transportSector !== undefined) {
-      const matched = data.transportSector ? matchTransportSector(data.transportSector) : null;
-      driverUpdate.transportSector = matched ? matched.code : null;
+    let resolvedCommuneId = undefined;
+    if (data.communeId !== undefined || data.commune !== undefined) {
+      resolvedCommuneId = await resolveCommuneId(data.commune || data.communeId);
+      if (
+        !isGlobalRegistrationAuthority(actorUser) &&
+        actorUser?.communeId &&
+        resolvedCommuneId &&
+        resolvedCommuneId !== actorUser.communeId
+      ) {
+        throw new AppError(
+          'Accès refusé. Vous ne pouvez pas transférer ce dossier vers une autre commune.',
+          403,
+          'FORBIDDEN_COMMUNE_SCOPE'
+        );
+      }
     }
-    if (data.licenseExpirationDate !== undefined) driverUpdate.licenseExpirationDate = new Date(data.licenseExpirationDate);
-    if (data.emergencyContactName !== undefined) driverUpdate.emergencyContactName = data.emergencyContactName ? data.emergencyContactName.trim() : null;
-    if (data.emergencyContactPhone !== undefined) driverUpdate.emergencyContactPhone = data.emergencyContactPhone ? normalizeGuineanPhone(data.emergencyContactPhone) : null;
-    if (data.emergencyContactRelation !== undefined) driverUpdate.emergencyContactRelation = data.emergencyContactRelation ? data.emergencyContactRelation.trim() : null;
 
     const personUpdate = {};
-    if (data.address !== undefined) personUpdate.address = data.address ? data.address.trim() : null;
+    const driverUpdate = {};
+    const previousValues = {};
+    const newValues = {};
+
+    const track = (key, prevVal, nextVal, targetObj, targetField = key) => {
+      if (nextVal !== undefined && String(prevVal ?? '') !== String(nextVal ?? '')) {
+        previousValues[key] = prevVal ?? null;
+        newValues[key] = nextVal ?? null;
+        targetObj[targetField] = nextVal;
+      } else if (nextVal !== undefined) {
+        targetObj[targetField] = nextVal;
+      }
+    };
+
+    if (data.firstName !== undefined) {
+      track('firstName', existing.person?.firstName, data.firstName.trim(), personUpdate);
+    }
+    if (data.lastName !== undefined) {
+      track('lastName', existing.person?.lastName, data.lastName.trim(), personUpdate);
+    }
+    if (data.email !== undefined) {
+      const cleanEmail = data.email ? data.email.trim() : null;
+      track('email', existing.person?.email, cleanEmail, personUpdate);
+    }
+    if (data.address !== undefined) {
+      const cleanAddress = data.address ? data.address.trim() : null;
+      track('address', existing.person?.address, cleanAddress, personUpdate);
+    }
+    if (data.phoneNumber !== undefined) {
+      const cleanPhone = normalizeGuineanPhone(data.phoneNumber);
+      if (cleanPhone !== existing.person?.phoneNumber) {
+        const phoneDup = await prisma.person.findFirst({
+          where: { phoneNumber: cleanPhone, id: { not: existing.personId } },
+        });
+        if (phoneDup) {
+          throw new AppError('Ce numéro de téléphone est déjà associé à une autre personne.', 409, 'DUPLICATE_PHONE');
+        }
+      }
+      track('phoneNumber', existing.person?.phoneNumber, cleanPhone, personUpdate);
+    }
+    if (resolvedCommuneId !== undefined && resolvedCommuneId) {
+      track('communeId', existing.person?.communeId, resolvedCommuneId, personUpdate);
+    }
+
+    if (data.unionId !== undefined) {
+      track('unionId', existing.unionId, data.unionId || null, driverUpdate);
+    }
+    if (data.drivingLicenseNumber !== undefined) {
+      const cleanLic = data.drivingLicenseNumber.trim().toUpperCase();
+      if (cleanLic !== existing.drivingLicenseNumber) {
+        const licDup = await prisma.driver.findFirst({
+          where: { drivingLicenseNumber: cleanLic, id: { not: id } },
+        });
+        if (licDup) {
+          throw new AppError('Ce numéro de permis de conduire est déjà attribué à un autre conducteur.', 409, 'DUPLICATE_LICENSE');
+        }
+      }
+      track('drivingLicenseNumber', existing.drivingLicenseNumber, cleanLic, driverUpdate);
+    }
+    if (data.licenseCategory !== undefined) {
+      track('licenseCategory', existing.licenseCategory, data.licenseCategory, driverUpdate);
+    }
+    if (data.transportSector !== undefined) {
+      const matched = data.transportSector ? matchTransportSector(data.transportSector) : null;
+      track('transportSector', existing.transportSector, matched ? matched.code : null, driverUpdate);
+    }
+    if (data.licenseExpirationDate !== undefined) {
+      const nextExp = new Date(data.licenseExpirationDate);
+      track('licenseExpirationDate', existing.licenseExpirationDate?.toISOString?.() || null, nextExp.toISOString(), driverUpdate);
+      driverUpdate.licenseExpirationDate = nextExp;
+    }
+    if (data.emergencyContactName !== undefined) {
+      track('emergencyContactName', existing.emergencyContactName, data.emergencyContactName ? data.emergencyContactName.trim() : null, driverUpdate);
+    }
+    if (data.emergencyContactPhone !== undefined) {
+      const cleanEmg = data.emergencyContactPhone ? normalizeGuineanPhone(data.emergencyContactPhone) : null;
+      const effectivePhone = personUpdate.phoneNumber || existing.person?.phoneNumber;
+      if (cleanEmg && effectivePhone && cleanEmg === effectivePhone) {
+        throw new AppError("Le numéro d'urgence doit être différent du numéro de téléphone principal.", 400, 'SAME_EMERGENCY_PHONE');
+      }
+      track('emergencyContactPhone', existing.emergencyContactPhone, cleanEmg, driverUpdate);
+    }
+    if (data.emergencyContactRelation !== undefined) {
+      track('emergencyContactRelation', existing.emergencyContactRelation, data.emergencyContactRelation ? data.emergencyContactRelation.trim() : null, driverUpdate);
+    }
 
     const updated = await prisma.$transaction(async (tx) => {
       if (Object.keys(personUpdate).length > 0) {
@@ -1318,11 +1450,40 @@ export class RegistrationService {
           data: personUpdate,
         });
       }
+      if (personUpdate.communeId && tx.validationRequest) {
+        await tx.validationRequest.updateMany({
+          where: {
+            targetEntityId: id,
+            entityType: 'DRIVER_ENROLMENT',
+            currentStatus: { in: ['BROUILLON', 'SOUMIS_NIVEAU2', 'EN_ATTENTE_NIVEAU3', 'RETOURNE_POUR_CORRECTION'] },
+          },
+          data: { communeId: personUpdate.communeId },
+        });
+      }
       return tx.driver.update({
         where: { id },
         data: driverUpdate,
         include: {
-          person: { include: { commune: true, documents: true } },
+          person: {
+            include: {
+              commune: true,
+              documents: {
+                select: {
+                  id: true,
+                  fileName: true,
+                  originalName: true,
+                  mimeType: true,
+                  fileSizeBytes: true,
+                  fileHashSha256: true,
+                  category: true,
+                  uploadedByUserId: true,
+                  personId: true,
+                  vehicleId: true,
+                  createdAt: true,
+                },
+              },
+            },
+          },
           union: true,
         },
       });
@@ -1332,11 +1493,12 @@ export class RegistrationService {
       await prisma.auditLog.create({
         data: {
           actorId: actorUser.id,
-          action: 'DRIVER_UPDATED',
+          action: Object.keys(newValues).length > 0 ? 'DRIVER_CORRECTED' : 'DRIVER_UPDATED',
           targetModule: 'REGISTRATION',
           targetRecordId: id,
-          previousValues: { unionId: existing.unionId },
-          newValues: driverUpdate,
+          previousValues,
+          newValues,
+          reason: data.correctionReason ? data.correctionReason.trim() : null,
         },
       });
     } catch (_) {}
@@ -1345,16 +1507,18 @@ export class RegistrationService {
   }
 
   /**
-   * Update an existing Owner record (including union affiliation)
+   * Update / correct an existing Owner dossier (including person fields & union affiliation)
    */
   static async updateOwner(id, data, actorUser) {
     const existing = await prisma.owner.findUnique({
       where: { id },
-      include: { person: true, union: true },
+      include: { person: { include: { commune: true } }, union: true },
     });
     if (!existing) {
       throw new AppError('Propriétaire introuvable.', 404, 'OWNER_NOT_FOUND');
     }
+
+    assertRegistrationScope(actorUser, existing.person?.communeId, 'dossier propriétaire');
 
     if (data.unionId) {
       const unionExists = await prisma.transportUnion.findUnique({ where: { id: data.unionId } });
@@ -1363,14 +1527,56 @@ export class RegistrationService {
       }
     }
 
-    const ownerUpdate = {};
-    if (data.unionId !== undefined) ownerUpdate.unionId = data.unionId || null;
-    if (data.ownerType !== undefined) ownerUpdate.ownerType = data.ownerType;
-    if (data.businessName !== undefined) ownerUpdate.businessName = data.businessName ? data.businessName.trim() : null;
-    if (data.taxNumber !== undefined) ownerUpdate.taxNumber = data.taxNumber ? data.taxNumber.trim() : null;
+    let resolvedCommuneId = undefined;
+    if (data.communeId !== undefined || data.commune !== undefined) {
+      resolvedCommuneId = await resolveCommuneId(data.commune || data.communeId);
+      if (
+        !isGlobalRegistrationAuthority(actorUser) &&
+        actorUser?.communeId &&
+        resolvedCommuneId &&
+        resolvedCommuneId !== actorUser.communeId
+      ) {
+        throw new AppError(
+          'Accès refusé. Vous ne pouvez pas transférer ce dossier vers une autre commune.',
+          403,
+          'FORBIDDEN_COMMUNE_SCOPE'
+        );
+      }
+    }
 
+    const ownerUpdate = {};
     const personUpdate = {};
-    if (data.address !== undefined) personUpdate.address = data.address ? data.address.trim() : null;
+    const previousValues = {};
+    const newValues = {};
+
+    const track = (key, prevVal, nextVal, targetObj, targetField = key) => {
+      if (nextVal !== undefined && String(prevVal ?? '') !== String(nextVal ?? '')) {
+        previousValues[key] = prevVal ?? null;
+        newValues[key] = nextVal ?? null;
+        targetObj[targetField] = nextVal;
+      } else if (nextVal !== undefined) {
+        targetObj[targetField] = nextVal;
+      }
+    };
+
+    if (data.firstName !== undefined) track('firstName', existing.person?.firstName, data.firstName.trim(), personUpdate);
+    if (data.lastName !== undefined) track('lastName', existing.person?.lastName, data.lastName.trim(), personUpdate);
+    if (data.email !== undefined) track('email', existing.person?.email, data.email ? data.email.trim() : null, personUpdate);
+    if (data.address !== undefined) track('address', existing.person?.address, data.address ? data.address.trim() : null, personUpdate);
+    if (data.phoneNumber !== undefined) {
+      const cleanPhone = normalizeGuineanPhone(data.phoneNumber);
+      if (cleanPhone !== existing.person?.phoneNumber) {
+        const dup = await prisma.person.findFirst({ where: { phoneNumber: cleanPhone, id: { not: existing.personId } } });
+        if (dup) throw new AppError('Ce numéro de téléphone est déjà attribué.', 409, 'DUPLICATE_PHONE');
+      }
+      track('phoneNumber', existing.person?.phoneNumber, cleanPhone, personUpdate);
+    }
+    if (resolvedCommuneId) track('communeId', existing.person?.communeId, resolvedCommuneId, personUpdate);
+
+    if (data.unionId !== undefined) track('unionId', existing.unionId, data.unionId || null, ownerUpdate);
+    if (data.ownerType !== undefined) track('ownerType', existing.ownerType, data.ownerType, ownerUpdate);
+    if (data.businessName !== undefined) track('businessName', existing.businessName, data.businessName ? data.businessName.trim() : null, ownerUpdate);
+    if (data.taxNumber !== undefined) track('taxNumber', existing.taxNumber, data.taxNumber ? data.taxNumber.trim() : null, ownerUpdate);
 
     const updated = await prisma.$transaction(async (tx) => {
       if (Object.keys(personUpdate).length > 0) {
@@ -1394,11 +1600,197 @@ export class RegistrationService {
       await prisma.auditLog.create({
         data: {
           actorId: actorUser.id,
-          action: 'OWNER_UPDATED',
+          action: Object.keys(newValues).length > 0 ? 'OWNER_CORRECTED' : 'OWNER_UPDATED',
           targetModule: 'REGISTRATION',
           targetRecordId: id,
-          previousValues: { unionId: existing.unionId },
-          newValues: ownerUpdate,
+          previousValues,
+          newValues,
+          reason: data.correctionReason ? data.correctionReason.trim() : null,
+        },
+      });
+    } catch (_) {}
+
+    return updated;
+  }
+
+  /**
+   * Update / correct an existing Vehicle dossier (plate, registration card, VIN, ATR, attributes, driver, commune).
+   * Never allows bypassing operational status or overriding generated AOTUC license numbers.
+   */
+  static async updateVehicle(id, data, actorUser) {
+    const existing = await prisma.vehicle.findUnique({
+      where: { id },
+      include: {
+        owner: { include: { person: { include: { commune: true } } } },
+        assignments: { where: { isActive: true } },
+      },
+    });
+    if (!existing) {
+      throw new AppError('Véhicule introuvable.', 404, 'VEHICLE_NOT_FOUND');
+    }
+
+    assertRegistrationScope(actorUser, existing.owner?.person?.communeId, 'dossier véhicule');
+
+    let resolvedCommuneId = undefined;
+    if (data.communeId !== undefined || data.commune !== undefined) {
+      resolvedCommuneId = await resolveCommuneId(data.commune || data.communeId);
+      if (
+        !isGlobalRegistrationAuthority(actorUser) &&
+        actorUser?.communeId &&
+        resolvedCommuneId &&
+        resolvedCommuneId !== actorUser.communeId
+      ) {
+        throw new AppError(
+          'Accès refusé. Vous ne pouvez pas transférer ce véhicule vers une autre commune.',
+          403,
+          'FORBIDDEN_COMMUNE_SCOPE'
+        );
+      }
+    }
+
+    const vehicleUpdate = {};
+    const previousValues = {};
+    const newValues = {};
+
+    const track = (key, prevVal, nextVal) => {
+      if (nextVal !== undefined && String(prevVal ?? '') !== String(nextVal ?? '')) {
+        previousValues[key] = prevVal ?? null;
+        newValues[key] = nextVal ?? null;
+        vehicleUpdate[key] = nextVal;
+      } else if (nextVal !== undefined) {
+        vehicleUpdate[key] = nextVal;
+      }
+    };
+
+    if (data.plateNumber !== undefined) {
+      const cleanedPlate = data.plateNumber.trim().toUpperCase();
+      if (cleanedPlate !== existing.plateNumber) {
+        const dup = await prisma.vehicle.findFirst({ where: { plateNumber: cleanedPlate, id: { not: id } } });
+        if (dup) throw new AppError('Ce numéro d immatriculation est déjà attribué à un autre véhicule.', 409, 'DUPLICATE_PLATE');
+      }
+      track('plateNumber', existing.plateNumber, cleanedPlate);
+    }
+
+    if (data.chassisVin !== undefined) {
+      const cleanedVin = data.chassisVin.trim().toUpperCase();
+      if (cleanedVin !== existing.chassisVin) {
+        const dup = await prisma.vehicle.findFirst({ where: { chassisVin: cleanedVin, id: { not: id } } });
+        if (dup) throw new AppError('Ce numéro de châssis (VIN) est déjà attribué à un autre véhicule.', 409, 'DUPLICATE_VIN');
+      }
+      track('chassisVin', existing.chassisVin, cleanedVin);
+    }
+
+    if (data.atrNumber !== undefined) {
+      const cleanedAtr = data.atrNumber.trim().toUpperCase();
+      if (cleanedAtr !== existing.atrNumber) {
+        const dup = await prisma.vehicle.findFirst({ where: { atrNumber: cleanedAtr, id: { not: id } } });
+        if (dup) throw new AppError('Ce numéro ATR est déjà attribué à un autre véhicule.', 409, 'DUPLICATE_ATR');
+      }
+      track('atrNumber', existing.atrNumber, cleanedAtr);
+    }
+
+    if (data.registrationCardNumber !== undefined) {
+      track('registrationCardNumber', existing.registrationCardNumber, data.registrationCardNumber.trim().toUpperCase());
+    }
+    if (data.vehicleType !== undefined) track('vehicleType', existing.vehicleType, data.vehicleType);
+    if (data.make !== undefined) track('make', existing.make, data.make.trim());
+    if (data.model !== undefined) track('model', existing.model, data.model.trim());
+    if (data.year !== undefined) track('year', existing.year, data.year ?? null);
+    if (data.seatingCapacity !== undefined) track('seatingCapacity', existing.seatingCapacity, data.seatingCapacity ?? null);
+
+    if (data.driverId !== undefined && data.driverId) {
+      const driverExists = await prisma.driver.findUnique({ where: { id: data.driverId } });
+      if (!driverExists) {
+        throw new AppError('Chauffeur titulaire spécifié introuvable.', 404, 'DRIVER_NOT_FOUND');
+      }
+    }
+
+    const existingActiveDriverId = existing.assignments?.[0]?.driverId || null;
+    const driverChanged =
+      data.driverId !== undefined && String(data.driverId || '') !== String(existingActiveDriverId || '');
+    if (driverChanged) {
+      previousValues.driverId = existingActiveDriverId;
+      newValues.driverId = data.driverId || null;
+    }
+    if (resolvedCommuneId && resolvedCommuneId !== existing.owner?.person?.communeId) {
+      previousValues.communeId = existing.owner?.person?.communeId || null;
+      newValues.communeId = resolvedCommuneId;
+    }
+
+    const updated = await prisma.$transaction(async (tx) => {
+      if (resolvedCommuneId && existing.owner?.personId) {
+        await tx.person.update({
+          where: { id: existing.owner.personId },
+          data: { communeId: resolvedCommuneId },
+        });
+        if (tx.validationRequest) {
+          await tx.validationRequest.updateMany({
+            where: {
+              targetEntityId: id,
+              entityType: 'VEHICLE_ENROLMENT',
+              currentStatus: { in: ['BROUILLON', 'SOUMIS_NIVEAU2', 'EN_ATTENTE_NIVEAU3', 'RETOURNE_POUR_CORRECTION'] },
+            },
+            data: { communeId: resolvedCommuneId },
+          });
+        }
+      }
+
+      if (driverChanged) {
+        await tx.vehicleAssignment.updateMany({
+          where: { vehicleId: id, isActive: true },
+          data: { isActive: false, unassignedAt: new Date() },
+        });
+        if (data.driverId) {
+          await tx.vehicleAssignment.create({
+            data: {
+              vehicleId: id,
+              driverId: data.driverId,
+              transportLineId: data.transportLineId || existing.assignments?.[0]?.transportLineId || null,
+              assignedByUserId: actorUser.id,
+              isActive: true,
+            },
+          });
+        }
+      }
+
+      return tx.vehicle.update({
+        where: { id },
+        data: vehicleUpdate,
+        include: {
+          owner: { include: { person: { include: { commune: true } } } },
+          documents: {
+            select: {
+              id: true,
+              fileName: true,
+              originalName: true,
+              mimeType: true,
+              fileSizeBytes: true,
+              fileHashSha256: true,
+              category: true,
+              uploadedByUserId: true,
+              personId: true,
+              vehicleId: true,
+              createdAt: true,
+            },
+          },
+          assignments: {
+            where: { isActive: true },
+            include: { driver: { include: { person: true } }, transportLine: true },
+          },
+        },
+      });
+    });
+
+    try {
+      await prisma.auditLog.create({
+        data: {
+          actorId: actorUser.id,
+          action: Object.keys(newValues).length > 0 ? 'VEHICLE_CORRECTED' : 'VEHICLE_UPDATED',
+          targetModule: 'REGISTRATION',
+          targetRecordId: id,
+          previousValues,
+          newValues,
+          reason: data.correctionReason ? data.correctionReason.trim() : null,
         },
       });
     } catch (_) {}

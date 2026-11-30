@@ -12,8 +12,18 @@ import {
   RefreshCw,
   UserCheck,
   ExternalLink,
+  Search,
+  Edit3,
+  Eye,
+  Download,
+  ChevronLeft,
+  ChevronRight,
+  X,
 } from 'lucide-react';
 import { buildApiUrl, getStoredAuthToken } from '../../utils/api';
+import { CONAKRY_COMMUNES } from '../../config/communes';
+import { AOTUC_CHAUFFEUR_CATEGORIES } from '../../utils/sectorColors';
+import { hasRolePermission, PERMISSIONS } from '../../utils/permissions';
 
 interface ValidationQueueProps {
   currentUser: UserContext;
@@ -23,6 +33,18 @@ export const ValidationQueue: React.FC<ValidationQueueProps> = ({ currentUser })
   const [items, setItems] = useState<ValidationItem[]>([]);
   const [selectedItem, setSelectedItem] = useState<ValidationItem | null>(null);
   const [filterStatus, setFilterStatus] = useState<string>('ALL');
+  const [filterEntityType, setFilterEntityType] = useState<string>('ALL');
+  const [filterCommune, setFilterCommune] = useState<string>('ALL');
+  const [searchInput, setSearchInput] = useState<string>('');
+  const [appliedSearch, setAppliedSearch] = useState<string>('');
+  const [page, setPage] = useState<number>(1);
+  const [pagination, setPagination] = useState<{ page: number; limit: number; total: number; totalPages: number }>({
+    page: 1,
+    limit: 25,
+    total: 0,
+    totalPages: 1,
+  });
+  const [summary, setSummary] = useState<Record<string, number>>({});
   const [isLoading, setIsLoading] = useState<boolean>(true);
   const [isSubmitting, setIsSubmitting] = useState<boolean>(false);
   const [feedbackMessage, setFeedbackMessage] = useState<{
@@ -40,20 +62,46 @@ export const ValidationQueue: React.FC<ValidationQueueProps> = ({ currentUser })
   const [returnComment, setReturnComment] = useState<string>('');
   const [returnError, setReturnError] = useState<string | null>(null);
 
+  // Authenticated Document Preview Modal State
+  const [previewDoc, setPreviewDoc] = useState<{
+    label: string;
+    mimeType: string;
+    blobUrl: string | null;
+    loading: boolean;
+    error: string | null;
+  } | null>(null);
+
+  // Correction / Edit Modal State (Authorized Roles Only - never bypasses validation)
+  const [isEditModalOpen, setIsEditModalOpen] = useState<boolean>(false);
+  const [editError, setEditError] = useState<string | null>(null);
+  const [editForm, setEditForm] = useState<Record<string, string>>({});
+
   // Helper to reliably extract status regardless of status vs currentStatus property
   const getItemStatus = (item: ValidationItem | null | undefined): ValidationStatus => {
     if (!item) return 'SOUMIS_NIVEAU2';
     return item.status || (item as any).currentStatus || 'SOUMIS_NIVEAU2';
   };
 
-  // Role Checks: Chef des Agents vs Director
+  // Role Checks: Chef des Agents vs Director vs Super Admin
   const isDirector = currentUser.role === 'DIRECTOR';
+  const isSuperAdmin = currentUser.role === 'SUPER_ADMIN';
+  const isGlobalAuthority = isDirector || isSuperAdmin || currentUser.role === 'IT';
   const isChefAgents =
-    !isDirector &&
+    !isGlobalAuthority &&
     (currentUser.role === 'CHEF_SERVICE' ||
       (currentUser as any).roles?.includes('CHEF_SERVICE') ||
       Boolean(currentUser.jobTitle && currentUser.jobTitle.toLowerCase().includes('chef')));
   const isAgentTerrain = currentUser.role === 'AGENT_TERRAIN';
+  const canCorrectDossier = hasRolePermission(currentUser.role, PERMISSIONS.DRIVERS_UPDATE);
+
+  // Debounce search input cleanly
+  useEffect(() => {
+    const timer = setTimeout(() => {
+      setPage(1);
+      setAppliedSearch(searchInput.trim());
+    }, 250);
+    return () => clearTimeout(timer);
+  }, [searchInput]);
 
   // Fetch validation requests from the backend
   const fetchRequests = useCallback(async () => {
@@ -67,12 +115,23 @@ export const ValidationQueue: React.FC<ValidationQueueProps> = ({ currentUser })
         headers['Authorization'] = `Bearer ${token}`;
       }
 
-      const params = new URLSearchParams({ limit: '100' });
+      const params = new URLSearchParams({
+        page: String(page),
+        limit: '25',
+      });
       if (filterStatus !== 'ALL') {
         params.append('status', filterStatus);
       }
+      if (filterEntityType !== 'ALL') {
+        params.append('entityType', filterEntityType);
+      }
+      if (appliedSearch) {
+        params.append('search', appliedSearch);
+      }
       if (isChefAgents && currentUser.communeId) {
         params.append('communeId', currentUser.communeId);
+      } else if (isGlobalAuthority && filterCommune !== 'ALL') {
+        params.append('communeId', filterCommune);
       }
 
       const res = await fetch(buildApiUrl(`/api/v1/validation/requests?${params.toString()}`), {
@@ -80,7 +139,8 @@ export const ValidationQueue: React.FC<ValidationQueueProps> = ({ currentUser })
       });
 
       if (!res.ok) {
-        throw new Error('Erreur lors du chargement des dossiers de validation.');
+        const errBody = await res.json().catch(() => ({}));
+        throw new Error(errBody?.message || 'Erreur lors du chargement des dossiers de validation.');
       }
 
       const payload = await res.json();
@@ -94,16 +154,20 @@ export const ValidationQueue: React.FC<ValidationQueueProps> = ({ currentUser })
         };
       });
       setItems(fetchedItems);
-
-      // Keep current selection fresh if already selected
-      if (selectedItem) {
-        const refreshed = fetchedItems.find((i) => i.id === selectedItem.id);
-        if (refreshed) setSelectedItem(refreshed);
-      } else if (fetchedItems.length > 0) {
-        setSelectedItem(fetchedItems[0]);
-      } else {
-        setSelectedItem(null);
+      if (payload.data?.pagination) {
+        setPagination(payload.data.pagination);
       }
+      if (payload.data?.summary) {
+        setSummary(payload.data.summary);
+      }
+
+      setSelectedItem((prevSelected) => {
+        if (prevSelected) {
+          const refreshed = fetchedItems.find((i) => i.id === prevSelected.id);
+          if (refreshed) return refreshed;
+        }
+        return fetchedItems.length > 0 ? fetchedItems[0] : null;
+      });
     } catch (err: any) {
       setFeedbackMessage({
         type: 'error',
@@ -112,11 +176,187 @@ export const ValidationQueue: React.FC<ValidationQueueProps> = ({ currentUser })
     } finally {
       setIsLoading(false);
     }
-  }, [filterStatus, isChefAgents, currentUser.communeId, selectedItem?.id]);
+  }, [filterStatus, filterEntityType, filterCommune, appliedSearch, page, isChefAgents, isGlobalAuthority, currentUser.communeId]);
 
   useEffect(() => {
     fetchRequests();
-  }, [filterStatus]);
+  }, [fetchRequests]);
+
+  // Authenticated Document Preview / Download (fixes HTTP 401 on direct <a href>)
+  const handleCloseDocPreview = () => {
+    if (previewDoc?.blobUrl) {
+      URL.revokeObjectURL(previewDoc.blobUrl);
+    }
+    setPreviewDoc(null);
+  };
+
+  const handleOpenDocument = async (doc: { label: string; url: string; mimeType?: string }) => {
+    if (!doc?.url || doc.url === '#') return;
+    if (previewDoc?.blobUrl) {
+      URL.revokeObjectURL(previewDoc.blobUrl);
+    }
+
+    setPreviewDoc({
+      label: doc.label,
+      mimeType: doc.mimeType || 'image/jpeg',
+      blobUrl: null,
+      loading: true,
+      error: null,
+    });
+
+    try {
+      const token = getStoredAuthToken();
+      if (!token) {
+        throw new Error('Jeton d authentification absent. Veuillez vous reconnecter.');
+      }
+      const res = await fetch(buildApiUrl(doc.url), {
+        headers: { Authorization: `Bearer ${token}` },
+      });
+      if (!res.ok) {
+        const errBody = await res.json().catch(() => ({}));
+        if (res.status === 404) {
+          throw new Error(errBody?.message || 'Ce document n est plus disponible sur le serveur de stockage.');
+        }
+        throw new Error(errBody?.message || `Impossible d ouvrir le document (HTTP ${res.status}).`);
+      }
+      const blob = await res.blob();
+      const contentType = res.headers.get('content-type') || blob.type || doc.mimeType || 'image/jpeg';
+      const blobUrl = URL.createObjectURL(blob);
+      setPreviewDoc({
+        label: doc.label,
+        mimeType: contentType,
+        blobUrl,
+        loading: false,
+        error: null,
+      });
+    } catch (err: any) {
+      setPreviewDoc({
+        label: doc.label,
+        mimeType: doc.mimeType || 'image/jpeg',
+        blobUrl: null,
+        loading: false,
+        error: err?.message || 'Erreur lors du chargement de la pièce justificative.',
+      });
+    }
+  };
+
+  // Open Correction Modal for Driver or Vehicle inside ValidationQueue
+  const handleOpenEditModal = () => {
+    if (!selectedItem || !(selectedItem as any).targetEntity) return;
+    const entity = (selectedItem as any).targetEntity;
+    setEditError(null);
+
+    if (selectedItem.entityType === 'DRIVER_ENROLMENT') {
+      setEditForm({
+        firstName: entity.person?.firstName || '',
+        lastName: entity.person?.lastName || '',
+        phoneNumber: entity.person?.phoneNumber || '',
+        commune: entity.person?.commune?.name || selectedItem.communeName || 'Matoto',
+        drivingLicenseNumber: entity.drivingLicenseNumber || '',
+        licenseCategory: entity.licenseCategory || 'B',
+        transportSector: entity.transportSector || '',
+        licenseExpirationDate: entity.licenseExpirationDate ? String(entity.licenseExpirationDate).slice(0, 10) : '',
+        emergencyContactName: entity.emergencyContactName || '',
+        emergencyContactPhone: entity.emergencyContactPhone || '',
+        emergencyContactRelation: entity.emergencyContactRelation || '',
+        address: entity.person?.address || '',
+        correctionReason: '',
+      });
+      setIsEditModalOpen(true);
+    } else if (selectedItem.entityType === 'VEHICLE_ENROLMENT') {
+      setEditForm({
+        plateNumber: entity.plateNumber || '',
+        registrationCardNumber: entity.registrationCardNumber || '',
+        chassisVin: entity.chassisVin || '',
+        atrNumber: entity.atrNumber || '',
+        vehicleType: entity.vehicleType || 'TAXI_COLLECTIF',
+        make: entity.make || '',
+        model: entity.model || '',
+        year: entity.year ? String(entity.year) : '',
+        seatingCapacity: entity.seatingCapacity ? String(entity.seatingCapacity) : '',
+        commune: entity.owner?.person?.commune?.name || selectedItem.communeName || 'Matoto',
+        correctionReason: '',
+      });
+      setIsEditModalOpen(true);
+    }
+  };
+
+  const handleSaveCorrection = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!selectedItem || !(selectedItem as any).targetEntity) return;
+
+    setEditError(null);
+    setIsSubmitting(true);
+    try {
+      const token = getStoredAuthToken();
+      if (!token) throw new Error('Authentification requise.');
+
+      const entity = (selectedItem as any).targetEntity;
+      const isDriver = selectedItem.entityType === 'DRIVER_ENROLMENT';
+      const endpoint = isDriver
+        ? `/api/v1/registration/drivers/${entity.id}`
+        : `/api/v1/registration/vehicles/${entity.id}`;
+
+      const payload: Record<string, any> = isDriver
+        ? {
+            firstName: editForm.firstName.trim(),
+            lastName: editForm.lastName.trim(),
+            phoneNumber: editForm.phoneNumber.trim(),
+            drivingLicenseNumber: editForm.drivingLicenseNumber.trim(),
+            licenseCategory: editForm.licenseCategory,
+            transportSector: editForm.transportSector || null,
+            licenseExpirationDate: editForm.licenseExpirationDate || undefined,
+            emergencyContactName: editForm.emergencyContactName.trim() || null,
+            emergencyContactPhone: editForm.emergencyContactPhone.trim() || null,
+            emergencyContactRelation: editForm.emergencyContactRelation.trim() || null,
+            address: editForm.address.trim() || null,
+            correctionReason: editForm.correctionReason.trim() || null,
+          }
+        : {
+            plateNumber: editForm.plateNumber.trim(),
+            registrationCardNumber: editForm.registrationCardNumber.trim(),
+            atrNumber: editForm.atrNumber.trim(),
+            vehicleType: editForm.vehicleType,
+            make: editForm.make.trim(),
+            model: editForm.model.trim(),
+            year: editForm.year ? Number(editForm.year) : null,
+            seatingCapacity: editForm.seatingCapacity ? Number(editForm.seatingCapacity) : null,
+            correctionReason: editForm.correctionReason.trim() || null,
+          };
+
+      if (!isDriver && editForm.chassisVin && editForm.chassisVin.trim() !== (entity.chassisVin || '').trim()) {
+        payload.chassisVin = editForm.chassisVin.trim().toUpperCase();
+      }
+      if (isGlobalAuthority && editForm.commune) {
+        payload.commune = editForm.commune;
+      }
+
+      const res = await fetch(buildApiUrl(endpoint), {
+        method: 'PATCH',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${token}`,
+        },
+        body: JSON.stringify(payload),
+      });
+
+      const body = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        throw new Error(body?.message || 'Erreur lors de la correction du dossier.');
+      }
+
+      setIsEditModalOpen(false);
+      setFeedbackMessage({
+        type: 'success',
+        text: `Corrections enregistrées et journalisées pour le dossier ${selectedItem.requestNumber}.`,
+      });
+      await fetchRequests();
+    } catch (err: any) {
+      setEditError(err?.message || 'Impossible d enregistrer la correction.');
+    } finally {
+      setIsSubmitting(false);
+    }
+  };
 
   // Execute transition on backend
   const handleExecuteTransition = async (action: ValidationAction, comment?: string) => {
@@ -248,7 +488,16 @@ export const ValidationQueue: React.FC<ValidationQueueProps> = ({ currentUser })
         <div className="p-3.5 bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800 rounded-xl flex items-center space-x-3 text-xs text-amber-900 dark:text-amber-200">
           <AlertCircle className="w-5 h-5 text-amber-600 dark:text-amber-400 shrink-0" />
           <div>
-            <span className="font-bold">Consultation Institutionnelle (Directeur Général) :</span> Conformément aux directives ministérielles, la validation finale des chauffeurs et véhicules est attribuée au <strong>Chef des Agents</strong>. Vous disposez d un accès complet en consultation sur l ensemble du registre national.
+            <span className="font-bold">Consultation &amp; Corrections Administratives (Directeur Général) :</span> Conformément aux directives ministérielles, la validation finale des chauffeurs et véhicules est attribuée exclusivement au <strong>Chef des Agents</strong>. Vous disposez d un accès complet en consultation nationale et de correction administrative journalisée.
+          </div>
+        </div>
+      )}
+
+      {isSuperAdmin && (
+        <div className="p-3.5 bg-indigo-50 dark:bg-indigo-950/40 border border-indigo-200 dark:border-indigo-800 rounded-xl flex items-center space-x-3 text-xs text-indigo-900 dark:text-indigo-200">
+          <AlertCircle className="w-5 h-5 text-indigo-600 dark:text-indigo-400 shrink-0" />
+          <div>
+            <span className="font-bold">Supervision Nationale &amp; Corrections Techniques (Super Admin) :</span> Vous pouvez consulter l ensemble des dossiers et pièces justificatives de toutes les communes et corriger les données techniques/administratives (avec traçabilité AuditLog). La validation métier reste réservée au <strong>Chef des Agents</strong>.
           </div>
         </div>
       )}
@@ -262,27 +511,88 @@ export const ValidationQueue: React.FC<ValidationQueueProps> = ({ currentUser })
         </div>
       )}
 
-      {/* Filter Tabs */}
-      <div className="flex flex-wrap gap-2 text-xs">
-        {[
-          { id: 'ALL', label: 'Tous les dossiers' },
-          { id: 'SOUMIS_NIVEAU2', label: 'En attente Chef des Agents' },
-          { id: 'VALIDE', label: 'Validés' },
-          { id: 'REJETE', label: 'Rejetés' },
-          { id: 'RETOURNE_POUR_CORRECTION', label: 'À corriger' },
-        ].map((tab) => (
-          <button
-            key={tab.id}
-            onClick={() => setFilterStatus(tab.id)}
-            className={`px-3.5 py-2 rounded-xl font-bold transition cursor-pointer ${
-              filterStatus === tab.id
-                ? 'bg-slate-900 dark:bg-slate-100 text-white dark:text-slate-900 shadow-xs'
-                : 'bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-400 hover:bg-slate-50 dark:hover:bg-slate-750'
-            }`}
-          >
-            {tab.label}
-          </button>
-        ))}
+      {/* Search, Type, Commune & Pagination Toolbar */}
+      <div className="bg-white dark:bg-slate-800 p-4 rounded-2xl border border-slate-200 dark:border-slate-700 shadow-xs space-y-3">
+        <div className="flex flex-col md:flex-row gap-2.5 items-stretch md:items-center justify-between">
+          <div className="relative flex-1 min-w-0">
+            <Search className="w-4 h-4 text-slate-400 absolute left-3 top-2.5" />
+            <input
+              type="text"
+              value={searchInput}
+              onChange={(e) => setSearchInput(e.target.value)}
+              placeholder="Rechercher par nom, plaque, permis, NIN, téléphone ou N° dossier..."
+              className="w-full pl-9 pr-3 py-2 text-xs bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-xl text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-slate-900/20"
+            />
+          </div>
+
+          <div className="flex flex-wrap gap-2 items-center">
+            <select
+              value={filterEntityType}
+              onChange={(e) => {
+                setFilterEntityType(e.target.value);
+                setPage(1);
+              }}
+              aria-label="Filtrer par type de dossier"
+              className="px-3 py-2 text-xs font-bold bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-xl text-slate-700 dark:text-slate-200 focus:outline-none"
+            >
+              <option value="ALL">Tous types de dossiers</option>
+              <option value="DRIVER_ENROLMENT">Chauffeurs</option>
+              <option value="VEHICLE_ENROLMENT">Véhicules</option>
+              <option value="OWNER_ENROLMENT">Propriétaires</option>
+            </select>
+
+            {isGlobalAuthority ? (
+              <select
+                value={filterCommune}
+                onChange={(e) => {
+                  setFilterCommune(e.target.value);
+                  setPage(1);
+                }}
+                aria-label="Filtrer par commune"
+                className="px-3 py-2 text-xs font-bold bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-xl text-slate-700 dark:text-slate-200 focus:outline-none"
+              >
+                <option value="ALL">Toutes les Communes</option>
+                {CONAKRY_COMMUNES.map((comm) => (
+                  <option key={comm} value={comm}>
+                    {comm}
+                  </option>
+                ))}
+              </select>
+            ) : currentUser.communeName ? (
+              <span className="px-3 py-2 text-xs font-bold bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-800 text-emerald-800 dark:text-emerald-300 rounded-xl flex items-center space-x-1">
+                <MapPin className="w-3.5 h-3.5" />
+                <span>{currentUser.communeName}</span>
+              </span>
+            ) : null}
+          </div>
+        </div>
+
+        {/* Filter Status Tabs */}
+        <div className="flex flex-wrap gap-2 text-xs">
+          {[
+            { id: 'ALL', label: 'Tous les dossiers' },
+            { id: 'SOUMIS_NIVEAU2', label: 'En attente Chef des Agents' },
+            { id: 'VALIDE', label: 'Validés' },
+            { id: 'REJETE', label: 'Rejetés' },
+            { id: 'RETOURNE_POUR_CORRECTION', label: 'À corriger' },
+          ].map((tab) => (
+            <button
+              key={tab.id}
+              onClick={() => {
+                setFilterStatus(tab.id);
+                setPage(1);
+              }}
+              className={`px-3.5 py-2 rounded-xl font-bold transition cursor-pointer ${
+                filterStatus === tab.id
+                  ? 'bg-slate-900 dark:bg-slate-100 text-white dark:text-slate-900 shadow-xs'
+                  : 'bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-750'
+              }`}
+            >
+              {tab.label}
+              {typeof summary[tab.id] === 'number' ? ` (${summary[tab.id]})` : ''}
+            </button>
+          ))}
+        </div>
       </div>
 
       {/* Feedback Toast */}
@@ -408,6 +718,35 @@ export const ValidationQueue: React.FC<ValidationQueueProps> = ({ currentUser })
               );
             })
           )}
+
+          {/* Pagination Controls */}
+          {pagination.total > 0 && (
+            <div className="flex items-center justify-between px-3 py-2.5 bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl text-xs">
+              <span className="text-slate-500 dark:text-slate-400 font-medium">
+                Page <strong>{pagination.page}</strong> / <strong>{pagination.totalPages}</strong> ({pagination.total} dossier{pagination.total > 1 ? 's' : ''})
+              </span>
+              <div className="flex items-center space-x-1.5">
+                <button
+                  type="button"
+                  disabled={pagination.page <= 1 || isLoading}
+                  onClick={() => setPage((p) => Math.max(1, p - 1))}
+                  className="p-1.5 rounded-lg border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-700 disabled:opacity-40 cursor-pointer"
+                  title="Page précédente"
+                >
+                  <ChevronLeft className="w-4 h-4" />
+                </button>
+                <button
+                  type="button"
+                  disabled={pagination.page >= pagination.totalPages || isLoading}
+                  onClick={() => setPage((p) => Math.min(pagination.totalPages, p + 1))}
+                  className="p-1.5 rounded-lg border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-700 disabled:opacity-40 cursor-pointer"
+                  title="Page suivante"
+                >
+                  <ChevronRight className="w-4 h-4" />
+                </button>
+              </div>
+            </div>
+          )}
         </div>
 
         {/* Right Inspector & Decision Desk (7 Cols) */}
@@ -502,15 +841,15 @@ export const ValidationQueue: React.FC<ValidationQueueProps> = ({ currentUser })
                           </span>
                         </div>
                         {doc.url && doc.url !== '#' ? (
-                          <a
-                            href={buildApiUrl(doc.url)}
-                            target="_blank"
-                            rel="noopener noreferrer"
-                            className="text-blue-600 hover:text-blue-800 dark:text-blue-400 dark:hover:text-blue-300 p-1 shrink-0"
-                            title="Ouvrir la pièce dans un nouvel onglet"
+                          <button
+                            type="button"
+                            onClick={() => handleOpenDocument(doc)}
+                            className="inline-flex items-center space-x-1 text-blue-600 hover:text-blue-800 dark:text-blue-400 dark:hover:text-blue-300 px-2 py-1 rounded-lg hover:bg-blue-50 dark:hover:bg-blue-950/40 font-bold shrink-0 cursor-pointer"
+                            title="Prévisualiser / Ouvrir la pièce justificative"
                           >
-                            <ExternalLink className="w-4 h-4" />
-                          </a>
+                            <Eye className="w-3.5 h-3.5" />
+                            <span className="text-[11px]">Ouvrir</span>
+                          </button>
                         ) : (
                           <span className="text-[10px] text-slate-400">Non téléversé</span>
                         )}
@@ -656,12 +995,28 @@ export const ValidationQueue: React.FC<ValidationQueueProps> = ({ currentUser })
 
                     if (isOwnSubmission) {
                       return (
-                        <div className="p-3.5 bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800 rounded-xl flex items-start space-x-2.5 text-xs text-amber-900 dark:text-amber-200">
-                          <AlertCircle className="w-4 h-4 text-amber-600 dark:text-amber-400 shrink-0 mt-0.5" />
-                          <div>
-                            <span className="font-bold block">Conflit d intérêt préventif</span>
-                            <span>Vous avez vous-même soumis ce dossier. Conformément aux règles d intégrité AOTUC, la validation doit être effectuée par un autre Chef des Agents ou instructeur habilité.</span>
+                        <div className="space-y-2.5">
+                          <div className="p-3.5 bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800 rounded-xl flex items-start space-x-2.5 text-xs text-amber-900 dark:text-amber-200">
+                            <AlertCircle className="w-4 h-4 text-amber-600 dark:text-amber-400 shrink-0 mt-0.5" />
+                            <div>
+                              <span className="font-bold block">Conflit d intérêt préventif</span>
+                              <span>Vous avez vous-même soumis ce dossier. Conformément aux règles d intégrité AOTUC, la validation doit être effectuée par un autre Chef des Agents ou instructeur habilité.</span>
+                            </div>
                           </div>
+                          {canCorrectDossier &&
+                            !isForeignCommune &&
+                            (selectedItem.entityType === 'DRIVER_ENROLMENT' ||
+                              selectedItem.entityType === 'VEHICLE_ENROLMENT') &&
+                            (selectedItem as any).targetEntity && (
+                              <button
+                                type="button"
+                                onClick={handleOpenEditModal}
+                                className="inline-flex items-center space-x-1.5 px-4 py-2 bg-slate-900 hover:bg-slate-800 text-white rounded-xl text-xs font-bold transition cursor-pointer"
+                              >
+                                <Edit3 className="w-3.5 h-3.5" />
+                                <span>Corriger les informations du dossier</span>
+                              </button>
+                            )}
                         </div>
                       );
                     }
@@ -679,28 +1034,73 @@ export const ValidationQueue: React.FC<ValidationQueueProps> = ({ currentUser })
                     }
 
                     return (
-                      <div className="p-3 bg-slate-100 dark:bg-slate-900 rounded-xl text-xs text-slate-600 dark:text-slate-400">
-                        Ce dossier a déjà été statué (Statut actuel : <strong>{selectedStatus}</strong>).
+                      <div className="space-y-2.5">
+                        <div className="p-3 bg-slate-100 dark:bg-slate-900 rounded-xl text-xs text-slate-600 dark:text-slate-400">
+                          Ce dossier a déjà été statué (Statut actuel : <strong>{selectedStatus}</strong>).
+                        </div>
+                        {canCorrectDossier &&
+                          (selectedItem.entityType === 'DRIVER_ENROLMENT' ||
+                            selectedItem.entityType === 'VEHICLE_ENROLMENT') &&
+                          (selectedItem as any).targetEntity && (
+                            <button
+                              type="button"
+                              onClick={handleOpenEditModal}
+                              className="inline-flex items-center space-x-1.5 px-4 py-2 bg-slate-900 hover:bg-slate-800 text-white rounded-xl text-xs font-bold transition cursor-pointer"
+                            >
+                              <Edit3 className="w-3.5 h-3.5" />
+                              <span>Corriger les informations du dossier</span>
+                            </button>
+                          )}
                       </div>
                     );
                   }
 
-                  if (isDirector) {
+                    if (isDirector) {
+                      return (
+                        <div className="space-y-2.5">
+                          <div className="p-3 bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-900 rounded-xl text-xs text-amber-900 dark:text-amber-200">
+                            <span className="font-bold">Information Direction Générale :</span> Les boutons de validation et rejet des dossiers chauffeurs/véhicules sont désactivés pour le Directeur Général conformément au transfert de responsabilité vers le Chef des Agents.
+                          </div>
+                          {canCorrectDossier &&
+                            (selectedItem.entityType === 'DRIVER_ENROLMENT' ||
+                              selectedItem.entityType === 'VEHICLE_ENROLMENT') &&
+                            (selectedItem as any).targetEntity && (
+                              <button
+                                type="button"
+                                onClick={handleOpenEditModal}
+                                className="inline-flex items-center space-x-1.5 px-4 py-2 bg-slate-900 hover:bg-slate-800 dark:bg-slate-100 dark:hover:bg-white text-white dark:text-slate-900 rounded-xl text-xs font-bold transition cursor-pointer"
+                              >
+                                <Edit3 className="w-3.5 h-3.5" />
+                                <span>Corriger les informations du dossier</span>
+                              </button>
+                            )}
+                        </div>
+                      );
+                    }
+
                     return (
-                      <div className="p-3 bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-900 rounded-xl text-xs text-amber-900 dark:text-amber-200">
-                        <span className="font-bold">Information Direction Générale :</span> Les boutons de validation et rejet des dossiers chauffeurs/véhicules sont désactivés pour le Directeur Général conformément au transfert de responsabilité vers le Chef des Agents.
+                      <div className="space-y-2.5">
+                        <div className="flex items-center space-x-2 p-3 bg-slate-100 dark:bg-slate-900 text-slate-600 dark:text-slate-400 rounded-xl text-xs">
+                          <Lock className="w-4 h-4 text-slate-400 shrink-0" />
+                          <span>
+                            Mode Consultation : Votre rôle ({currentUser.roleLabel}) ne dispose pas des pouvoirs de validation sur ce dossier.
+                          </span>
+                        </div>
+                        {canCorrectDossier &&
+                          (selectedItem.entityType === 'DRIVER_ENROLMENT' ||
+                            selectedItem.entityType === 'VEHICLE_ENROLMENT') &&
+                          (selectedItem as any).targetEntity && (
+                            <button
+                              type="button"
+                              onClick={handleOpenEditModal}
+                              className="inline-flex items-center space-x-1.5 px-4 py-2 bg-indigo-600 hover:bg-indigo-700 text-white rounded-xl text-xs font-bold transition cursor-pointer"
+                            >
+                              <Edit3 className="w-3.5 h-3.5" />
+                              <span>Corriger les données techniques / administratives</span>
+                            </button>
+                          )}
                       </div>
                     );
-                  }
-
-                  return (
-                    <div className="flex items-center space-x-2 p-3 bg-slate-100 dark:bg-slate-900 text-slate-600 dark:text-slate-400 rounded-xl text-xs">
-                      <Lock className="w-4 h-4 text-slate-400 shrink-0" />
-                      <span>
-                        Mode Consultation : Votre rôle ({currentUser.roleLabel}) ne dispose pas des pouvoirs de validation sur ce dossier.
-                      </span>
-                    </div>
-                  );
                 })()}
               </div>
             </div>
@@ -872,6 +1272,338 @@ export const ValidationQueue: React.FC<ValidationQueueProps> = ({ currentUser })
               </button>
             </div>
           </div>
+        </div>
+      )}
+
+      {/* AUTHENTICATED DOCUMENT PREVIEW MODAL */}
+      {previewDoc && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 backdrop-blur-xs p-4">
+          <div className="bg-white dark:bg-slate-800 rounded-2xl max-w-3xl w-full overflow-hidden border border-slate-200 dark:border-slate-700 shadow-2xl flex flex-col max-h-[90vh]">
+            <div className="px-5 py-3.5 bg-slate-900 text-white flex items-center justify-between shrink-0">
+              <div className="flex items-center space-x-2 min-w-0">
+                <FileText className="w-4 h-4 text-emerald-400 shrink-0" />
+                <h3 className="text-sm font-extrabold truncate">{previewDoc.label}</h3>
+              </div>
+              <button
+                type="button"
+                onClick={handleCloseDocPreview}
+                className="p-1.5 rounded-lg bg-white/10 hover:bg-white/20 text-white cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="p-4 flex-1 overflow-auto flex flex-col items-center justify-center bg-slate-100 dark:bg-slate-900 min-h-[300px]">
+              {previewDoc.loading ? (
+                <div className="text-center text-xs text-slate-500 space-y-2">
+                  <RefreshCw className="w-6 h-6 mx-auto animate-spin text-emerald-600" />
+                  <p>Déchiffrement et chargement sécurisé de la pièce...</p>
+                </div>
+              ) : previewDoc.error ? (
+                <div className="p-6 text-center max-w-md space-y-2">
+                  <AlertTriangle className="w-8 h-8 mx-auto text-amber-500" />
+                  <p className="text-xs font-bold text-slate-800 dark:text-slate-200">{previewDoc.error}</p>
+                </div>
+              ) : previewDoc.blobUrl ? (
+                previewDoc.mimeType.includes('pdf') ? (
+                  <iframe
+                    src={previewDoc.blobUrl}
+                    title={previewDoc.label}
+                    className="w-full h-[65vh] rounded-xl border border-slate-200 bg-white"
+                  />
+                ) : (
+                  <img
+                    src={previewDoc.blobUrl}
+                    alt={previewDoc.label}
+                    className="max-h-[65vh] max-w-full object-contain rounded-xl shadow-md bg-white"
+                  />
+                )
+              ) : null}
+            </div>
+
+            <div className="px-5 py-3 border-t border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 flex items-center justify-end space-x-2 shrink-0">
+              {previewDoc.blobUrl && (
+                <>
+                  <a
+                    href={previewDoc.blobUrl}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="inline-flex items-center space-x-1.5 px-3.5 py-2 rounded-xl text-xs font-bold bg-slate-100 hover:bg-slate-200 dark:bg-slate-700 dark:hover:bg-slate-600 text-slate-800 dark:text-white"
+                  >
+                    <ExternalLink className="w-3.5 h-3.5" />
+                    <span>Ouvrir dans un nouvel onglet</span>
+                  </a>
+                  <a
+                    href={previewDoc.blobUrl}
+                    download={previewDoc.label.replace(/[^a-z0-9_\-\.]/gi, '_')}
+                    className="inline-flex items-center space-x-1.5 px-3.5 py-2 rounded-xl text-xs font-bold bg-emerald-600 hover:bg-emerald-700 text-white"
+                  >
+                    <Download className="w-3.5 h-3.5" />
+                    <span>Télécharger</span>
+                  </a>
+                </>
+              )}
+              <button
+                type="button"
+                onClick={handleCloseDocPreview}
+                className="px-4 py-2 rounded-xl text-xs font-bold bg-slate-900 hover:bg-slate-800 text-white cursor-pointer"
+              >
+                Fermer
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* AUTHORIZED DOSSIER CORRECTION MODAL (AUDITED - NEVER BYPASSES VALIDATION) */}
+      {isEditModalOpen && selectedItem && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-xs p-4">
+          <form
+            onSubmit={handleSaveCorrection}
+            className="bg-white dark:bg-slate-800 rounded-2xl max-w-xl w-full overflow-hidden border border-slate-200 dark:border-slate-700 shadow-2xl flex flex-col max-h-[90vh]"
+          >
+            <div className="px-6 py-4 bg-slate-900 text-white flex items-center justify-between shrink-0">
+              <div>
+                <h3 className="text-sm font-black">
+                  Corriger les Informations du Dossier ({selectedItem.requestNumber})
+                </h3>
+                <p className="text-[11px] text-slate-300">
+                  Modification administrative/technique journalisée dans AuditLog (sans contournement de validation).
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setIsEditModalOpen(false)}
+                className="p-1.5 rounded-lg bg-white/10 hover:bg-white/20 text-white cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="p-5 space-y-3 overflow-y-auto flex-1 text-xs">
+              {editError && (
+                <div className="p-3 bg-red-50 border border-red-200 text-red-800 rounded-xl font-bold flex items-center space-x-2">
+                  <AlertCircle className="w-4 h-4 shrink-0" />
+                  <span>{editError}</span>
+                </div>
+              )}
+
+              {selectedItem.entityType === 'DRIVER_ENROLMENT' ? (
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <div>
+                    <label className="font-bold text-slate-700 dark:text-slate-300 block mb-1">Prénom</label>
+                    <input
+                      type="text"
+                      required
+                      value={editForm.firstName || ''}
+                      onChange={(e) => setEditForm((f) => ({ ...f, firstName: e.target.value }))}
+                      className="w-full px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-900 text-slate-900 dark:text-white"
+                    />
+                  </div>
+                  <div>
+                    <label className="font-bold text-slate-700 dark:text-slate-300 block mb-1">Nom</label>
+                    <input
+                      type="text"
+                      required
+                      value={editForm.lastName || ''}
+                      onChange={(e) => setEditForm((f) => ({ ...f, lastName: e.target.value }))}
+                      className="w-full px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-900 text-slate-900 dark:text-white"
+                    />
+                  </div>
+                  <div>
+                    <label className="font-bold text-slate-700 dark:text-slate-300 block mb-1">Téléphone Principal</label>
+                    <input
+                      type="text"
+                      required
+                      value={editForm.phoneNumber || ''}
+                      onChange={(e) => setEditForm((f) => ({ ...f, phoneNumber: e.target.value }))}
+                      className="w-full px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-900 text-slate-900 dark:text-white font-mono"
+                    />
+                  </div>
+                  <div>
+                    <label className="font-bold text-slate-700 dark:text-slate-300 block mb-1">N° Permis</label>
+                    <input
+                      type="text"
+                      required
+                      value={editForm.drivingLicenseNumber || ''}
+                      onChange={(e) => setEditForm((f) => ({ ...f, drivingLicenseNumber: e.target.value }))}
+                      className="w-full px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-900 text-slate-900 dark:text-white font-mono"
+                    />
+                  </div>
+                  <div>
+                    <label className="font-bold text-slate-700 dark:text-slate-300 block mb-1">Catégorie Permis</label>
+                    <select
+                      value={editForm.licenseCategory || 'B'}
+                      onChange={(e) => setEditForm((f) => ({ ...f, licenseCategory: e.target.value }))}
+                      className="w-full px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-900 text-slate-900 dark:text-white"
+                    >
+                      {['A', 'B', 'C', 'C1', 'D', 'E'].map((c) => (
+                        <option key={c} value={c}>{c}</option>
+                      ))}
+                    </select>
+                  </div>
+                  <div>
+                    <label className="font-bold text-slate-700 dark:text-slate-300 block mb-1">Catégorie Transport (Badge)</label>
+                    <select
+                      value={editForm.transportSector || ''}
+                      onChange={(e) => setEditForm((f) => ({ ...f, transportSector: e.target.value }))}
+                      className="w-full px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-900 text-slate-900 dark:text-white"
+                    >
+                      <option value="">Auto / Par défaut</option>
+                      {AOTUC_CHAUFFEUR_CATEGORIES.map((cat) => (
+                        <option key={cat.code} value={cat.code}>{cat.badgeTitle}</option>
+                      ))}
+                    </select>
+                  </div>
+                  <div>
+                    <label className="font-bold text-slate-700 dark:text-slate-300 block mb-1">Expiration Permis</label>
+                    <input
+                      type="date"
+                      value={editForm.licenseExpirationDate || ''}
+                      onChange={(e) => setEditForm((f) => ({ ...f, licenseExpirationDate: e.target.value }))}
+                      className="w-full px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-900 text-slate-900 dark:text-white"
+                    />
+                  </div>
+                  {isGlobalAuthority && (
+                    <div>
+                      <label className="font-bold text-slate-700 dark:text-slate-300 block mb-1">Commune</label>
+                      <select
+                        value={editForm.commune || 'Matoto'}
+                        onChange={(e) => setEditForm((f) => ({ ...f, commune: e.target.value }))}
+                        className="w-full px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-900 text-slate-900 dark:text-white"
+                      >
+                        {CONAKRY_COMMUNES.map((c) => (
+                          <option key={c} value={c}>{c}</option>
+                        ))}
+                      </select>
+                    </div>
+                  )}
+                  <div>
+                    <label className="font-bold text-slate-700 dark:text-slate-300 block mb-1">Contact d Urgence (Nom)</label>
+                    <input
+                      type="text"
+                      value={editForm.emergencyContactName || ''}
+                      onChange={(e) => setEditForm((f) => ({ ...f, emergencyContactName: e.target.value }))}
+                      className="w-full px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-900 text-slate-900 dark:text-white"
+                    />
+                  </div>
+                  <div>
+                    <label className="font-bold text-slate-700 dark:text-slate-300 block mb-1">Téléphone d Urgence</label>
+                    <input
+                      type="text"
+                      value={editForm.emergencyContactPhone || ''}
+                      onChange={(e) => setEditForm((f) => ({ ...f, emergencyContactPhone: e.target.value }))}
+                      className="w-full px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-900 text-slate-900 dark:text-white font-mono"
+                    />
+                  </div>
+                </div>
+              ) : (
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <div>
+                    <label className="font-bold text-slate-700 dark:text-slate-300 block mb-1">Immatriculation</label>
+                    <input
+                      type="text"
+                      required
+                      value={editForm.plateNumber || ''}
+                      onChange={(e) => setEditForm((f) => ({ ...f, plateNumber: e.target.value }))}
+                      className="w-full px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-900 text-slate-900 dark:text-white font-mono"
+                    />
+                  </div>
+                  <div>
+                    <label className="font-bold text-slate-700 dark:text-slate-300 block mb-1">Carte Grise</label>
+                    <input
+                      type="text"
+                      required
+                      value={editForm.registrationCardNumber || ''}
+                      onChange={(e) => setEditForm((f) => ({ ...f, registrationCardNumber: e.target.value }))}
+                      className="w-full px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-900 text-slate-900 dark:text-white font-mono"
+                    />
+                  </div>
+                  <div>
+                    <label className="font-bold text-slate-700 dark:text-slate-300 block mb-1">Châssis (VIN 17 car.)</label>
+                    <input
+                      type="text"
+                      value={editForm.chassisVin || ''}
+                      onChange={(e) => setEditForm((f) => ({ ...f, chassisVin: e.target.value.toUpperCase() }))}
+                      className="w-full px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-900 text-slate-900 dark:text-white font-mono"
+                    />
+                  </div>
+                  <div>
+                    <label className="font-bold text-slate-700 dark:text-slate-300 block mb-1">Numéro ATR</label>
+                    <input
+                      type="text"
+                      required
+                      value={editForm.atrNumber || ''}
+                      onChange={(e) => setEditForm((f) => ({ ...f, atrNumber: e.target.value.toUpperCase() }))}
+                      className="w-full px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-900 text-slate-900 dark:text-white font-mono"
+                    />
+                  </div>
+                  <div>
+                    <label className="font-bold text-slate-700 dark:text-slate-300 block mb-1">Marque</label>
+                    <input
+                      type="text"
+                      required
+                      value={editForm.make || ''}
+                      onChange={(e) => setEditForm((f) => ({ ...f, make: e.target.value }))}
+                      className="w-full px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-900 text-slate-900 dark:text-white"
+                    />
+                  </div>
+                  <div>
+                    <label className="font-bold text-slate-700 dark:text-slate-300 block mb-1">Modèle</label>
+                    <input
+                      type="text"
+                      required
+                      value={editForm.model || ''}
+                      onChange={(e) => setEditForm((f) => ({ ...f, model: e.target.value }))}
+                      className="w-full px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-900 text-slate-900 dark:text-white"
+                    />
+                  </div>
+                  {isGlobalAuthority && (
+                    <div>
+                      <label className="font-bold text-slate-700 dark:text-slate-300 block mb-1">Commune</label>
+                      <select
+                        value={editForm.commune || 'Matoto'}
+                        onChange={(e) => setEditForm((f) => ({ ...f, commune: e.target.value }))}
+                        className="w-full px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-900 text-slate-900 dark:text-white"
+                      >
+                        {CONAKRY_COMMUNES.map((c) => (
+                          <option key={c} value={c}>{c}</option>
+                        ))}
+                      </select>
+                    </div>
+                  )}
+                </div>
+              )}
+
+              <div>
+                <label className="font-bold text-slate-700 dark:text-slate-300 block mb-1">Motif de la correction (AuditLog)</label>
+                <input
+                  type="text"
+                  placeholder="Ex : Rectification orthographe / numéro de permis / téléphone..."
+                  value={editForm.correctionReason || ''}
+                  onChange={(e) => setEditForm((f) => ({ ...f, correctionReason: e.target.value }))}
+                  className="w-full px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-900 text-slate-900 dark:text-white"
+                />
+              </div>
+            </div>
+
+            <div className="px-6 py-3.5 border-t border-slate-200 dark:border-slate-700 flex items-center justify-end space-x-2 shrink-0">
+              <button
+                type="button"
+                onClick={() => setIsEditModalOpen(false)}
+                className="px-4 py-2 rounded-xl text-xs font-bold text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-700 cursor-pointer"
+              >
+                Annuler
+              </button>
+              <button
+                type="submit"
+                disabled={isSubmitting}
+                className="px-5 py-2 rounded-xl text-xs font-bold bg-slate-900 hover:bg-slate-800 dark:bg-emerald-600 dark:hover:bg-emerald-700 text-white disabled:opacity-50 cursor-pointer"
+              >
+                {isSubmitting ? 'Enregistrement...' : 'Enregistrer la correction'}
+              </button>
+            </div>
+          </form>
         </div>
       )}
     </div>

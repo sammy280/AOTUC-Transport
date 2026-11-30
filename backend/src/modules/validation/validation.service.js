@@ -19,135 +19,96 @@ const DOCUMENT_METADATA_SELECT = {
   createdAt: true,
 };
 
+const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+const VALIDATION_DOC_LABELS = {
+  PHOTO_PORTRAIT: 'Photo d identité 4x4',
+  CNI_RECTO: 'Carte Nationale d Identité (Recto)',
+  CNI_VERSO: 'Carte Nationale d Identité (Verso)',
+  PERMIS_CONDUIRE: 'Permis de Conduire biométrique',
+  PERMIS_CONDUIRE_RECTO: 'Permis de Conduire (Recto)',
+  PERMIS_CONDUIRE_VERSO: 'Permis de Conduire (Verso)',
+  CARTE_GRISE: 'Carte Grise officielle',
+  VISITE_TECHNIQUE: 'Certificat Contrôle Technique valide',
+  PHOTO_VEHICULE_AVANT: 'Photo Véhicule (Face avant)',
+};
+
+function formatValidationDocuments(rawDocs = []) {
+  return (rawDocs || []).map((doc) => ({
+    id: doc.id,
+    category: doc.category,
+    mimeType: doc.mimeType || 'image/jpeg',
+    originalName: doc.originalName || doc.fileName,
+    fileSizeBytes: doc.fileSizeBytes || 0,
+    label: VALIDATION_DOC_LABELS[doc.category] || doc.originalName || doc.fileName,
+    url: `/api/v1/documents/${doc.id}/stream`,
+  }));
+}
+
+async function resolveValidationCommuneId(rawCommune) {
+  if (!rawCommune || rawCommune === 'ALL') return null;
+  const trimmed = String(rawCommune).trim();
+  if (!trimmed || trimmed === 'ALL') return null;
+  if (UUID_REGEX.test(trimmed)) return trimmed;
+  try {
+    const found = await prisma.commune.findFirst({
+      where: {
+        OR: [
+          { code: { equals: trimmed, mode: 'insensitive' } },
+          { name: { equals: trimmed, mode: 'insensitive' } },
+        ],
+      },
+      select: { id: true },
+    });
+    return found?.id || trimmed;
+  } catch (_) {
+    return trimmed;
+  }
+}
+
 export class ValidationService {
   /**
-   * Helper to enrich a validation request with target entity details,
-   * applicant details, documents, and formatted history steps.
+   * Builds the enriched representation of a ValidationRequest given a preloaded targetEntity (or null).
    */
-  static async enrichRequest(request) {
+  static formatEnrichedRequest(request, targetEntity = null) {
     if (!request) return null;
 
     let applicantName = 'Dossier d Enrôlement';
     let applicantPhone = 'N/A';
     let targetDetails = '';
+    let resolvedCommuneId = request.communeId || null;
     let communeName = request.commune?.name || 'Conakry';
     let documents = [];
-    let targetEntity = null;
 
-    if (request.entityType === 'DRIVER_ENROLMENT') {
-      const driver = await prisma.driver.findUnique({
-        where: { id: request.targetEntityId },
-        include: {
-          person: {
-            include: {
-              commune: true,
-              documents: { select: DOCUMENT_METADATA_SELECT },
-            },
-          },
-          union: true,
-        },
-      });
-
-      if (driver) {
-        targetEntity = driver;
-        applicantName = `${driver.person?.firstName || ''} ${driver.person?.lastName || ''}`.trim() || 'Chauffeur';
-        applicantPhone = driver.person?.phoneNumber || 'N/A';
-        targetDetails = `Permis ${driver.licenseCategory || 'B'} • N° ${driver.drivingLicenseNumber} • ${driver.union ? driver.union.name : 'Indépendant'}`;
-        communeName = request.commune?.name || driver.person?.commune?.name || 'Conakry';
-        documents = (driver.person?.documents || []).map((doc) => ({
-          id: doc.id,
-          category: doc.category,
-          label:
-            doc.category === 'PHOTO_PORTRAIT'
-              ? 'Photo d identité 4x4'
-              : doc.category === 'CNI_RECTO'
-              ? 'Carte Nationale d Identité (Recto)'
-              : doc.category === 'CNI_VERSO'
-              ? 'Carte Nationale d Identité (Verso)'
-              : doc.category === 'PERMIS_CONDUIRE'
-              ? 'Permis de Conduire biométrique'
-              : doc.originalName || doc.fileName,
-          url: `/api/v1/documents/${doc.id}/stream`,
-        }));
-      }
-    } else if (request.entityType === 'VEHICLE_ENROLMENT') {
-      const vehicle = await prisma.vehicle.findUnique({
-        where: { id: request.targetEntityId },
-        include: {
-          owner: {
-            include: {
-              person: {
-                include: {
-                  commune: true,
-                },
-              },
-            },
-          },
-          documents: { select: DOCUMENT_METADATA_SELECT },
-          assignments: {
-            include: {
-              driver: {
-                include: {
-                  person: true,
-                },
-              },
-            },
-          },
-        },
-      });
-
-      if (vehicle) {
-        targetEntity = vehicle;
-        applicantName =
-          vehicle.owner?.businessName ||
-          `${vehicle.owner?.person?.firstName || ''} ${vehicle.owner?.person?.lastName || ''}`.trim() ||
-          'Propriétaire Véhicule';
-        applicantPhone = vehicle.owner?.person?.phoneNumber || 'N/A';
-        targetDetails = `${vehicle.make} ${vehicle.model} • Plaque ${vehicle.plateNumber} • VIN ${vehicle.chassisVin}`;
-        communeName = request.commune?.name || vehicle.owner?.person?.commune?.name || 'Conakry';
-        documents = (vehicle.documents || []).map((doc) => ({
-          id: doc.id,
-          category: doc.category,
-          label:
-            doc.category === 'CARTE_GRISE'
-              ? 'Carte Grise officielle'
-              : doc.category === 'VISITE_TECHNIQUE'
-              ? 'Certificat Contrôle Technique valide'
-              : doc.category === 'PHOTO_VEHICULE_AVANT'
-              ? 'Photo Véhicule (Face avant)'
-              : doc.originalName || doc.fileName,
-          url: `/api/v1/documents/${doc.id}/stream`,
-        }));
-      }
-    } else if (request.entityType === 'OWNER_ENROLMENT') {
-      const owner = await prisma.owner.findUnique({
-        where: { id: request.targetEntityId },
-        include: {
-          person: {
-            include: {
-              commune: true,
-              documents: { select: DOCUMENT_METADATA_SELECT },
-            },
-          },
-        },
-      });
-
-      if (owner) {
-        targetEntity = owner;
-        applicantName =
-          owner.businessName ||
-          `${owner.person?.firstName || ''} ${owner.person?.lastName || ''}`.trim() ||
-          'Propriétaire';
-        applicantPhone = owner.person?.phoneNumber || 'N/A';
-        targetDetails = `NIN: ${owner.person?.nin || 'N/A'} • Type: ${owner.ownerType || 'INDIVIDUAL'}`;
-        communeName = request.commune?.name || owner.person?.commune?.name || 'Conakry';
-        documents = (owner.person?.documents || []).map((doc) => ({
-          id: doc.id,
-          category: doc.category,
-          label: doc.category || doc.originalName || doc.fileName,
-          url: `/api/v1/documents/${doc.id}/stream`,
-        }));
-      }
+    if (request.entityType === 'DRIVER_ENROLMENT' && targetEntity) {
+      applicantName =
+        `${targetEntity.person?.firstName || ''} ${targetEntity.person?.lastName || ''}`.trim() ||
+        'Chauffeur';
+      applicantPhone = targetEntity.person?.phoneNumber || 'N/A';
+      targetDetails = `Permis ${targetEntity.licenseCategory || 'B'} • N° ${targetEntity.drivingLicenseNumber} • ${targetEntity.union ? targetEntity.union.name : 'Indépendant'}`;
+      resolvedCommuneId = request.communeId || targetEntity.person?.communeId || null;
+      communeName = request.commune?.name || targetEntity.person?.commune?.name || 'Conakry';
+      documents = formatValidationDocuments(targetEntity.person?.documents);
+    } else if (request.entityType === 'VEHICLE_ENROLMENT' && targetEntity) {
+      applicantName =
+        targetEntity.owner?.businessName ||
+        `${targetEntity.owner?.person?.firstName || ''} ${targetEntity.owner?.person?.lastName || ''}`.trim() ||
+        'Propriétaire Véhicule';
+      applicantPhone = targetEntity.owner?.person?.phoneNumber || 'N/A';
+      targetDetails = `${targetEntity.make} ${targetEntity.model} • Plaque ${targetEntity.plateNumber} • VIN ${targetEntity.chassisVin}`;
+      resolvedCommuneId = request.communeId || targetEntity.owner?.person?.communeId || null;
+      communeName = request.commune?.name || targetEntity.owner?.person?.commune?.name || 'Conakry';
+      documents = formatValidationDocuments(targetEntity.documents);
+    } else if (request.entityType === 'OWNER_ENROLMENT' && targetEntity) {
+      applicantName =
+        targetEntity.businessName ||
+        `${targetEntity.person?.firstName || ''} ${targetEntity.person?.lastName || ''}`.trim() ||
+        'Propriétaire';
+      applicantPhone = targetEntity.person?.phoneNumber || 'N/A';
+      targetDetails = `NIN: ${targetEntity.person?.nin || 'N/A'} • Type: ${targetEntity.ownerType || 'INDIVIDUAL'}`;
+      resolvedCommuneId = request.communeId || targetEntity.person?.communeId || null;
+      communeName = request.commune?.name || targetEntity.person?.commune?.name || 'Conakry';
+      documents = formatValidationDocuments(targetEntity.person?.documents);
     }
 
     const history = (request.steps || []).map((step) => ({
@@ -172,6 +133,7 @@ export class ValidationService {
 
     return {
       ...request,
+      communeId: resolvedCommuneId,
       status: request.currentStatus || 'SOUMIS_NIVEAU2',
       currentStatus: request.currentStatus || 'SOUMIS_NIVEAU2',
       applicantName,
@@ -188,6 +150,69 @@ export class ValidationService {
       latestAction: latestStep?.action || null,
       targetEntity,
     };
+  }
+
+  /**
+   * Helper to enrich a single validation request with target entity details,
+   * applicant details, documents, and formatted history steps.
+   */
+  static async enrichRequest(request) {
+    if (!request) return null;
+
+    let targetEntity = null;
+    if (request.entityType === 'DRIVER_ENROLMENT') {
+      targetEntity = await prisma.driver.findUnique({
+        where: { id: request.targetEntityId },
+        include: {
+          person: {
+            include: {
+              commune: true,
+              documents: { select: DOCUMENT_METADATA_SELECT },
+            },
+          },
+          union: true,
+        },
+      });
+    } else if (request.entityType === 'VEHICLE_ENROLMENT') {
+      targetEntity = await prisma.vehicle.findUnique({
+        where: { id: request.targetEntityId },
+        include: {
+          owner: {
+            include: {
+              person: {
+                include: {
+                  commune: true,
+                },
+              },
+            },
+          },
+          documents: { select: DOCUMENT_METADATA_SELECT },
+          assignments: {
+            include: {
+              driver: {
+                include: {
+                  person: true,
+                },
+              },
+            },
+          },
+        },
+      });
+    } else if (request.entityType === 'OWNER_ENROLMENT') {
+      targetEntity = await prisma.owner.findUnique({
+        where: { id: request.targetEntityId },
+        include: {
+          person: {
+            include: {
+              commune: true,
+              documents: { select: DOCUMENT_METADATA_SELECT },
+            },
+          },
+        },
+      });
+    }
+
+    return this.formatEnrichedRequest(request, targetEntity);
   }
 
   /**
@@ -445,10 +470,13 @@ export class ValidationService {
       throw new AppError('Dossier de validation introuvable.', 404, 'REQUEST_NOT_FOUND');
     }
 
+    const enriched = await this.enrichRequest(request);
+    const effectiveCommuneId = enriched?.communeId || request.communeId;
+
     // Scope check: Chef de Service can only review their assigned commune
     const userRoles = actorUser.roles || [];
     const isGlobal = userRoles.includes('SUPER_ADMIN') || userRoles.includes('DIRECTOR') || userRoles.includes('IT');
-    if (!isGlobal && actorUser.communeId && request.communeId && actorUser.communeId !== request.communeId) {
+    if (!isGlobal && actorUser.communeId && effectiveCommuneId && actorUser.communeId !== effectiveCommuneId) {
       throw new AppError(
         'Accès refusé. Ce dossier relève d une autre commune.',
         403,
@@ -456,70 +484,170 @@ export class ValidationService {
       );
     }
 
-    return await this.enrichRequest(request);
+    return enriched;
   }
 
   /**
-   * List validation requests with scope and status filters, returning enriched dossiers.
+   * List validation requests with scope, status, entityType, commune, search and pagination filters.
    */
-  static async listRequests({ page = 1, limit = 50, status = null, level = null, communeId = null }, actorUser) {
-    const skip = (page - 1) * limit;
+  static async listRequests(
+    { page = 1, limit = 50, status = null, entityType = null, search = '', level = null, communeId = null },
+    actorUser
+  ) {
+    const safePage = Math.max(1, Number(page) || 1);
+    const safeLimit = Math.min(200, Math.max(1, Number(limit) || 50));
 
-    const userRoles = actorUser.roles || [];
+    const userRoles = actorUser?.roles || [];
     const isGlobal = userRoles.includes('SUPER_ADMIN') || userRoles.includes('DIRECTOR') || userRoles.includes('IT');
 
-    // Scoped filtering
-    let filterCommuneId = undefined;
-    if (!isGlobal && actorUser.communeId) {
+    let filterCommuneId = null;
+    if (!isGlobal && actorUser?.communeId) {
       filterCommuneId = actorUser.communeId;
     } else if (communeId && communeId !== 'ALL') {
-      filterCommuneId = communeId;
+      filterCommuneId = await resolveValidationCommuneId(communeId);
     }
 
-    const where = {
-      ...(status && status !== 'ALL' ? { currentStatus: status } : {}),
+    // Coarse DB scope (exclude status filter initially only if we want accurate summary counts per status)
+    const baseWhere = {
       ...(level ? { currentLevel: level } : {}),
-      ...(filterCommuneId ? { communeId: filterCommuneId } : {}),
+      ...(entityType && entityType !== 'ALL' ? { entityType } : {}),
     };
 
-    const [rawItems, total] = await Promise.all([
-      prisma.validationRequest.findMany({
-        where,
-        skip,
-        take: limit,
-        include: {
-          submitter: { select: { id: true, firstName: true, lastName: true, email: true, phoneNumber: true } },
-          commune: true,
-          steps: {
-            orderBy: { decidedAt: 'desc' },
-            include: {
-              reviewer: {
-                select: {
-                  id: true,
-                  firstName: true,
-                  lastName: true,
-                  jobTitle: true,
-                  roles: { include: { role: true } },
-                },
+    const rawItems = await prisma.validationRequest.findMany({
+      where: baseWhere,
+      include: {
+        submitter: { select: { id: true, firstName: true, lastName: true, email: true, phoneNumber: true } },
+        commune: true,
+        steps: {
+          orderBy: { decidedAt: 'desc' },
+          include: {
+            reviewer: {
+              select: {
+                id: true,
+                firstName: true,
+                lastName: true,
+                jobTitle: true,
+                roles: { include: { role: true } },
               },
             },
           },
         },
-        orderBy: { updatedAt: 'desc' },
-      }),
-      prisma.validationRequest.count({ where }),
+      },
+      orderBy: { updatedAt: 'desc' },
+    });
+
+    // Batch-load existing target entities (prevents N+1 queries and detects orphan VRs whose targets were deleted)
+    const driverIds = [...new Set(rawItems.filter((r) => r.entityType === 'DRIVER_ENROLMENT').map((r) => r.targetEntityId))];
+    const vehicleIds = [...new Set(rawItems.filter((r) => r.entityType === 'VEHICLE_ENROLMENT').map((r) => r.targetEntityId))];
+    const ownerIds = [...new Set(rawItems.filter((r) => r.entityType === 'OWNER_ENROLMENT').map((r) => r.targetEntityId))];
+
+    const [drivers, vehicles, owners] = await Promise.all([
+      driverIds.length > 0 && typeof prisma.driver?.findMany === 'function'
+        ? prisma.driver.findMany({
+            where: { id: { in: driverIds } },
+            include: {
+              person: { include: { commune: true, documents: { select: DOCUMENT_METADATA_SELECT } } },
+              union: true,
+            },
+          })
+        : Promise.resolve([]),
+      vehicleIds.length > 0 && typeof prisma.vehicle?.findMany === 'function'
+        ? prisma.vehicle.findMany({
+            where: { id: { in: vehicleIds } },
+            include: {
+              owner: { include: { person: { include: { commune: true } } } },
+              documents: { select: DOCUMENT_METADATA_SELECT },
+              assignments: { include: { driver: { include: { person: true } } } },
+            },
+          })
+        : Promise.resolve([]),
+      ownerIds.length > 0 && typeof prisma.owner?.findMany === 'function'
+        ? prisma.owner.findMany({
+            where: { id: { in: ownerIds } },
+            include: {
+              person: { include: { commune: true, documents: { select: DOCUMENT_METADATA_SELECT } } },
+            },
+          })
+        : Promise.resolve([]),
     ]);
 
-    // Enrich all items with applicant names, phones, documents, target details
-    const items = await Promise.all(rawItems.map((r) => this.enrichRequest(r)));
+    const driverMap = new Map(drivers.map((d) => [d.id, d]));
+    const vehicleMap = new Map(vehicles.map((v) => [v.id, v]));
+    const ownerMap = new Map(owners.map((o) => [o.id, o]));
+
+    const hydratedValid = [];
+    for (const reqItem of rawItems) {
+      let targetEntity = null;
+      if (reqItem.entityType === 'DRIVER_ENROLMENT') {
+        targetEntity = driverMap.get(reqItem.targetEntityId) || null;
+      } else if (reqItem.entityType === 'VEHICLE_ENROLMENT') {
+        targetEntity = vehicleMap.get(reqItem.targetEntityId) || null;
+      } else if (reqItem.entityType === 'OWNER_ENROLMENT') {
+        targetEntity = ownerMap.get(reqItem.targetEntityId) || null;
+      }
+      // Skip deleted-target orphan requests without altering PostgreSQL data
+      if (!targetEntity) continue;
+
+      const enriched = this.formatEnrichedRequest(reqItem, targetEntity);
+
+      // Apply territorial commune filter (either from VR or underlying entity's commune)
+      if (filterCommuneId && enriched.communeId !== filterCommuneId) {
+        continue;
+      }
+
+      hydratedValid.push(enriched);
+    }
+
+    const normalizedSearch = String(search || '').trim().toLowerCase();
+    const searchFiltered = normalizedSearch
+      ? hydratedValid.filter((item) => {
+          const haystack = [
+            item.requestNumber,
+            item.applicantName,
+            item.applicantPhone,
+            item.targetDetails,
+            item.communeName,
+            item.submitterName,
+            item.targetEntity?.person?.nin,
+            item.targetEntity?.drivingLicenseNumber,
+            item.targetEntity?.plateNumber,
+            item.targetEntity?.chassisVin,
+            item.targetEntity?.atrNumber,
+          ]
+            .filter(Boolean)
+            .join(' ')
+            .toLowerCase();
+          return haystack.includes(normalizedSearch);
+        })
+      : hydratedValid;
+
+    // Status summary counts computed before status filter so UI tabs show accurate counts
+    const summary = {
+      ALL: searchFiltered.length,
+      SOUMIS_NIVEAU2: searchFiltered.filter((i) => i.currentStatus === 'SOUMIS_NIVEAU2' || i.currentStatus === 'EN_ATTENTE_NIVEAU3').length,
+      VALIDE: searchFiltered.filter((i) => i.currentStatus === 'VALIDE').length,
+      RETOURNE_POUR_CORRECTION: searchFiltered.filter((i) => i.currentStatus === 'RETOURNE_POUR_CORRECTION').length,
+      REJETE: searchFiltered.filter((i) => i.currentStatus === 'REJETE').length,
+    };
+
+    const statusFiltered =
+      status && status !== 'ALL'
+        ? searchFiltered.filter((item) => item.currentStatus === status)
+        : searchFiltered;
+
+    const total = statusFiltered.length;
+    const totalPages = Math.max(1, Math.ceil(total / safeLimit));
+    const offset = (safePage - 1) * safeLimit;
+    const items = statusFiltered.slice(offset, offset + safeLimit);
 
     return {
       items,
+      summary,
       pagination: {
-        page,
-        limit,
+        page: safePage,
+        limit: safeLimit,
         total,
-        totalPages: Math.ceil(total / limit),
+        totalPages,
       },
     };
   }

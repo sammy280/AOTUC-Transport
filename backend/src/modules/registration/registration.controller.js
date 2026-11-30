@@ -1,10 +1,12 @@
 import RegistrationService from './registration.service.js';
+import { AppError } from '../../middlewares/errorHandler.js';
 import {
   registerDriverSchema,
   registerOwnerSchema,
   registerVehicleSchema,
   updateDriverSchema,
   updateOwnerSchema,
+  updateVehicleSchema,
 } from './registration.schemas.js';
 
 export class RegistrationController {
@@ -67,13 +69,14 @@ export class RegistrationController {
 
   static async listDrivers(req, res, next) {
     try {
-      const page = parseInt(req.query.page) || 1;
-      const limit = parseInt(req.query.limit) || 20;
+      const page = Math.max(1, parseInt(req.query.page, 10) || 1);
+      const limit = Math.min(200, Math.max(1, parseInt(req.query.limit, 10) || 20));
       const search = req.query.search || '';
       const communeId = req.query.communeId || req.query.commune || null;
+      const status = req.query.status || null;
 
       const result = await RegistrationService.listDrivers(
-        { page, limit, search, communeId },
+        { page, limit, search, communeId, status },
         req.user
       );
 
@@ -121,13 +124,14 @@ export class RegistrationController {
 
   static async listVehicles(req, res, next) {
     try {
-      const page = parseInt(req.query.page) || 1;
-      const limit = parseInt(req.query.limit) || 20;
+      const page = Math.max(1, parseInt(req.query.page, 10) || 1);
+      const limit = Math.min(200, Math.max(1, parseInt(req.query.limit, 10) || 20));
       const search = req.query.search || '';
       const communeId = req.query.communeId || req.query.commune || null;
+      const status = req.query.status || null;
 
       const result = await RegistrationService.listVehicles(
-        { page, limit, search, communeId },
+        { page, limit, search, communeId, status },
         req.user
       );
 
@@ -154,11 +158,18 @@ export class RegistrationController {
 
   static async updateDriver(req, res, next) {
     try {
+      if (req.body?.status !== undefined || req.body?.currentStatus !== undefined) {
+        throw new AppError(
+          'La modification directe du statut opérationnel est interdite. Passez par le circuit de validation du Chef des Agents.',
+          403,
+          'STATUS_BYPASS_FORBIDDEN'
+        );
+      }
       const validatedData = updateDriverSchema.parse(req.body);
       const driver = await RegistrationService.updateDriver(req.params.id, validatedData, req.user);
       return res.status(200).json({
         success: true,
-        message: 'Conducteur mis à jour avec succès.',
+        message: 'Dossier conducteur corrigé et journalisé avec succès.',
         data: driver,
       });
     } catch (err) {
@@ -174,6 +185,34 @@ export class RegistrationController {
         success: true,
         message: 'Propriétaire mis à jour avec succès.',
         data: owner,
+      });
+    } catch (err) {
+      next(err);
+    }
+  }
+
+  static async updateVehicle(req, res, next) {
+    try {
+      if (req.body?.status !== undefined || req.body?.currentStatus !== undefined) {
+        throw new AppError(
+          'La modification directe du statut du véhicule est interdite. Passez par le circuit de validation du Chef des Agents.',
+          403,
+          'STATUS_BYPASS_FORBIDDEN'
+        );
+      }
+      if (req.body?.aotucLicenseNumber !== undefined) {
+        throw new AppError(
+          'Le numéro de licence AOTUC est généré automatiquement après validation et ne peut pas être modifié manuellement.',
+          403,
+          'LICENSE_OVERRIDE_FORBIDDEN'
+        );
+      }
+      const validatedData = updateVehicleSchema.parse(req.body);
+      const vehicle = await RegistrationService.updateVehicle(req.params.id, validatedData, req.user);
+      return res.status(200).json({
+        success: true,
+        message: 'Dossier véhicule corrigé et journalisé avec succès.',
+        data: vehicle,
       });
     } catch (err) {
       next(err);

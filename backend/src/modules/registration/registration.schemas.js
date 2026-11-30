@@ -119,22 +119,84 @@ export const registerOwnerSchema = z.object({
 });
 
 export const updateDriverSchema = z.object({
+  firstName: z.string().min(2, 'Le prénom doit contenir au moins 2 caractères.').optional(),
+  lastName: z.string().min(2, 'Le nom doit contenir au moins 2 caractères.').optional(),
+  phoneNumber: z
+    .string()
+    .transform((v) => v.replace(/[\s\-\.\(\)]/g, ''))
+    .refine((v) => phoneRegex.test(v), 'Numéro de téléphone guinéen invalide.')
+    .optional(),
+  email: z.string().email('Adresse email invalide.').optional().or(z.literal('')).nullable(),
+  communeId: z.string().optional().nullable(),
+  commune: z.string().optional().nullable(),
   unionId: z.string().uuid('Syndicat invalide.').optional().nullable(),
-  licenseCategory: z.string().optional(),
+  drivingLicenseNumber: z.string().min(4, 'Le numéro de permis doit contenir au moins 4 caractères.').optional(),
+  licenseCategory: z.enum(['A', 'B', 'C', 'C1', 'D', 'E']).optional(),
   transportSector: z.string().max(80).optional().nullable(),
   licenseExpirationDate: z.string().optional(),
-  emergencyContactName: z.string().optional().nullable(),
-  emergencyContactPhone: z.string().optional().nullable(),
-  emergencyContactRelation: z.string().optional().nullable(),
+  emergencyContactName: z.string().max(120).optional().nullable(),
+  emergencyContactPhone: z
+    .string()
+    .optional()
+    .nullable()
+    .transform((v) => (v && v.trim() ? v.replace(/[\s\-\.\(\)]/g, '') : null))
+    .refine((v) => !v || phoneRegex.test(v), "Numéro de téléphone d'urgence guinéen invalide.")
+    .transform((v) => (v ? normalizeGuineanPhone(v) : null)),
+  emergencyContactRelation: z.string().max(80).optional().nullable(),
   address: z.string().optional().nullable(),
+  correctionReason: z.string().max(500).optional().nullable(),
 });
 
 export const updateOwnerSchema = z.object({
+  firstName: z.string().min(2, 'Le prénom doit contenir au moins 2 caractères.').optional(),
+  lastName: z.string().min(2, 'Le nom doit contenir au moins 2 caractères.').optional(),
+  phoneNumber: z
+    .string()
+    .transform((v) => v.replace(/[\s\-\.\(\)]/g, ''))
+    .refine((v) => phoneRegex.test(v), 'Numéro de téléphone guinéen invalide.')
+    .optional(),
+  email: z.string().email('Adresse email invalide.').optional().or(z.literal('')).nullable(),
+  communeId: z.string().optional().nullable(),
+  commune: z.string().optional().nullable(),
   unionId: z.string().uuid('Syndicat invalide.').optional().nullable(),
   ownerType: z.enum(['INDIVIDU', 'ENTREPRISE']).optional(),
   businessName: z.string().optional().nullable(),
   taxNumber: z.string().optional().nullable(),
   address: z.string().optional().nullable(),
+  correctionReason: z.string().max(500).optional().nullable(),
+});
+
+export const updateVehicleSchema = z.object({
+  plateNumber: z.string().min(4, 'Le numéro d immatriculation est obligatoire.').optional(),
+  registrationCardNumber: z.string().min(4, 'Le numéro de carte grise est obligatoire.').optional(),
+  chassisVin: z
+    .string()
+    .transform((v) => String(v || '').trim().toUpperCase())
+    .refine((v) => !/\s/.test(v), 'Le numéro de châssis (VIN) ne doit pas contenir d\'espaces.')
+    .refine((v) => v.length === 17, 'Le numéro de châssis (VIN) doit contenir exactement 17 caractères.')
+    .refine((v) => !/[IOQ]/.test(v), 'Le numéro de châssis (VIN) ne peut pas contenir les lettres I, O ou Q.')
+    .refine(
+      (v) => VIN_REGEX.test(v),
+      'Le numéro de châssis (VIN) doit contenir exactement 17 caractères alphanumériques majuscules (hors I, O, Q).'
+    )
+    .optional(),
+  atrNumber: z
+    .string()
+    .trim()
+    .min(3, 'Le numéro ATR doit contenir au moins 3 caractères.')
+    .max(80, 'Numéro ATR trop long.')
+    .transform((v) => v.trim().toUpperCase())
+    .optional(),
+  vehicleType: z.enum(['TAXI_COLLECTIF', 'MAGBANA_MINIBUS', 'BUS_URBAIN', 'MOTOTAXI', 'CAMION', 'AUTRE']).optional(),
+  make: z.string().min(2, 'La marque du véhicule est obligatoire.').optional(),
+  model: z.string().min(1, 'Le modèle du véhicule est obligatoire.').optional(),
+  year: z.coerce.number().int().min(1970).max(2030).optional().nullable(),
+  seatingCapacity: z.coerce.number().int().min(1).max(120).optional().nullable(),
+  driverId: z.string().uuid().optional().nullable(),
+  transportLineId: z.string().uuid().optional().nullable(),
+  communeId: z.string().optional().nullable(),
+  commune: z.string().optional().nullable(),
+  correctionReason: z.string().max(500).optional().nullable(),
 });
 
 export const registerVehicleSchema = z.object({
