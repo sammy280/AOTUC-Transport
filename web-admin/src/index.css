@@ -498,10 +498,14 @@
     break-inside: avoid !important;
   }
 
-  /* Ensure exact color rendering across all children in the print sheet */
-  #aotuc-print-sheet * {
+  /* Ensure exact color rendering across all children, SVGs, and map traces in the print sheet */
+  #aotuc-print-sheet *,
+  #aotuc-print-sheet svg,
+  #aotuc-print-sheet svg * {
     -webkit-print-color-adjust: exact !important;
     print-color-adjust: exact !important;
+    color-adjust: exact !important;
+    filter: none !important;
   }
 
   .aotuc-print-badge-container {

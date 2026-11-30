@@ -229,7 +229,7 @@ export class AuthService {
 
     // 3. Generate token pair
     const tokenFamily = crypto.randomUUID();
-    const { accessToken, refreshToken, expiresAt } = this.generateTokenPair(
+    const { accessToken, refreshToken, expiresAt, expiresInSeconds } = this.generateTokenPair(
       user,
       roleNames,
       tokenFamily,
@@ -284,6 +284,7 @@ export class AuthService {
       },
       accessToken,
       refreshToken,
+      expiresInSeconds,
     };
   }
 
@@ -365,7 +366,7 @@ export class AuthService {
 
     const roleNames = user.roles.map((ur) => ur.role.name);
 
-    const { accessToken, refreshToken: newRefreshToken, expiresAt } = this.generateTokenPair(
+    const { accessToken, refreshToken: newRefreshToken, expiresAt, expiresInSeconds } = this.generateTokenPair(
       user,
       roleNames,
       tokenRecord.family,
@@ -393,6 +394,7 @@ export class AuthService {
     return {
       accessToken,
       refreshToken: newRefreshToken,
+      expiresInSeconds,
     };
   }
 
@@ -503,7 +505,12 @@ export class AuthService {
     const expiresAt = new Date();
     expiresAt.setDate(expiresAt.getDate() + 7);
 
-    return { accessToken, refreshToken, expiresAt };
+    return {
+      accessToken,
+      refreshToken,
+      expiresAt,
+      expiresInSeconds: config.JWT_ACCESS_TTL_SECONDS || 8 * 3600,
+    };
   }
 }
 

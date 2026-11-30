@@ -51,6 +51,14 @@ export function buildApiUrl(path: string, overrideEnvUrl?: string): string {
 
 export function getStoredAuthToken(): string | null {
   if (typeof window === 'undefined') return null;
+  const expiryRaw = localStorage.getItem('aotuc_session_expires_at');
+  if (expiryRaw) {
+    const expiryMs = Number(expiryRaw);
+    if (Number.isFinite(expiryMs) && expiryMs > 0 && Date.now() > expiryMs && !sessionStorage.getItem('aotuc_session_active')) {
+      clearStoredAuthSession();
+      return null;
+    }
+  }
   const token =
     sessionStorage.getItem('aotuc_auth_token') ||
     localStorage.getItem('aotuc_auth_token');
@@ -58,6 +66,14 @@ export function getStoredAuthToken(): string | null {
     return null;
   }
   return token;
+}
+
+export function getStoredRefreshToken(): string | null {
+  if (typeof window === 'undefined') return null;
+  const refresh =
+    sessionStorage.getItem('aotuc_refresh_token') ||
+    localStorage.getItem('aotuc_refresh_token');
+  return refresh && refresh.trim() ? refresh.trim() : null;
 }
 
 export function getStoredAuthUser(): any | null {
@@ -70,12 +86,179 @@ export function getStoredAuthUser(): any | null {
   }
 }
 
-export function storeAuthToken(token: string, persistToLocalStorage = false): void {
+export function storeAuthToken(token: string, persistToLocalStorage = true): void {
   if (typeof window === 'undefined') return;
   sessionStorage.setItem('aotuc_auth_token', token);
   if (persistToLocalStorage) {
     localStorage.setItem('aotuc_auth_token', token);
   }
+}
+
+export function storeRefreshToken(refreshToken: string, persistToLocalStorage = true): void {
+  if (typeof window === 'undefined' || !refreshToken) return;
+  sessionStorage.setItem('aotuc_refresh_token', refreshToken);
+  if (persistToLocalStorage) {
+    localStorage.setItem('aotuc_refresh_token', refreshToken);
+  }
+}
+
+export function clearStoredAuthSession(): void {
+  if (typeof window === 'undefined') return;
+  sessionStorage.removeItem('aotuc_session_active');
+  sessionStorage.removeItem('aotuc_user');
+  sessionStorage.removeItem('aotuc_auth_token');
+  sessionStorage.removeItem('aotuc_refresh_token');
+  sessionStorage.removeItem('aotuc_is_offline_session');
+  sessionStorage.removeItem('aotuc_current_tab');
+  localStorage.removeItem('aotuc_auth_token');
+  localStorage.removeItem('aotuc_refresh_token');
+  localStorage.removeItem('aotuc_user');
+  localStorage.removeItem('aotuc_session_expires_at');
+}
+
+export function decodeJwtExpirationSeconds(token: string | null): number | null {
+  if (!token || typeof token !== 'string') return null;
+  const parts = token.split('.');
+  if (parts.length !== 3) return null;
+  try {
+    const base64 = parts[1].replace(/-/g, '+').replace(/_/g, '/');
+    const padded = base64 + '='.repeat((4 - (base64.length % 4)) % 4);
+    const json = atob(padded);
+    const payload = JSON.parse(json);
+    return typeof payload?.exp === 'number' ? payload.exp : null;
+  } catch (_) {
+    return null;
+  }
+}
+
+export function isJwtExpiringSoon(token: string | null, bufferSeconds = 1800): boolean {
+  const exp = decodeJwtExpirationSeconds(token);
+  if (!exp) return false;
+  const nowSeconds = Math.floor(Date.now() / 1000);
+  return exp - nowSeconds <= bufferSeconds;
+}
+
+let inFlightRefreshPromise: Promise<string | null> | null = null;
+let nativeFetchRef: typeof window.fetch | null = null;
+
+/**
+ * Single-flight refresh token exchange: prevents duplicate rotation requests when
+ * multiple UI widgets or browser tabs refresh simultaneously.
+ */
+export async function refreshAuthSessionOnce(forceLogoutOnInvalid?: () => void): Promise<string | null> {
+  if (typeof window === 'undefined') return null;
+  if (inFlightRefreshPromise) return inFlightRefreshPromise;
+
+  const refreshToken = getStoredRefreshToken();
+  if (!refreshToken) return null;
+
+  const fetchImpl = nativeFetchRef || window.fetch.bind(window);
+
+  inFlightRefreshPromise = (async () => {
+    try {
+      const res = await fetchImpl(buildApiUrl('/api/v1/auth/refresh'), {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ refreshToken }),
+      });
+
+      if (!res.ok) {
+        if (res.status === 401 || res.status === 403) {
+          clearStoredAuthSession();
+          if (forceLogoutOnInvalid) forceLogoutOnInvalid();
+        }
+        return null;
+      }
+
+      const body = await res.json().catch(() => null);
+      const nextAccess = body?.data?.accessToken;
+      const nextRefresh = body?.data?.refreshToken;
+      const expiresInSeconds = Number(body?.data?.expiresInSeconds) || 8 * 3600;
+
+      if (!nextAccess) return null;
+
+      storeAuthToken(nextAccess, true);
+      if (nextRefresh) {
+        storeRefreshToken(nextRefresh, true);
+      }
+      sessionStorage.setItem('aotuc_session_active', 'true');
+      localStorage.setItem(
+        'aotuc_session_expires_at',
+        String(Date.now() + Math.max(4 * 3600, expiresInSeconds) * 1000)
+      );
+
+      return nextAccess;
+    } catch (_) {
+      // Transient network / offline error: keep existing local session intact
+      return null;
+    } finally {
+      inFlightRefreshPromise = null;
+    }
+  })();
+
+  return inFlightRefreshPromise;
+}
+
+let isAuthInterceptorInstalled = false;
+
+/**
+ * Installs a transparent fetch wrapper for AOTUC API calls so expiring tokens are
+ * refreshed proactively and transient 401 token expirations retry once seamlessly.
+ */
+export function installAuthFetchInterceptor(onSessionExpired?: () => void): void {
+  if (typeof window === 'undefined' || isAuthInterceptorInstalled) return;
+  isAuthInterceptorInstalled = true;
+  nativeFetchRef = window.fetch.bind(window);
+  const rawFetch = nativeFetchRef;
+
+  window.fetch = async (input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
+    const urlStr = typeof input === 'string' ? input : input instanceof Request ? input.url : String(input);
+    const isApiRequest =
+      urlStr.includes('/api/v1/') &&
+      !urlStr.includes('/api/v1/auth/login') &&
+      !urlStr.includes('/api/v1/auth/refresh') &&
+      !urlStr.includes('/api/v1/auth/logout') &&
+      !urlStr.includes('/api/v1/verification/');
+
+    if (!isApiRequest) {
+      return rawFetch(input, init);
+    }
+
+    let currentToken = getStoredAuthToken();
+    const hasRefresh = Boolean(getStoredRefreshToken());
+    if (currentToken && hasRefresh && isJwtExpiringSoon(currentToken, 900) && navigator.onLine) {
+      const refreshed = await refreshAuthSessionOnce(onSessionExpired);
+      if (refreshed) {
+        currentToken = refreshed;
+      }
+    }
+
+    const withAuthHeaders = (tokenToUse: string | null): RequestInit | undefined => {
+      if (!tokenToUse) return init;
+      const existingAuth =
+        (init?.headers instanceof Headers
+          ? init.headers.get('Authorization')
+          : Array.isArray(init?.headers)
+          ? init.headers.find(([k]) => k.toLowerCase() === 'authorization')?.[1]
+          : (init?.headers as Record<string, string> | undefined)?.Authorization ||
+            (init?.headers as Record<string, string> | undefined)?.authorization) || null;
+      if (!existingAuth) return init;
+      const nextHeaders = new Headers(init?.headers || {});
+      nextHeaders.set('Authorization', `Bearer ${tokenToUse}`);
+      return { ...init, headers: nextHeaders };
+    };
+
+    const response = await rawFetch(input, withAuthHeaders(currentToken));
+
+    if (response.status === 401 && hasRefresh && navigator.onLine) {
+      const refreshed = await refreshAuthSessionOnce(onSessionExpired);
+      if (refreshed) {
+        return rawFetch(input, withAuthHeaders(refreshed));
+      }
+    }
+
+    return response;
+  };
 }
 
 export async function parseApiResponse<T = any>(response: Response): Promise<T | null> {

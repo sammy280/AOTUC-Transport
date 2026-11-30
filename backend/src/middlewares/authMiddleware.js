@@ -305,7 +305,8 @@ export function requireCommuneScope(sourceLocation = 'params', fieldName = 'comm
     }
 
     // Verify user's assigned commune matches target
-    if (req.user.communeId !== targetCommuneId) {
+    const targetCommuneId = req[sourceLocation]?.[fieldName];
+    if (req.user.communeId && targetCommuneId && req.user.communeId !== targetCommuneId) {
       logger.warn('Access denied by Territorial Scope policy', {
         userId: req.user.id,
         userCommune: req.user.communeId,

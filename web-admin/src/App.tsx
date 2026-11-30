@@ -25,7 +25,17 @@ import LoginView from './features/auth/LoginView';
 import AccessDenied from './components/AccessDenied';
 import PublicVerificationView from './features/verification/PublicVerificationView';
 import { isTabAllowed, getDefaultTab } from './utils/permissions';
-import { buildApiUrl, getStoredAuthToken, storeAuthToken } from './utils/api';
+import {
+  buildApiUrl,
+  getStoredAuthToken,
+  getStoredRefreshToken,
+  storeAuthToken,
+  storeRefreshToken,
+  clearStoredAuthSession,
+  isJwtExpiringSoon,
+  refreshAuthSessionOnce,
+  installAuthFetchInterceptor,
+} from './utils/api';
 import { useTheme } from './context/ThemeContext';
 import { isCurrentSessionOffline, clearActiveOfflineSession } from './utils/offlineAuthService';
 
@@ -121,73 +131,137 @@ export const App: React.FC = () => {
     };
   });
 
-  // Keep ThemeContext synchronized with the authenticated user and refresh profile (including avatarUrl) from PostgreSQL
+  // Keep ThemeContext synchronized, keep active session refreshed (>= 4h+ lifetime & across F5 reloads),
+  // and refresh profile (including avatarUrl) from PostgreSQL.
   React.useEffect(() => {
-    if (isAuthenticated && currentUser?.id) {
-      setUser(currentUser.id);
-      const token = getStoredAuthToken();
-      if (token) {
-        fetch(buildApiUrl('/api/v1/auth/me'), {
-          headers: { Authorization: `Bearer ${token}` },
-        })
-          .then((res) => {
-            if (res.status === 401 && typeof navigator !== 'undefined' && navigator.onLine) {
-              // Stale or expired token: clear session cleanly so login screen appears instead of empty lists
-              sessionStorage.removeItem('aotuc_session_active');
-              sessionStorage.removeItem('aotuc_user');
-              sessionStorage.removeItem('aotuc_auth_token');
-              localStorage.removeItem('aotuc_auth_token');
-              localStorage.removeItem('aotuc_user');
-              setIsAuthenticated(false);
-              setUser(null);
-              return null;
-            }
-            return res.ok ? res.json() : null;
-          })
-          .then((body) => {
-            const apiUser = body?.data?.user || body?.data;
-            if (apiUser && apiUser.id) {
-              setCurrentUser((prev) => {
-                const updated: UserContext = {
-                  ...prev,
-                  id: apiUser.id,
-                  name: `${apiUser.firstName || ''} ${apiUser.lastName || ''}`.trim() || prev.name,
-                  email: apiUser.email || prev.email,
-                  phoneNumber: apiUser.phoneNumber || prev.phoneNumber,
-                  jobTitle: apiUser.jobTitle || prev.jobTitle,
-                  avatarUrl: apiUser.avatarUrl ?? prev.avatarUrl ?? null,
-                  communeId: apiUser.communeId ?? prev.communeId ?? null,
-                  communeName: apiUser.commune?.name || prev.communeName,
-                };
-                sessionStorage.setItem('aotuc_user', JSON.stringify(updated));
-                if (localStorage.getItem('aotuc_user')) {
-                  localStorage.setItem('aotuc_user', JSON.stringify(updated));
-                }
-                return updated;
-              });
-            }
-          })
-          .catch(() => {});
-      }
-    } else {
+    installAuthFetchInterceptor(() => {
+      clearActiveOfflineSession();
+      clearStoredAuthSession();
+      setIsOfflineSession(false);
       setUser(null);
+      setIsAuthenticated(false);
+    });
+  }, [setUser]);
+
+  React.useEffect(() => {
+    if (!isAuthenticated || !currentUser?.id) {
+      setUser(null);
+      return;
     }
-  }, [isAuthenticated, currentUser?.id, setUser]);
+
+    setUser(currentUser.id);
+    if (isOfflineSession) return;
+
+    let cancelled = false;
+
+    const syncProfileAndSession = async () => {
+      let token = getStoredAuthToken();
+      if (!token) return;
+
+      // Proactively rotate if token is already expired or within 30 minutes of expiry
+      if (isJwtExpiringSoon(token, 1800) && getStoredRefreshToken() && navigator.onLine) {
+        const refreshed = await refreshAuthSessionOnce();
+        if (refreshed) token = refreshed;
+      }
+
+      try {
+        let res = await fetch(buildApiUrl('/api/v1/auth/me'), {
+          headers: { Authorization: `Bearer ${token}` },
+        });
+
+        if (res.status === 401 && getStoredRefreshToken() && navigator.onLine) {
+          const refreshed = await refreshAuthSessionOnce();
+          if (refreshed) {
+            res = await fetch(buildApiUrl('/api/v1/auth/me'), {
+              headers: { Authorization: `Bearer ${refreshed}` },
+            });
+          }
+        }
+
+        if (cancelled) return;
+
+        if (res.status === 401 && typeof navigator !== 'undefined' && navigator.onLine) {
+          clearStoredAuthSession();
+          setIsAuthenticated(false);
+          setUser(null);
+          return;
+        }
+
+        if (res.ok) {
+          const body = await res.json().catch(() => null);
+          const apiUser = body?.data?.user || body?.data;
+          if (apiUser && apiUser.id) {
+            setCurrentUser((prev) => {
+              const updated: UserContext = {
+                ...prev,
+                id: apiUser.id,
+                name: `${apiUser.firstName || ''} ${apiUser.lastName || ''}`.trim() || prev.name,
+                email: apiUser.email || prev.email,
+                phoneNumber: apiUser.phoneNumber || prev.phoneNumber,
+                jobTitle: apiUser.jobTitle || prev.jobTitle,
+                avatarUrl: apiUser.avatarUrl ?? prev.avatarUrl ?? null,
+                communeId: apiUser.communeId ?? prev.communeId ?? null,
+                communeName: apiUser.commune?.name || prev.communeName,
+              };
+              sessionStorage.setItem('aotuc_user', JSON.stringify(updated));
+              localStorage.setItem('aotuc_user', JSON.stringify(updated));
+              return updated;
+            });
+          }
+        }
+      } catch (_) {}
+    };
+
+    syncProfileAndSession();
+
+    const intervalId = window.setInterval(() => {
+      const tok = getStoredAuthToken();
+      if (tok && isJwtExpiringSoon(tok, 1800) && navigator.onLine) {
+        refreshAuthSessionOnce();
+      }
+    }, 10 * 60 * 1000);
+
+    const handleVisibility = () => {
+      if (document.visibilityState === 'visible') {
+        const tok = getStoredAuthToken();
+        if (tok && isJwtExpiringSoon(tok, 1800) && navigator.onLine) {
+          refreshAuthSessionOnce();
+        }
+      }
+    };
+    document.addEventListener('visibilitychange', handleVisibility);
+
+    return () => {
+      cancelled = true;
+      window.clearInterval(intervalId);
+      document.removeEventListener('visibilitychange', handleVisibility);
+    };
+  }, [isAuthenticated, currentUser?.id, isOfflineSession, setUser]);
 
   const handleUpdateCurrentUser = (patch: Partial<UserContext>) => {
     setCurrentUser((prev) => {
       const updated = { ...prev, ...patch };
       sessionStorage.setItem('aotuc_user', JSON.stringify(updated));
-      if (localStorage.getItem('aotuc_user')) {
-        localStorage.setItem('aotuc_user', JSON.stringify(updated));
-      }
+      localStorage.setItem('aotuc_user', JSON.stringify(updated));
       return updated;
     });
   };
 
   const [currentTab, setCurrentTab] = useState<string>(() => {
+    if (typeof window !== 'undefined') {
+      const savedTab = sessionStorage.getItem('aotuc_current_tab');
+      if (savedTab && isTabAllowed(currentUser.role, savedTab, isOfflineSession)) {
+        return savedTab;
+      }
+    }
     return getDefaultTab(currentUser.role);
   });
+
+  React.useEffect(() => {
+    if (isAuthenticated && currentTab) {
+      sessionStorage.setItem('aotuc_current_tab', currentTab);
+    }
+  }, [isAuthenticated, currentTab]);
   const [isMobileMenuOpen, setIsMobileMenuOpen] = useState<boolean>(false);
   const [notifications, setNotifications] = useState<NotificationItem[]>(INITIAL_NOTIFICATIONS);
   const [toasts, setToasts] = useState<ToastMessage[]>([]);
@@ -211,23 +285,34 @@ export const App: React.FC = () => {
     setToasts((prev) => prev.filter((t) => t.id !== id));
   };
 
-  const handleLoginSuccess = (user: UserContext, token?: string, isOffline?: boolean) => {
+  const handleLoginSuccess = (user: UserContext, token?: string, isOffline?: boolean, refreshToken?: string) => {
     const offlineMode = isOffline !== undefined ? isOffline : isCurrentSessionOffline();
     setIsOfflineSession(offlineMode);
     sessionStorage.setItem('aotuc_session_active', 'true');
     sessionStorage.setItem('aotuc_user', JSON.stringify(user));
+    if (!offlineMode) {
+      localStorage.setItem('aotuc_user', JSON.stringify(user));
+      if (!localStorage.getItem('aotuc_session_expires_at')) {
+        localStorage.setItem('aotuc_session_expires_at', String(Date.now() + 8 * 3600 * 1000));
+      }
+    }
     if (offlineMode) {
       sessionStorage.setItem('aotuc_is_offline_session', 'true');
     } else {
       sessionStorage.removeItem('aotuc_is_offline_session');
     }
     if (token) {
-      storeAuthToken(token);
+      storeAuthToken(token, !offlineMode);
+    }
+    if (refreshToken) {
+      storeRefreshToken(refreshToken, !offlineMode);
     }
     setCurrentUser(user);
     setUser(user.id);
     setIsAuthenticated(true);
-    setCurrentTab(getDefaultTab(user.role, offlineMode));
+    const defaultTab = getDefaultTab(user.role, offlineMode);
+    setCurrentTab(defaultTab);
+    sessionStorage.setItem('aotuc_current_tab', defaultTab);
     if (offlineMode) {
       showToast(
         'warning',
@@ -240,13 +325,20 @@ export const App: React.FC = () => {
   };
 
   const handleLogout = () => {
+    const refreshToken = getStoredRefreshToken();
+    const accessToken = getStoredAuthToken();
+    if (refreshToken && accessToken && navigator.onLine) {
+      fetch(buildApiUrl('/api/v1/auth/logout'), {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${accessToken}`,
+        },
+        body: JSON.stringify({ refreshToken }),
+      }).catch(() => {});
+    }
     clearActiveOfflineSession();
-    sessionStorage.removeItem('aotuc_session_active');
-    sessionStorage.removeItem('aotuc_user');
-    sessionStorage.removeItem('aotuc_auth_token');
-    sessionStorage.removeItem('aotuc_is_offline_session');
-    localStorage.removeItem('aotuc_auth_token');
-    localStorage.removeItem('aotuc_user');
+    clearStoredAuthSession();
     setIsOfflineSession(false);
     setUser(null);
     setIsAuthenticated(false);

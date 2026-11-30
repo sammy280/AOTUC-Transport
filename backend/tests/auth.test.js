@@ -217,6 +217,10 @@ describe('Milestone 1 & Phase 2 — Backend Authentication, Session Rotation & M
       expect(res.body.success).toBe(true);
       expect(res.body.data).toHaveProperty('accessToken');
       expect(res.body.data).toHaveProperty('refreshToken');
+      expect(res.body.data.expiresInSeconds).toBeGreaterThanOrEqual(4 * 3600);
+
+      const decodedAccess = jwt.decode(res.body.data.accessToken);
+      expect(decodedAccess.exp - decodedAccess.iat).toBeGreaterThanOrEqual(4 * 3600);
 
       issuedAccessToken = res.body.data.accessToken;
       issuedRefreshToken = res.body.data.refreshToken;

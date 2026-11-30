@@ -18,6 +18,9 @@ import {
   ensureVehicleAotucLicenseNumber,
 } from '../src/services/aotucLicenceGenerator.js';
 import PdfBadgeService from '../src/services/pdfBadgeService.js';
+import { CONAKRY_TRANSPORT_LINES, CONAKRY_PENINSULA_COASTLINE } from '../src/config/conakryMapData.js';
+
+const __dirname_test = path.dirname(fileURLToPath(import.meta.url));
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -418,5 +421,30 @@ describe('AOTUC Management Requirements — 5 Chauffeur Categories, VIN, Auto-Li
       });
       expect(pdfNoPhoto.slice(0, 5).toString('utf8')).toBe('%PDF-');
     }
+  });
+
+  it('6. Includes Conakry map & real transport lines (without stop dots/markers), enlarged logos, NOM prefix & banner title consistently', () => {
+    expect(CONAKRY_PENINSULA_COASTLINE.length).toBeGreaterThanOrEqual(10);
+    expect(CONAKRY_TRANSPORT_LINES.map((l) => l.code)).toEqual(['L-01', 'L-02', 'L-03', 'L-04']);
+    for (const line of CONAKRY_TRANSPORT_LINES) {
+      expect(line.colorHex).toMatch(/^#[0-9A-F]{6}$/i);
+      expect(line.coordinates.length).toBeGreaterThanOrEqual(3);
+    }
+
+    const badgeCardSrc = fs.readFileSync(
+      path.resolve(__dirname_test, '../../web-admin/src/features/badges/ChauffeurBadgeCard.tsx'),
+      'utf8'
+    );
+    expect(badgeCardSrc).toContain('CARTE PROFESSIONNEL TRANSPORT URBAIN');
+    expect(badgeCardSrc).toContain('NOM :');
+    expect(badgeCardSrc).toContain('renderConakryMapBackdrop');
+    expect(badgeCardSrc).toContain("printColorAdjust: 'exact'");
+
+    // Ensure the Conakry map SVG block does NOT draw stop circles/markers/icons
+    const mapStart = badgeCardSrc.indexOf('const renderConakryMapBackdrop');
+    const mapEnd = badgeCardSrc.indexOf('const renderGeometricBannerBackdrop');
+    const mapSection = badgeCardSrc.slice(mapStart, mapEnd);
+    expect(mapSection).not.toContain('<circle');
+    expect(mapSection).toContain('CONAKRY_BADGE_TRANSPORT_LINES.map');
   });
 });

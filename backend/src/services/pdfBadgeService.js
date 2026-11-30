@@ -5,6 +5,12 @@ import fs from 'fs';
 import { fileURLToPath } from 'url';
 import { AOTUC_BRANDING } from '../config/branding.js';
 import { resolveDriverTransportSector } from '../config/sectorColors.js';
+import {
+  CONAKRY_PENINSULA_COASTLINE,
+  CONAKRY_SUBTLE_ARTERIES,
+  CONAKRY_TRANSPORT_LINES,
+  projectPolyline,
+} from '../config/conakryMapData.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -164,11 +170,16 @@ export class PdfBadgeService {
         doc.restore();
 
         // Top Paired Institutional Identities (Left: République de Guinée | Right: AOTUC — No Divider)
-        doc.circle(19, 16.5, 7.2).fillOpacity(0.95).fill('#FFFFFF').fillOpacity(1);
+        // Enlarged bright white circular backdrops so both official emblems stand out clearly
+        doc
+          .save()
+          .circle(18.5, 16.5, 9.2)
+          .fillAndStroke('#FFFFFF', '#E2E8F0')
+          .restore();
         if (fs.existsSync(GUINEA_LOGO_PATH)) {
           try {
-            doc.image(GUINEA_LOGO_PATH, 13, 10.5, {
-              fit: [12, 12],
+            doc.image(GUINEA_LOGO_PATH, 11, 9, {
+              fit: [15, 15],
               align: 'center',
               valign: 'center',
             });
@@ -179,26 +190,26 @@ export class PdfBadgeService {
           .fontSize(4.6)
           .font('Helvetica-Bold')
           .fillColor(leftHeaderPrimaryColor)
-          .text('RÉPUBLIQUE DE GUINÉE', 28.5, 10.5, { lineBreak: false });
+          .text('RÉPUBLIQUE DE GUINÉE', 30.5, 10.5, { lineBreak: false });
         doc
           .fontSize(3.7)
           .font('Helvetica-Bold')
           .fillColor(leftHeaderSecondaryColor)
-          .text('MINISTÈRE DES TRANSPORTS', 28.5, 15.6, { lineBreak: false });
+          .text('MINISTÈRE DES TRANSPORTS', 30.5, 15.6, { lineBreak: false });
         doc
           .fontSize(3.3)
           .font('Helvetica-Bold')
           .fillColor(leftHeaderMottoColor)
-          .text('Travail — Justice — Solidarité', 28.5, 20.1, { lineBreak: false });
+          .text('Travail — Justice — Solidarité', 30.5, 20.1, { lineBreak: false });
 
-        // Right Group: AOTUC (Circular logo + right-aligned text)
+        // Right Group: AOTUC (Enlarged circular logo + right-aligned text)
         doc
           .fontSize(4.6)
           .font('Helvetica-Bold')
           .fillColor('#FFFFFF')
           .text('AOTUC-TRANSPORT', 120, 10.5, {
             align: 'right',
-            width: 91,
+            width: 89,
             lineBreak: false,
           });
         doc
@@ -207,7 +218,7 @@ export class PdfBadgeService {
           .fillColor('#E2E8F0')
           .text('Autorité Organisatrice des Transports', 120, 15.6, {
             align: 'right',
-            width: 91,
+            width: 89,
             lineBreak: false,
           });
         doc
@@ -216,15 +227,19 @@ export class PdfBadgeService {
           .fillColor('#E2E8F0')
           .text('Urbains de Conakry', 120, 19.6, {
             align: 'right',
-            width: 91,
+            width: 89,
             lineBreak: false,
           });
 
-        doc.circle(222, 16.2, 6.6).fill('#FFFFFF');
+        doc
+          .save()
+          .circle(221.5, 16.5, 8.4)
+          .fillAndStroke('#FFFFFF', '#E2E8F0')
+          .restore();
         if (fs.existsSync(OFFICIAL_LOGO_PATH)) {
           try {
-            doc.image(OFFICIAL_LOGO_PATH, 216.5, 10.7, {
-              fit: [11, 11],
+            doc.image(OFFICIAL_LOGO_PATH, 214.5, 9.5, {
+              fit: [14, 14],
               align: 'center',
               valign: 'center',
             });
@@ -232,13 +247,81 @@ export class PdfBadgeService {
         }
       };
 
+      /**
+       * Draws the authentic Conakry Peninsula geographic background + registered AOTUC
+       * transport line polylines ONLY (strictly zero stop markers, circles or station icons).
+       */
+      const drawConakryMapBackdrop = (viewport) => {
+        doc.save();
+        doc.rect(viewport.x, viewport.y, viewport.width, viewport.height).clip();
+
+        // Pale Atlantic coastal water background
+        doc.save().fillOpacity(0.58).rect(viewport.x, viewport.y, viewport.width, viewport.height).fill('#EFF6FF').restore();
+
+        // Conakry Peninsula coastline polygon
+        const coastPts = projectPolyline(CONAKRY_PENINSULA_COASTLINE, viewport);
+        if (coastPts.length > 2) {
+          doc.save();
+          doc.moveTo(coastPts[0][0], coastPts[0][1]);
+          for (let i = 1; i < coastPts.length; i += 1) {
+            doc.lineTo(coastPts[i][0], coastPts[i][1]);
+          }
+          doc.closePath();
+          doc.fillOpacity(0.92).strokeOpacity(0.45).fillColor('#FFFFFF').strokeColor('#94A3B8').lineWidth(0.75).fillAndStroke();
+          doc.restore();
+        }
+
+        // Subtle arterial roads
+        for (const artery of CONAKRY_SUBTLE_ARTERIES) {
+          const pts = projectPolyline(artery, viewport);
+          if (pts.length < 2) continue;
+          doc.save();
+          doc.moveTo(pts[0][0], pts[0][1]);
+          for (let i = 1; i < pts.length; i += 1) {
+            doc.lineTo(pts[i][0], pts[i][1]);
+          }
+          doc.strokeOpacity(0.52).strokeColor('#CBD5E1').lineWidth(0.8).lineCap('round').lineJoin('round').stroke();
+          doc.restore();
+        }
+
+        // Real registered AOTUC transport lines (lines ONLY — zero stop circles/icons)
+        for (const line of CONAKRY_TRANSPORT_LINES) {
+          const pts = projectPolyline(line.coordinates, viewport);
+          if (pts.length < 2) continue;
+          doc.save();
+          doc.moveTo(pts[0][0], pts[0][1]);
+          for (let i = 1; i < pts.length; i += 1) {
+            doc.lineTo(pts[i][0], pts[i][1]);
+          }
+          doc.strokeOpacity(0.42).strokeColor(line.colorHex).lineWidth(1.5).lineCap('round').lineJoin('round').stroke();
+          doc.restore();
+        }
+
+        doc.restore();
+      };
+
       // =======================================================================
       // RECTO (FRONT) — Faithful Reproduction of Provided Reference Badge Design
       // =======================================================================
       doc.rect(0, 0, 242.65, 153).fill('#FFFFFF');
 
+      // Subtle Conakry Peninsula + Transport Lines Map in the lower card body (behind foreground info)
+      drawConakryMapBackdrop({ x: 7, y: 63, width: 228.65, height: 84 });
+
       // 1. Inset Layered Faceted Geometric Top Header Banner (y = 6.5..64.5, h = 58pt)
       drawGeometricHeader(58);
+
+      // Middle Official Title inside Colored Banner
+      doc
+        .fontSize(5.1)
+        .font('Helvetica-Bold')
+        .fillColor(isYellowCategory ? '#0B1E36' : '#FFFFFF')
+        .text('CARTE PROFESSIONNEL TRANSPORT URBAIN', 66, 29.8, {
+          align: 'center',
+          width: 164,
+          characterSpacing: 0.4,
+          lineBreak: false,
+        });
 
       // 2. Prominent Category Title inside Lower Right of Top Banner (starts cleanly past portrait x=72)
       const catTitleSize = activeBadgeTitle.length > 16 ? 8.8 : 10.2;
@@ -314,16 +397,22 @@ export class PdfBadgeService {
           .text('PORTRAIT', px, py + 22, { align: 'center', width: pSize });
       }
 
-      // 4. Upper-Right Identity Block on White Body: Name -> LARGE BOLD COMMUNE -> Groupe Syndicat
+      // 4. Upper-Right Identity Block on White Body: Nom -> LARGE BOLD COMMUNE -> Groupe Syndicat
       const idX = 71;
       const idWidth = 162;
 
       doc
-        .fontSize(9.8)
+        .fontSize(4.6)
+        .font('Helvetica-Bold')
+        .fillColor(darkHex)
+        .text('NOM :', idX, 70.6, { lineBreak: false });
+
+      doc
+        .fontSize(9.4)
         .font('Helvetica-Bold')
         .fillColor('#0F172A')
-        .text(driverName.trim(), idX, 68, {
-          width: idWidth,
+        .text(driverName.trim(), idX + 18, 67.6, {
+          width: idWidth - 18,
           lineBreak: false,
           ellipsis: true,
         });
@@ -426,24 +515,37 @@ export class PdfBadgeService {
       doc.image(qrBuffer, 190, 110.5, { width: 36, height: 36 });
 
       // =======================================================================
-      // VERSO (BACK) — Matching White Card + Faceted Geometric Header
+      // VERSO (BACK) — Matching White Card + Conakry Map + Faceted Geometric Header
       // =======================================================================
       doc.addPage();
       doc.rect(0, 0, 242.65, 153).fill('#FFFFFF');
 
-      drawGeometricHeader(40);
+      drawConakryMapBackdrop({ x: 7, y: 50, width: 228.65, height: 88 });
+
+      drawGeometricHeader(43);
+
+      doc
+        .fontSize(4.5)
+        .font('Helvetica-Bold')
+        .fillColor(isYellowCategory ? '#0B1E36' : '#FFFFFF')
+        .text('CARTE PROFESSIONNEL TRANSPORT URBAIN', 18, 25.2, {
+          align: 'center',
+          width: 206.65,
+          characterSpacing: 0.4,
+          lineBreak: false,
+        });
 
       doc
         .save()
         .fillOpacity(isYellowCategory ? 0.94 : 0.35)
-        .roundedRect(24, 29, 194.65, 13, 2.5)
+        .roundedRect(24, 33.5, 194.65, 12, 2.5)
         .fill(isYellowCategory ? '#FEF08A' : '#0B1E36')
         .restore();
       doc
-        .fontSize(5.8)
+        .fontSize(5.4)
         .font('Helvetica-Bold')
         .fillColor(categoryTitleTextColor)
-        .text(`CONDITIONS D'EXERCICE • ${activeBadgeTitle}`, 24, 32.2, {
+        .text(`CONDITIONS D'EXERCICE • ${activeBadgeTitle}`, 24, 36.4, {
           align: 'center',
           width: 194.65,
         });
@@ -456,19 +558,19 @@ export class PdfBadgeService {
         .text(
           '1. Carte professionnelle strictement personnelle, incessible et propriété de l\'AOTUC.',
           10,
-          52,
+          54,
           { width: 222 }
         );
       doc.text(
         '2. Présentation obligatoire à toute réquisition des contrôleurs AOTUC et de la Police Routière.',
         10,
-        61.5,
+        63,
         { width: 222 }
       );
       doc.text(
         '3. Le scan du QR code Ed25519 certifie l\'identité, la commune, le syndicat et la validité en temps réel.',
         10,
-        71,
+        72,
         { width: 222 }
       );
 

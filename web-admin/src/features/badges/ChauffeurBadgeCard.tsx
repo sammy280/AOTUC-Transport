@@ -1,6 +1,12 @@
 import React from 'react';
 import { QrCode, User, CheckCircle2, Clock, XCircle } from 'lucide-react';
 import { resolveSectorConfig } from '../../utils/sectorColors';
+import {
+  CONAKRY_PENINSULA_COASTLINE,
+  CONAKRY_SUBTLE_ARTERIES,
+  CONAKRY_BADGE_TRANSPORT_LINES,
+  buildSvgPolylinePoints,
+} from '../../utils/conakryMapData';
 
 export interface ChauffeurBadgeCardProps {
   badgeNumber: string;
@@ -155,6 +161,84 @@ export const ChauffeurBadgeCard: React.FC<ChauffeurBadgeCardProps> = ({
   })();
 
   /**
+   * Subtle, high-contrast-safe Geographic Map of Greater Conakry with REAL AOTUC
+   * transport line traces only (strictly zero stop dots, circles, markers, or icons).
+   */
+  const renderConakryMapBackdrop = () => {
+    const mapViewport = { x: 0, y: 0, width: 1000, height: 380 };
+    const coastlinePoints = buildSvgPolylinePoints(CONAKRY_PENINSULA_COASTLINE, mapViewport);
+
+    return (
+      <div
+        aria-hidden="true"
+        style={{
+          position: 'absolute',
+          inset: 0,
+          zIndex: 0,
+          overflow: 'hidden',
+          pointerEvents: 'none',
+          WebkitPrintColorAdjust: 'exact',
+          printColorAdjust: 'exact',
+        }}
+      >
+        <svg
+          viewBox="0 0 1000 380"
+          preserveAspectRatio="none"
+          style={{
+            width: '100%',
+            height: '100%',
+            display: 'block',
+            WebkitPrintColorAdjust: 'exact',
+            printColorAdjust: 'exact',
+          }}
+        >
+          {/* Coastal Atlantic Ocean subtle tint */}
+          <rect x="0" y="0" width="1000" height="380" fill="#EFF6FF" fillOpacity="0.62" />
+
+          {/* Conakry Peninsula & Mainland geographic landmass */}
+          <polygon
+            points={coastlinePoints}
+            fill="#FFFFFF"
+            fillOpacity="0.92"
+            stroke="#94A3B8"
+            strokeWidth="3.2"
+            strokeOpacity="0.45"
+            strokeLinejoin="round"
+          />
+
+          {/* Subtle arterial road backbone */}
+          {CONAKRY_SUBTLE_ARTERIES.map((artery, idx) => (
+            <polyline
+              key={`art-${idx}`}
+              points={buildSvgPolylinePoints(artery, mapViewport)}
+              fill="none"
+              stroke="#CBD5E1"
+              strokeWidth="3.5"
+              strokeOpacity="0.55"
+              strokeLinecap="round"
+              strokeLinejoin="round"
+            />
+          ))}
+
+          {/* Real Registered AOTUC Transport Lines (ONLY lines — NO stops/circles/icons) */}
+          {CONAKRY_BADGE_TRANSPORT_LINES.map((line) => (
+            <polyline
+              key={line.code}
+              points={buildSvgPolylinePoints(line.coordinates, mapViewport)}
+              fill="none"
+              stroke={line.colorHex}
+              strokeWidth="6.5"
+              strokeOpacity="0.42"
+              strokeLinecap="round"
+              strokeLinejoin="round"
+            />
+          ))}
+        </svg>
+      </div>
+    );
+  };
+
+  /**
    * Inset faceted geometric top banner shared across Front (Recto) & Back (Verso),
    * faithfully reproducing the layered diagonal polygons of the reference design.
    */
@@ -207,23 +291,24 @@ export const ChauffeurBadgeCard: React.FC<ChauffeurBadgeCardProps> = ({
         style={{
           display: 'flex',
           alignItems: 'center',
-          gap: '4px',
+          gap: '4.5px',
           minWidth: 0,
           flexShrink: 0,
         }}
       >
         <div
           style={{
-            width: isPrintMode ? '22px' : 'clamp(19px, 4.8vw, 23px)',
-            height: isPrintMode ? '22px' : 'clamp(19px, 4.8vw, 23px)',
+            width: isPrintMode ? '27px' : 'clamp(24px, 6vw, 29px)',
+            height: isPrintMode ? '27px' : 'clamp(24px, 6vw, 29px)',
             borderRadius: '9999px',
-            backgroundColor: 'rgba(255,255,255,0.94)',
+            backgroundColor: '#FFFFFF',
+            border: '1.5px solid rgba(255,255,255,0.98)',
             padding: '1.5px',
             display: 'flex',
             alignItems: 'center',
             justifyContent: 'center',
             flexShrink: 0,
-            boxShadow: '0 1px 2px rgba(0,0,0,0.2)',
+            boxShadow: '0 2px 5px rgba(0,0,0,0.32)',
           }}
         >
           <img
@@ -276,23 +361,24 @@ export const ChauffeurBadgeCard: React.FC<ChauffeurBadgeCardProps> = ({
         style={{
           display: 'flex',
           alignItems: 'center',
-          gap: '4px',
+          gap: '4.5px',
           minWidth: 0,
           justifyContent: 'flex-end',
         }}
       >
         <div
           style={{
-            width: isPrintMode ? '19px' : 'clamp(17px, 4.2vw, 20px)',
-            height: isPrintMode ? '19px' : 'clamp(17px, 4.2vw, 20px)',
+            width: isPrintMode ? '24.5px' : 'clamp(22px, 5.4vw, 26px)',
+            height: isPrintMode ? '24.5px' : 'clamp(22px, 5.4vw, 26px)',
             borderRadius: '9999px',
             backgroundColor: '#FFFFFF',
+            border: '1.5px solid rgba(255,255,255,0.98)',
             padding: '1.5px',
             display: 'flex',
             alignItems: 'center',
             justifyContent: 'center',
             flexShrink: 0,
-            boxShadow: '0 1px 2px rgba(0,0,0,0.28)',
+            boxShadow: '0 2px 5px rgba(0,0,0,0.34)',
           }}
         >
           <img
@@ -371,8 +457,9 @@ export const ChauffeurBadgeCard: React.FC<ChauffeurBadgeCardProps> = ({
           <div
             style={{
               position: 'relative',
-              height: '29%',
-              minHeight: '46px',
+              zIndex: 2,
+              height: '33%',
+              minHeight: '50px',
               display: 'flex',
               flexDirection: 'column',
               justifyContent: 'space-between',
@@ -385,21 +472,36 @@ export const ChauffeurBadgeCard: React.FC<ChauffeurBadgeCardProps> = ({
               style={{
                 position: 'relative',
                 zIndex: 3,
-                padding: '2px 8px 4px 8px',
+                padding: '1px 8px 3px 8px',
                 display: 'flex',
+                flexDirection: 'column',
                 alignItems: 'center',
                 justifyContent: 'center',
+                gap: '1.5px',
               }}
             >
               <span
                 style={{
-                  fontSize: 'clamp(6px, 1.5vw, 7.5px)',
+                  fontSize: isPrintMode ? '5.8px' : 'clamp(5.2px, 1.3vw, 6.4px)',
+                  fontWeight: 900,
+                  color: isYellowCategory ? '#0B1E36' : '#FFFFFF',
+                  letterSpacing: '0.07em',
+                  textTransform: 'uppercase',
+                  textShadow: isYellowCategory ? 'none' : '0 1px 2px rgba(0,0,0,0.35)',
+                  whiteSpace: 'nowrap',
+                }}
+              >
+                CARTE PROFESSIONNEL TRANSPORT URBAIN
+              </span>
+              <span
+                style={{
+                  fontSize: 'clamp(5.6px, 1.4vw, 7px)',
                   fontWeight: 900,
                   color: isYellowCategory ? '#0B1E36' : '#FFFFFF',
                   letterSpacing: '0.07em',
                   textTransform: 'uppercase',
                   backgroundColor: isYellowCategory ? 'rgba(254, 240, 138, 0.92)' : 'rgba(11, 30, 54, 0.35)',
-                  padding: '1.5px 8px',
+                  padding: '1px 8px',
                   borderRadius: '3px',
                   whiteSpace: 'nowrap',
                 }}
@@ -409,9 +511,10 @@ export const ChauffeurBadgeCard: React.FC<ChauffeurBadgeCardProps> = ({
             </div>
           </div>
 
-          {/* Regulatory Text & Identity Summary on Crisp White Body */}
+          {/* Regulatory Text & Identity Summary on Crisp White Body + Conakry Map */}
           <div
             style={{
+              position: 'relative',
               flex: 1,
               display: 'flex',
               flexDirection: 'column',
@@ -420,9 +523,12 @@ export const ChauffeurBadgeCard: React.FC<ChauffeurBadgeCardProps> = ({
               fontSize: '6.6px',
               lineHeight: 1.28,
               color: '#1E293B',
+              overflow: 'hidden',
+              borderRadius: '0 0 4px 4px',
             }}
           >
-            <div style={{ display: 'flex', flexDirection: 'column', gap: '2px' }}>
+            {renderConakryMapBackdrop()}
+            <div style={{ position: 'relative', zIndex: 2, display: 'flex', flexDirection: 'column', gap: '2px' }}>
               <div>
                 <b>1.</b> Carte professionnelle strictement personnelle, incessible et propriété de l’AOTUC.
               </div>
@@ -436,7 +542,9 @@ export const ChauffeurBadgeCard: React.FC<ChauffeurBadgeCardProps> = ({
 
             <div
               style={{
-                backgroundColor: '#F8FAFC',
+                position: 'relative',
+                zIndex: 2,
+                backgroundColor: 'rgba(248, 250, 252, 0.9)',
                 border: '1px solid #E2E8F0',
                 borderLeft: `3.5px solid ${activeColorHex}`,
                 borderRadius: '5px',
@@ -496,6 +604,8 @@ export const ChauffeurBadgeCard: React.FC<ChauffeurBadgeCardProps> = ({
             {/* Bottom Strip */}
             <div
               style={{
+                position: 'relative',
+                zIndex: 2,
                 borderTop: `2px solid ${activeColorHex}`,
                 paddingTop: '3px',
                 display: 'flex',
@@ -563,6 +673,33 @@ export const ChauffeurBadgeCard: React.FC<ChauffeurBadgeCardProps> = ({
 
           {renderDualIdentityRow()}
 
+          {/* Middle Official Title inside Top Colored Geometric Banner */}
+          <div
+            style={{
+              position: 'relative',
+              zIndex: 3,
+              paddingLeft: '22%',
+              paddingRight: '7px',
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'center',
+            }}
+          >
+            <span
+              style={{
+                fontSize: isPrintMode ? '6.6px' : 'clamp(6px, 1.55vw, 7.6px)',
+                fontWeight: 900,
+                letterSpacing: '0.07em',
+                textTransform: 'uppercase',
+                color: isYellowCategory ? '#0B1E36' : '#FFFFFF',
+                textShadow: isYellowCategory ? 'none' : '0 1px 2px rgba(0,0,0,0.45)',
+                whiteSpace: 'nowrap',
+              }}
+            >
+              CARTE PROFESSIONNEL TRANSPORT URBAIN
+            </span>
+          </div>
+
           {/* Category Title Row inside Lower Banner (starts cleanly to the right of the overlapping portrait) */}
           <div
             style={{
@@ -570,7 +707,7 @@ export const ChauffeurBadgeCard: React.FC<ChauffeurBadgeCardProps> = ({
               zIndex: 3,
               paddingLeft: '27%',
               paddingRight: '7px',
-              paddingBottom: '5px',
+              paddingBottom: '4px',
               display: 'flex',
               alignItems: 'center',
               justifyContent: 'flex-end',
@@ -606,7 +743,7 @@ export const ChauffeurBadgeCard: React.FC<ChauffeurBadgeCardProps> = ({
           </div>
         </div>
 
-        {/* 3. White Card Lower Body + Overlapping Square Portrait */}
+        {/* 3. White Card Lower Body + Conakry Map Watermark + Overlapping Square Portrait */}
         <div
           style={{
             position: 'relative',
@@ -618,9 +755,12 @@ export const ChauffeurBadgeCard: React.FC<ChauffeurBadgeCardProps> = ({
             paddingTop: '3px',
           }}
         >
-          {/* Upper Identity Block: Overlapping Portrait on Left + Name / LARGE COMMUNE / Union on Right */}
+          {renderConakryMapBackdrop()}
+          {/* Upper Identity Block: Overlapping Portrait on Left + Nom / LARGE COMMUNE / Union on Right */}
           <div
             style={{
+              position: 'relative',
+              zIndex: 2,
               display: 'flex',
               alignItems: 'flex-start',
               gap: '9px',
@@ -677,20 +817,41 @@ export const ChauffeurBadgeCard: React.FC<ChauffeurBadgeCardProps> = ({
               )}
             </div>
 
-            {/* Upper-Right Driver Identity Block: Name -> VERY LARGE COMMUNE -> Groupe Syndicat */}
+            {/* Upper-Right Driver Identity Block: Nom -> VERY LARGE COMMUNE -> Groupe Syndicat */}
             <div style={{ flex: 1, minWidth: 0, paddingTop: '1px' }}>
               <div
                 style={{
-                  fontSize: isPrintMode ? '11.5px' : 'clamp(11px, 2.8vw, 14px)',
-                  fontWeight: 900,
-                  color: '#0F172A',
-                  lineHeight: 1.08,
-                  whiteSpace: 'nowrap',
-                  overflow: 'hidden',
-                  textOverflow: 'ellipsis',
+                  display: 'flex',
+                  alignItems: 'baseline',
+                  gap: '3.5px',
+                  minWidth: 0,
                 }}
               >
-                {fullDisplayName}
+                <span
+                  style={{
+                    fontSize: '6px',
+                    fontWeight: 800,
+                    color: darkHex,
+                    textTransform: 'uppercase',
+                    letterSpacing: '0.06em',
+                    flexShrink: 0,
+                  }}
+                >
+                  NOM :
+                </span>
+                <span
+                  style={{
+                    fontSize: isPrintMode ? '11px' : 'clamp(10.5px, 2.65vw, 13.5px)',
+                    fontWeight: 900,
+                    color: '#0F172A',
+                    lineHeight: 1.08,
+                    whiteSpace: 'nowrap',
+                    overflow: 'hidden',
+                    textOverflow: 'ellipsis',
+                  }}
+                >
+                  {fullDisplayName}
+                </span>
               </div>
 
               {/* COMMUNE in VERY LARGE, BOLD, HIGH-CONTRAST Typography */}
@@ -753,6 +914,8 @@ export const ChauffeurBadgeCard: React.FC<ChauffeurBadgeCardProps> = ({
           {/* Bottom Section: 2-Col Metadata Grid on Left + Authority Signature & Ed25519 QR on Right */}
           <div
             style={{
+              position: 'relative',
+              zIndex: 2,
               display: 'flex',
               alignItems: 'flex-end',
               justifyContent: 'space-between',

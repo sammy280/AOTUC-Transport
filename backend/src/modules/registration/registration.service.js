@@ -1487,7 +1487,7 @@ export class RegistrationService {
           union: true,
         },
       });
-    });
+    }, { maxWait: 10000, timeout: 25000 });
 
     try {
       await prisma.auditLog.create({
@@ -1594,7 +1594,7 @@ export class RegistrationService {
           _count: { select: { vehicles: true } },
         },
       });
-    });
+    }, { maxWait: 10000, timeout: 25000 });
 
     try {
       await prisma.auditLog.create({
@@ -1779,7 +1779,7 @@ export class RegistrationService {
           },
         },
       });
-    });
+    }, { maxWait: 10000, timeout: 25000 });
 
     try {
       await prisma.auditLog.create({

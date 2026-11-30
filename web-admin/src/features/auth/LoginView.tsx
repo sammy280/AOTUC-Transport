@@ -15,7 +15,7 @@ import {
 import { UserContext, RoleType } from '../../types';
 import ThemeSelector from '../../components/ThemeSelector';
 import DualBranding from '../../components/DualBranding';
-import { buildApiUrl, storeAuthToken } from '../../utils/api';
+import { buildApiUrl, storeAuthToken, storeRefreshToken } from '../../utils/api';
 import {
   enrollUserForOfflineAuth,
   authenticateOfflineWithPassword,
@@ -24,7 +24,7 @@ import {
 } from '../../utils/offlineAuthService';
 
 interface LoginViewProps {
-  onLoginSuccess: (user: UserContext, token?: string, isOffline?: boolean) => void;
+  onLoginSuccess: (user: UserContext, token?: string, isOffline?: boolean, refreshToken?: string) => void;
   onOpenPublicVerification?: () => void;
 }
 
@@ -142,6 +142,8 @@ export const LoginView: React.FC<LoginViewProps> = ({
         if (response.ok && payload.success && payload.data?.accessToken) {
           const apiUser = payload.data.user;
           const accessToken = payload.data.accessToken as string;
+          const refreshToken = payload.data.refreshToken as string | undefined;
+          const expiresInSeconds = Number(payload.data.expiresInSeconds) || 8 * 3600;
           const primaryRole =
             (apiUser?.roles?.[0] as RoleType) || 'AGENT_TERRAIN';
 
@@ -165,11 +167,17 @@ export const LoginView: React.FC<LoginViewProps> = ({
             avatarUrl: apiUser?.avatarUrl || null,
           };
 
-          storeAuthToken(accessToken, rememberMe);
-          sessionStorage.setItem('aotuc_user', JSON.stringify(loggedUser));
-          if (rememberMe) {
-            localStorage.setItem('aotuc_user', JSON.stringify(loggedUser));
+          // Always persist active session across reloads/tabs (>= 4h; 7d when Remember Me is checked)
+          storeAuthToken(accessToken, true);
+          if (refreshToken) {
+            storeRefreshToken(refreshToken, true);
           }
+          const sessionTtlMs = rememberMe
+            ? 7 * 24 * 3600 * 1000
+            : Math.max(4 * 3600, expiresInSeconds) * 1000;
+          localStorage.setItem('aotuc_session_expires_at', String(Date.now() + sessionTtlMs));
+          sessionStorage.setItem('aotuc_user', JSON.stringify(loggedUser));
+          localStorage.setItem('aotuc_user', JSON.stringify(loggedUser));
 
           // Phase 3: Seamlessly enroll this device for offline authentication
           try {
@@ -178,7 +186,7 @@ export const LoginView: React.FC<LoginViewProps> = ({
             console.warn('[AOTUC] Offline enrollment warning:', enrollErr);
           }
 
-          onLoginSuccess(loggedUser, accessToken, false);
+          onLoginSuccess(loggedUser, accessToken, false, refreshToken);
           return;
         }
 
