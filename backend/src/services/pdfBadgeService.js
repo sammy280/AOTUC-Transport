@@ -7,8 +7,14 @@ import { AOTUC_BRANDING } from '../config/branding.js';
 import { resolveDriverTransportSector } from '../config/sectorColors.js';
 import {
   CONAKRY_PENINSULA_COASTLINE,
-  CONAKRY_SUBTLE_ARTERIES,
+  CONAKRY_ISLANDS_COASTLINES,
+  CONAKRY_TRUNK_ROADS,
+  CONAKRY_PRIMARY_ROADS,
+  CONAKRY_SECONDARY_ROADS,
+  CONAKRY_TERTIARY_ROADS,
+  CONAKRY_URBAN_STREETS,
   CONAKRY_TRANSPORT_LINES,
+  CONAKRY_MAP_ATTRIBUTION,
   projectPolyline,
 } from '../config/conakryMapData.js';
 
@@ -248,54 +254,83 @@ export class PdfBadgeService {
       };
 
       /**
-       * Draws the authentic Conakry Peninsula geographic background + registered AOTUC
-       * transport line polylines ONLY (strictly zero stop markers, circles or station icons).
+       * Draws the authentic OpenStreetMap Conakry Peninsula, Îles de Loos, real street
+       * hierarchy & registered AOTUC transport lines ONLY (zero stop markers/circles/icons).
        */
-      const drawConakryMapBackdrop = (viewport) => {
+      const drawConakryMapBackdrop = (viewport, cardSide = 'recto') => {
         doc.save();
         doc.rect(viewport.x, viewport.y, viewport.width, viewport.height).clip();
 
         // Pale Atlantic coastal water background
-        doc.save().fillOpacity(0.58).rect(viewport.x, viewport.y, viewport.width, viewport.height).fill('#EFF6FF').restore();
+        doc.save().fillOpacity(0.65).rect(viewport.x, viewport.y, viewport.width, viewport.height).fill('#EFF5FC').restore();
 
-        // Conakry Peninsula coastline polygon
-        const coastPts = projectPolyline(CONAKRY_PENINSULA_COASTLINE, viewport);
-        if (coastPts.length > 2) {
+        const tracePolygon = (coords, lineW) => {
+          const pts = projectPolyline(coords, viewport);
+          if (pts.length <= 2) return;
           doc.save();
-          doc.moveTo(coastPts[0][0], coastPts[0][1]);
-          for (let i = 1; i < coastPts.length; i += 1) {
-            doc.lineTo(coastPts[i][0], coastPts[i][1]);
+          doc.moveTo(pts[0][0], pts[0][1]);
+          for (let i = 1; i < pts.length; i += 1) {
+            doc.lineTo(pts[i][0], pts[i][1]);
           }
           doc.closePath();
-          doc.fillOpacity(0.92).strokeOpacity(0.45).fillColor('#FFFFFF').strokeColor('#94A3B8').lineWidth(0.75).fillAndStroke();
+          doc.fillOpacity(0.95).strokeOpacity(0.48).fillColor('#FFFFFF').strokeColor('#94A3B8').lineWidth(lineW).fillAndStroke();
           doc.restore();
+        };
+
+        // Conakry Peninsula & Mainland coastline polygon + Îles de Loos (OSM)
+        tracePolygon(CONAKRY_PENINSULA_COASTLINE, 0.28);
+        for (const island of CONAKRY_ISLANDS_COASTLINES) {
+          tracePolygon(island, 0.25);
         }
 
-        // Subtle arterial roads
-        for (const artery of CONAKRY_SUBTLE_ARTERIES) {
-          const pts = projectPolyline(artery, viewport);
-          if (pts.length < 2) continue;
+        const traceRoadTier = (lines, color, width, opacity) => {
           doc.save();
-          doc.moveTo(pts[0][0], pts[0][1]);
-          for (let i = 1; i < pts.length; i += 1) {
-            doc.lineTo(pts[i][0], pts[i][1]);
+          doc.strokeOpacity(opacity).strokeColor(color).lineWidth(width).lineCap('round').lineJoin('round');
+          for (const road of lines) {
+            const pts = projectPolyline(road, viewport);
+            if (pts.length < 2) continue;
+            doc.moveTo(pts[0][0], pts[0][1]);
+            for (let i = 1; i < pts.length; i += 1) {
+              doc.lineTo(pts[i][0], pts[i][1]);
+            }
           }
-          doc.strokeOpacity(0.52).strokeColor('#CBD5E1').lineWidth(0.8).lineCap('round').lineJoin('round').stroke();
+          doc.stroke();
           doc.restore();
-        }
+        };
 
-        // Real registered AOTUC transport lines (lines ONLY — zero stop circles/icons)
+        // Hierarchical OpenStreetMap street & road network (matching SVG stroke ratios)
+        traceRoadTier(CONAKRY_URBAN_STREETS, '#CBD5E1', 0.13, 0.45);
+        traceRoadTier(CONAKRY_TERTIARY_ROADS, '#CBD5E1', 0.20, 0.52);
+        traceRoadTier(CONAKRY_SECONDARY_ROADS, '#94A3B8', 0.26, 0.38);
+        traceRoadTier(CONAKRY_PRIMARY_ROADS, '#94A3B8', 0.34, 0.44);
+        traceRoadTier(CONAKRY_TRUNK_ROADS, '#64748B', 0.41, 0.34);
+
+        // Real registered AOTUC transport lines L-01 to L-04 (lines ONLY — zero stop circles/icons)
         for (const line of CONAKRY_TRANSPORT_LINES) {
-          const pts = projectPolyline(line.coordinates, viewport);
-          if (pts.length < 2) continue;
-          doc.save();
-          doc.moveTo(pts[0][0], pts[0][1]);
-          for (let i = 1; i < pts.length; i += 1) {
-            doc.lineTo(pts[i][0], pts[i][1]);
-          }
-          doc.strokeOpacity(0.42).strokeColor(line.colorHex).lineWidth(1.5).lineCap('round').lineJoin('round').stroke();
-          doc.restore();
+          traceRoadTier([line.coordinates], line.colorHex, 0.55, 0.32);
         }
+
+        // Subtle OpenStreetMap attribution placed cleanly clear of foreground elements
+        doc
+          .save()
+          .fillOpacity(0.28)
+          .fontSize(1.7)
+          .font('Helvetica')
+          .fillColor('#94A3B8');
+        if (cardSide === 'recto') {
+          doc.text(CONAKRY_MAP_ATTRIBUTION, viewport.x + viewport.width * 0.655, viewport.y + viewport.height - 4.2, {
+            width: 26,
+            align: 'center',
+            lineBreak: false,
+          });
+        } else {
+          doc.text(CONAKRY_MAP_ATTRIBUTION, viewport.x + viewport.width - 36, viewport.y + viewport.height - 4.0, {
+            width: 34,
+            align: 'right',
+            lineBreak: false,
+          });
+        }
+        doc.restore();
 
         doc.restore();
       };
@@ -305,8 +340,8 @@ export class PdfBadgeService {
       // =======================================================================
       doc.rect(0, 0, 242.65, 153).fill('#FFFFFF');
 
-      // Subtle Conakry Peninsula + Transport Lines Map in the lower card body (behind foreground info)
-      drawConakryMapBackdrop({ x: 7, y: 63, width: 228.65, height: 84 });
+      // Subtle Conakry Peninsula + Streets + Transport Lines Map in the lower card body (behind foreground info)
+      drawConakryMapBackdrop({ x: 7, y: 63, width: 228.65, height: 84 }, 'recto');
 
       // 1. Inset Layered Faceted Geometric Top Header Banner (y = 6.5..64.5, h = 58pt)
       drawGeometricHeader(58);
@@ -520,7 +555,7 @@ export class PdfBadgeService {
       doc.addPage();
       doc.rect(0, 0, 242.65, 153).fill('#FFFFFF');
 
-      drawConakryMapBackdrop({ x: 7, y: 50, width: 228.65, height: 88 });
+      drawConakryMapBackdrop({ x: 7, y: 50, width: 228.65, height: 88 }, 'verso');
 
       drawGeometricHeader(43);
 

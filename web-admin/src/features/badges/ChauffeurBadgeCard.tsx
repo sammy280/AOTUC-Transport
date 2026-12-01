@@ -3,8 +3,14 @@ import { QrCode, User, CheckCircle2, Clock, XCircle } from 'lucide-react';
 import { resolveSectorConfig } from '../../utils/sectorColors';
 import {
   CONAKRY_PENINSULA_COASTLINE,
-  CONAKRY_SUBTLE_ARTERIES,
+  CONAKRY_ISLANDS_COASTLINES,
+  CONAKRY_TRUNK_ROADS,
+  CONAKRY_PRIMARY_ROADS,
+  CONAKRY_SECONDARY_ROADS,
+  CONAKRY_TERTIARY_ROADS,
+  CONAKRY_URBAN_STREETS,
   CONAKRY_BADGE_TRANSPORT_LINES,
+  CONAKRY_MAP_ATTRIBUTION,
   buildSvgPolylinePoints,
 } from '../../utils/conakryMapData';
 
@@ -161,12 +167,19 @@ export const ChauffeurBadgeCard: React.FC<ChauffeurBadgeCardProps> = ({
   })();
 
   /**
-   * Subtle, high-contrast-safe Geographic Map of Greater Conakry with REAL AOTUC
-   * transport line traces only (strictly zero stop dots, circles, markers, or icons).
+   * Subtle, high-contrast-safe OpenStreetMap Geographic Map of Conakry Peninsula, Îles de Loos,
+   * real street hierarchy & registered AOTUC transport lines ONLY (zero stop dots/circles/markers).
    */
   const renderConakryMapBackdrop = () => {
-    const mapViewport = { x: 0, y: 0, width: 1000, height: 380 };
+    const mapViewport = { x: 0, y: 0, width: 1000, height: 368 };
     const coastlinePoints = buildSvgPolylinePoints(CONAKRY_PENINSULA_COASTLINE, mapViewport);
+    const roadLayers = [
+      { key: 'res', lines: CONAKRY_URBAN_STREETS, color: '#CBD5E1', width: 0.55, opacity: 0.45 },
+      { key: 'ter', lines: CONAKRY_TERTIARY_ROADS, color: '#CBD5E1', width: 0.85, opacity: 0.52 },
+      { key: 'sec', lines: CONAKRY_SECONDARY_ROADS, color: '#94A3B8', width: 1.1, opacity: 0.38 },
+      { key: 'pri', lines: CONAKRY_PRIMARY_ROADS, color: '#94A3B8', width: 1.45, opacity: 0.44 },
+      { key: 'trk', lines: CONAKRY_TRUNK_ROADS, color: '#64748B', width: 1.75, opacity: 0.34 },
+    ];
 
     return (
       <div
@@ -177,13 +190,14 @@ export const ChauffeurBadgeCard: React.FC<ChauffeurBadgeCardProps> = ({
           zIndex: 0,
           overflow: 'hidden',
           pointerEvents: 'none',
+          backgroundColor: 'rgba(239, 245, 252, 0.65)',
           WebkitPrintColorAdjust: 'exact',
           printColorAdjust: 'exact',
         }}
       >
         <svg
-          viewBox="0 0 1000 380"
-          preserveAspectRatio="none"
+          viewBox="0 0 1000 368"
+          preserveAspectRatio="xMidYMid meet"
           style={{
             width: '100%',
             height: '100%',
@@ -193,46 +207,75 @@ export const ChauffeurBadgeCard: React.FC<ChauffeurBadgeCardProps> = ({
           }}
         >
           {/* Coastal Atlantic Ocean subtle tint */}
-          <rect x="0" y="0" width="1000" height="380" fill="#EFF6FF" fillOpacity="0.62" />
+          <rect x="0" y="0" width="1000" height="368" fill="#EFF5FC" fillOpacity="0.65" />
 
-          {/* Conakry Peninsula & Mainland geographic landmass */}
+          {/* Conakry Peninsula & Mainland geographic landmass (OSM coastline) */}
           <polygon
             points={coastlinePoints}
             fill="#FFFFFF"
-            fillOpacity="0.92"
+            fillOpacity="0.95"
             stroke="#94A3B8"
-            strokeWidth="3.2"
-            strokeOpacity="0.45"
+            strokeWidth="1.2"
+            strokeOpacity="0.48"
             strokeLinejoin="round"
           />
 
-          {/* Subtle arterial road backbone */}
-          {CONAKRY_SUBTLE_ARTERIES.map((artery, idx) => (
-            <polyline
-              key={`art-${idx}`}
-              points={buildSvgPolylinePoints(artery, mapViewport)}
-              fill="none"
-              stroke="#CBD5E1"
-              strokeWidth="3.5"
-              strokeOpacity="0.55"
-              strokeLinecap="round"
+          {/* Îles de Loos (Tamara, Roume, Kassa) & coastal islets (OSM) */}
+          {CONAKRY_ISLANDS_COASTLINES.map((island, idx) => (
+            <polygon
+              key={`isl-${idx}`}
+              points={buildSvgPolylinePoints(island, mapViewport)}
+              fill="#FFFFFF"
+              fillOpacity="0.95"
+              stroke="#94A3B8"
+              strokeWidth="1.1"
+              strokeOpacity="0.48"
               strokeLinejoin="round"
             />
           ))}
 
-          {/* Real Registered AOTUC Transport Lines (ONLY lines — NO stops/circles/icons) */}
+          {/* Hierarchical OpenStreetMap street & road network */}
+          {roadLayers.map((layer) =>
+            layer.lines.map((coords, idx) => (
+              <polyline
+                key={`${layer.key}-${idx}`}
+                points={buildSvgPolylinePoints(coords, mapViewport)}
+                fill="none"
+                stroke={layer.color}
+                strokeWidth={layer.width}
+                strokeOpacity={layer.opacity}
+                strokeLinecap="round"
+                strokeLinejoin="round"
+              />
+            ))
+          )}
+
+          {/* Real Registered AOTUC Transport Lines L-01 to L-04 (ONLY lines — NO stops/circles/icons) */}
           {CONAKRY_BADGE_TRANSPORT_LINES.map((line) => (
             <polyline
               key={line.code}
               points={buildSvgPolylinePoints(line.coordinates, mapViewport)}
               fill="none"
               stroke={line.colorHex}
-              strokeWidth="6.5"
-              strokeOpacity="0.42"
+              strokeWidth="2.3"
+              strokeOpacity="0.32"
               strokeLinecap="round"
               strokeLinejoin="round"
             />
           ))}
+
+          {/* Subtle OpenStreetMap Attribution placed cleanly clear of foreground elements */}
+          <text
+            x={side === 'recto' ? 712 : 990}
+            y={side === 'recto' ? 362 : 326}
+            textAnchor={side === 'recto' ? 'middle' : 'end'}
+            fontSize="7"
+            fontFamily="sans-serif"
+            fill="#94A3B8"
+            fillOpacity="0.28"
+          >
+            {CONAKRY_MAP_ATTRIBUTION}
+          </text>
         </svg>
       </div>
     );
