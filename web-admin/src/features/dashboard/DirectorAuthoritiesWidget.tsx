@@ -11,6 +11,7 @@ import {
 } from 'lucide-react';
 import { UserContext } from '../../types';
 import { buildApiUrl, getStoredAuthToken } from '../../utils/api';
+import AuthenticatedImage from '../../components/AuthenticatedImage';
 
 interface DirectorAuthoritiesWidgetProps {
   currentUser: UserContext;
@@ -199,10 +200,15 @@ export const DirectorAuthoritiesWidget: React.FC<DirectorAuthoritiesWidgetProps>
               >
                 <div className="flex items-center space-x-3 min-w-0">
                   {auth.photoUrl ? (
-                    <img
+                    <AuthenticatedImage
                       src={auth.photoUrl}
                       alt={auth.fullName}
                       className="w-8 h-8 rounded-full object-cover border border-slate-200 flex-shrink-0"
+                      fallback={
+                        <div className="w-8 h-8 rounded-full bg-slate-900 text-white flex items-center justify-center font-bold text-xs flex-shrink-0">
+                          <User className="w-4 h-4 text-slate-400" />
+                        </div>
+                      }
                     />
                   ) : (
                     <div className="w-8 h-8 rounded-full bg-slate-900 text-white flex items-center justify-center font-bold text-xs flex-shrink-0">

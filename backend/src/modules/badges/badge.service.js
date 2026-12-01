@@ -87,7 +87,12 @@ export class BadgeService {
   /**
    * Formats a Driver + latest DriverBadge + ValidationRequest + AuditLogs into a unified badge record.
    */
-  static formatDriverBadgeRecord(driver, valReq = null, badgeAudits = []) {
+  static formatDriverBadgeRecord(
+    driver,
+    valReq = null,
+    badgeAudits = [],
+    { includePortraitData = true, availableDocumentIds = null } = {}
+  ) {
     const sortedBadges = Array.isArray(driver.badges)
       ? [...driver.badges].sort((a, b) => new Date(b.createdAt) - new Date(a.createdAt))
       : [];
@@ -153,12 +158,29 @@ export class BadgeService {
 
     let portraitDoc = portraitDocs[0] || null;
     let photoDataUrl = null;
-    for (const candidate of portraitDocs) {
-      const resolved = DocumentStorageService.resolveDocumentDataUrl(candidate);
-      if (resolved) {
-        portraitDoc = candidate;
-        photoDataUrl = resolved;
-        break;
+    let hasResolvedPhoto = false;
+
+    if (includePortraitData) {
+      for (const candidate of portraitDocs) {
+        const resolved = DocumentStorageService.resolveDocumentDataUrl(candidate);
+        if (resolved) {
+          portraitDoc = candidate;
+          photoDataUrl = resolved;
+          hasResolvedPhoto = true;
+          break;
+        }
+      }
+    } else if (portraitDocs.length > 0) {
+      if (availableDocumentIds instanceof Set) {
+        const availableCandidate = portraitDocs.find((d) => availableDocumentIds.has(d.id));
+        if (availableCandidate) {
+          portraitDoc = availableCandidate;
+          hasResolvedPhoto = true;
+        }
+      } else {
+        hasResolvedPhoto = Boolean(
+          portraitDoc?.storagePath?.startsWith('data:') || DocumentStorageService.hasLocalFile(portraitDoc)
+        );
       }
     }
 
@@ -318,10 +340,12 @@ export class BadgeService {
       signaturePreview: rawQrPayload,
       verificationUrl,
       photoDocumentId: portraitDoc?.id || null,
-      hasPhoto: Boolean(photoDataUrl),
-      photoMissingOnDisk: Boolean(portraitDoc && !photoDataUrl),
-      photoDataUrl: photoDataUrl || null,
-      photoUrl: photoDataUrl || (portraitDoc ? `/api/v1/documents/${portraitDoc.id}/stream` : null),
+      hasPhoto: hasResolvedPhoto,
+      photoMissingOnDisk: Boolean(portraitDoc && !hasResolvedPhoto),
+      photoDataUrl: includePortraitData ? photoDataUrl || null : null,
+      photoUrl:
+        (includePortraitData && photoDataUrl) ||
+        (portraitDoc && hasResolvedPhoto ? `/api/v1/documents/${portraitDoc.id}/stream` : null),
       printCount: latestBadge?.printCount || 0,
       printedAt: latestBadge?.printedAt || null,
       validationHistory: history,
@@ -351,12 +375,16 @@ export class BadgeService {
   }
 
   /**
-   * Lists all enrolled chauffeurs with their badge status, eligibility, payment state, and history.
+   * Lists enrolled chauffeurs with paginated badge metadata, counts, and streaming portrait URLs
+   * (never embedding full Base64 portraits in the list response to keep memory low).
    */
   static async listDriverBadges(
     actorUser,
-    { search = '', status = 'ALL', communeId = null, page = 1, limit = 100 } = {}
+    { search = '', status = 'ALL', communeId = null, page = 1, limit = 20, includeQr = true } = {}
   ) {
+    const safeLimit = Math.min(Math.max(Number(limit) || 20, 1), 50);
+    const requestedPage = Math.max(Number(page) || 1, 1);
+
     const userRoles = actorUser?.roles || [];
     const isGlobal =
       userRoles.includes('SUPER_ADMIN') ||
@@ -400,15 +428,23 @@ export class BadgeService {
         : {}),
     };
 
+    // Lightweight metadata query: NEVER select Document.storagePath Base64 blobs in list queries
     const drivers = await prisma.driver.findMany({
       where,
-      take: Number(limit) || 100,
-      skip: ((Number(page) || 1) - 1) * (Number(limit) || 100),
       include: {
         person: {
           include: {
             commune: true,
-            documents: true,
+            documents: {
+              where: { category: 'PHOTO_PORTRAIT' },
+              select: {
+                id: true,
+                category: true,
+                fileName: true,
+                createdAt: true,
+              },
+              orderBy: { createdAt: 'desc' },
+            },
           },
         },
         union: true,
@@ -421,14 +457,101 @@ export class BadgeService {
     });
 
     const driverIds = drivers.map((d) => d.id);
-    const badgeIds = drivers.flatMap((d) => (d.badges || []).map((b) => b.id));
-
-    const [valRequests, badgeAudits] = await Promise.all([
+    const lightweightValRequests =
       driverIds.length > 0
-        ? prisma.validationRequest.findMany({
+        ? await prisma.validationRequest.findMany({
             where: {
               entityType: 'DRIVER_ENROLMENT',
               targetEntityId: { in: driverIds },
+            },
+            select: {
+              targetEntityId: true,
+              currentStatus: true,
+              requestNumber: true,
+              updatedAt: true,
+            },
+            orderBy: { updatedAt: 'desc' },
+          })
+        : [];
+
+    const lightValMap = new Map();
+    for (const vr of lightweightValRequests) {
+      if (!lightValMap.has(vr.targetEntityId)) {
+        lightValMap.set(vr.targetEntityId, vr);
+      }
+    }
+
+    // Compute workflow status counts across the full scoped/searched dataset without loading images
+    const counts = {
+      total: 0,
+      pendingValidation: 0,
+      validated: 0,
+      awaitingPayment: 0,
+      nonEligibleDossier: 0,
+      rejected: 0,
+    };
+
+    const filteredDrivers = [];
+    for (const driver of drivers) {
+      const sortedBadges = Array.isArray(driver.badges)
+        ? [...driver.badges].sort((a, b) => new Date(b.createdAt) - new Date(a.createdAt))
+        : [];
+      const activeBadge = sortedBadges.find((b) => b.status === 'ACTIF') || null;
+      const latestBadge = activeBadge || sortedBadges[0] || null;
+      const isDossierApproved = driver.status === 'ACTIF';
+      const isPaymentConfirmed = Boolean(
+        driver.isPaymentConfirmed !== false &&
+          (latestBadge ? latestBadge.isPaymentConfirmed !== false : true)
+      );
+
+      let badgeWorkflowStatus = 'NON_ELIGIBLE_DOSSIER';
+      let itemStatus = 'NON_ELIGIBLE';
+      if (latestBadge && (latestBadge.status === 'REVOQUE' || latestBadge.status === 'SUSPENDU')) {
+        badgeWorkflowStatus = 'REJETE';
+        itemStatus = latestBadge.status === 'SUSPENDU' ? 'SUSPENDU' : 'REVOQUE';
+      } else if (!isDossierApproved) {
+        badgeWorkflowStatus = 'NON_ELIGIBLE_DOSSIER';
+        itemStatus = 'NON_ELIGIBLE';
+      } else if (!isPaymentConfirmed) {
+        badgeWorkflowStatus = 'ATTENTE_PAIEMENT';
+        itemStatus = 'ATTENTE_PAIEMENT';
+      } else if (activeBadge) {
+        badgeWorkflowStatus = 'VALIDE';
+        itemStatus = 'ACTIF';
+      } else {
+        badgeWorkflowStatus = 'EN_ATTENTE_VALIDATION';
+        itemStatus = 'EN_ATTENTE_VALIDATION';
+      }
+
+      counts.total += 1;
+      if (badgeWorkflowStatus === 'EN_ATTENTE_VALIDATION') counts.pendingValidation += 1;
+      else if (badgeWorkflowStatus === 'VALIDE') counts.validated += 1;
+      else if (badgeWorkflowStatus === 'ATTENTE_PAIEMENT') counts.awaitingPayment += 1;
+      else if (badgeWorkflowStatus === 'NON_ELIGIBLE_DOSSIER') counts.nonEligibleDossier += 1;
+      else if (badgeWorkflowStatus === 'REJETE') counts.rejected += 1;
+
+      if (!status || status === 'ALL' || badgeWorkflowStatus === status || itemStatus === status) {
+        filteredDrivers.push(driver);
+      }
+    }
+
+    const filteredTotal = filteredDrivers.length;
+    const totalPages = Math.max(1, Math.ceil(filteredTotal / safeLimit));
+    const safePage = Math.min(requestedPage, totalPages);
+    const pageDrivers = filteredDrivers.slice((safePage - 1) * safeLimit, safePage * safeLimit);
+
+    const pageDriverIds = pageDrivers.map((d) => d.id);
+    const pageBadgeIds = pageDrivers.flatMap((d) => (d.badges || []).map((b) => b.id));
+    const pagePortraitIds = pageDrivers
+      .flatMap((d) => d.person?.documents || [])
+      .map((doc) => doc.id);
+
+    const [fullValRequests, badgeAudits, rowsWithDataUri] = await Promise.all([
+      pageDriverIds.length > 0
+        ? prisma.validationRequest.findMany({
+            where: {
+              entityType: 'DRIVER_ENROLMENT',
+              targetEntityId: { in: pageDriverIds },
             },
             include: {
               steps: {
@@ -449,11 +572,11 @@ export class BadgeService {
             orderBy: { updatedAt: 'desc' },
           })
         : [],
-      driverIds.length > 0
+      pageDriverIds.length > 0
         ? prisma.auditLog.findMany({
             where: {
               targetModule: 'BADGES',
-              targetRecordId: { in: [...driverIds, ...badgeIds] },
+              targetRecordId: { in: [...pageDriverIds, ...pageBadgeIds] },
             },
             include: {
               actor: {
@@ -469,45 +592,62 @@ export class BadgeService {
             orderBy: { timestamp: 'desc' },
           })
         : [],
+      pagePortraitIds.length > 0
+        ? prisma.document.findMany({
+            where: {
+              id: { in: pagePortraitIds },
+              storagePath: { startsWith: 'data:' },
+            },
+            select: { id: true },
+          })
+        : [],
     ]);
 
+    const availableDocIdSet = new Set(rowsWithDataUri.map((r) => r.id));
+    for (const driver of pageDrivers) {
+      for (const doc of driver.person?.documents || []) {
+        if (!availableDocIdSet.has(doc.id) && DocumentStorageService.hasLocalFile(doc)) {
+          availableDocIdSet.add(doc.id);
+        }
+      }
+    }
+
     const valMap = new Map();
-    for (const vr of valRequests) {
+    for (const vr of fullValRequests) {
       if (!valMap.has(vr.targetEntityId)) {
         valMap.set(vr.targetEntityId, vr);
       }
     }
 
-    let items = drivers.map((driver) => {
+    const formattedItems = pageDrivers.map((driver) => {
       const driverBadgeIds = new Set((driver.badges || []).map((b) => b.id));
       const relevantAudits = badgeAudits.filter(
         (a) => a.targetRecordId === driver.id || driverBadgeIds.has(a.targetRecordId)
       );
-      return this.formatDriverBadgeRecord(driver, valMap.get(driver.id) || null, relevantAudits);
+      return this.formatDriverBadgeRecord(
+        driver,
+        valMap.get(driver.id) || lightValMap.get(driver.id) || null,
+        relevantAudits,
+        {
+          includePortraitData: false,
+          availableDocumentIds: availableDocIdSet,
+        }
+      );
     });
 
-    const counts = {
-      total: items.length,
-      pendingValidation: items.filter((i) => i.badgeWorkflowStatus === 'EN_ATTENTE_VALIDATION').length,
-      validated: items.filter((i) => i.badgeWorkflowStatus === 'VALIDE').length,
-      awaitingPayment: items.filter((i) => i.badgeWorkflowStatus === 'ATTENTE_PAIEMENT').length,
-      nonEligibleDossier: items.filter((i) => i.badgeWorkflowStatus === 'NON_ELIGIBLE_DOSSIER').length,
-      rejected: items.filter((i) => i.badgeWorkflowStatus === 'REJETE').length,
-    };
-
-    if (status && status !== 'ALL') {
-      items = items.filter(
-        (item) => item.badgeWorkflowStatus === status || item.status === status
-      );
-    }
-
-    const enrichedItems = await Promise.all(
-      items.map((item) => this.attachQrCodeDataUrl(item))
-    );
+    const enrichedItems = includeQr
+      ? await Promise.all(formattedItems.map((item) => this.attachQrCodeDataUrl(item)))
+      : formattedItems;
 
     return {
       items: enrichedItems,
       counts,
+      pagination: {
+        total: filteredTotal,
+        page: safePage,
+        limit: safeLimit,
+        totalPages,
+      },
       sectors: AOTUC_SECTOR_LIST,
     };
   }

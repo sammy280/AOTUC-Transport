@@ -326,3 +326,51 @@ export async function checkBackendAvailability(timeoutMs = 7000): Promise<Backen
     if (timer) clearTimeout(timer);
   }
 }
+
+/**
+ * Normalizes legacy `/api/v1/documents/:id/view` URLs to `/api/v1/documents/:id/stream`.
+ */
+export function normalizeDocumentApiPath(rawUrl?: string | null): string | null {
+  if (!rawUrl || typeof rawUrl !== 'string') return null;
+  const trimmed = rawUrl.trim();
+  if (!trimmed) return null;
+  return trimmed.replace(/(\/api\/v1\/documents\/[^/?#]+)\/view(\?.*)?$/i, '$1/stream$2');
+}
+
+/**
+ * Fetches an authenticated image/document resource into a Blob URL (or passes through data:/blob: URLs).
+ */
+export async function fetchAuthenticatedMediaUrl(
+  rawUrl?: string | null,
+  signal?: AbortSignal
+): Promise<{ url: string | null; revoke?: () => void }> {
+  const normalized = normalizeDocumentApiPath(rawUrl);
+  if (!normalized) return { url: null };
+  if (normalized.startsWith('data:') || normalized.startsWith('blob:')) {
+    return { url: normalized };
+  }
+
+  const isBackendApiPath =
+    normalized.startsWith('/api/') ||
+    /^https?:\/\/[^/]+\/api\//i.test(normalized);
+
+  if (!isBackendApiPath) {
+    return { url: normalized };
+  }
+
+  const targetUrl = normalized.startsWith('/api/') ? buildApiUrl(normalized) : normalized;
+  const token = getStoredAuthToken();
+  const res = await fetch(targetUrl, {
+    headers: token ? { Authorization: `Bearer ${token}` } : {},
+    signal,
+  });
+  if (!res.ok) {
+    return { url: null };
+  }
+  const blob = await res.blob();
+  const objectUrl = URL.createObjectURL(blob);
+  return {
+    url: objectUrl,
+    revoke: () => URL.revokeObjectURL(objectUrl),
+  };
+}

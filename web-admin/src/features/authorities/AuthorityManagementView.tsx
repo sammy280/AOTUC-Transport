@@ -25,8 +25,9 @@ import {
 } from 'lucide-react';
 import { UserContext } from '../../types';
 import { OFFICIAL_COMMUNES } from '../../config/communes';
-import { buildApiUrl, getStoredAuthToken } from '../../utils/api';
+import { buildApiUrl, fetchAuthenticatedMediaUrl, getStoredAuthToken } from '../../utils/api';
 import DualBranding from '../../components/DualBranding';
+import AuthenticatedImage from '../../components/AuthenticatedImage';
 
 export type AuthorityStatus = 'ACTIF' | 'EN_ATTENTE_VALIDATION' | 'SUSPENDU' | 'INACTIF';
 
@@ -417,7 +418,14 @@ export const AuthorityManagementView: React.FC<AuthorityManagementViewProps> = (
       notes: auth.notes || '',
     });
 
-    setPhotoPreview(auth.photoUrl || null);
+    setPhotoPreview(null);
+    if (auth.photoUrl) {
+      fetchAuthenticatedMediaUrl(auth.photoUrl)
+        .then((res) => {
+          if (res.url) setPhotoPreview(res.url);
+        })
+        .catch(() => {});
+    }
     setCniRectoPreview(null);
     setCniVersoPreview(null);
 
@@ -748,10 +756,15 @@ export const AuthorityManagementView: React.FC<AuthorityManagementViewProps> = (
                     <td className="p-3">
                       <div className="flex items-center space-x-3">
                         {auth.photoUrl ? (
-                          <img
+                          <AuthenticatedImage
                             src={auth.photoUrl}
                             alt={auth.fullName}
                             className="w-10 h-10 rounded-full object-cover border border-slate-200 dark:border-slate-700 shadow-sm flex-shrink-0"
+                            fallback={
+                              <div className="w-10 h-10 rounded-full bg-slate-900 text-white flex items-center justify-center text-xs font-bold flex-shrink-0">
+                                {auth.fullName.charAt(0)}
+                              </div>
+                            }
                           />
                         ) : (
                           <div className="w-10 h-10 rounded-full bg-slate-900 text-white flex items-center justify-center text-xs font-bold flex-shrink-0">
@@ -1379,10 +1392,16 @@ export const AuthorityManagementView: React.FC<AuthorityManagementViewProps> = (
               {/* Photo & Key identity banner */}
               <div className="flex items-start space-x-4 p-4 rounded-xl bg-slate-50 dark:bg-slate-800/50 border border-slate-200 dark:border-slate-700">
                 {selectedAuthority.photoUrl ? (
-                  <img
+                  <AuthenticatedImage
                     src={selectedAuthority.photoUrl}
                     alt={selectedAuthority.fullName}
                     className="w-20 h-24 rounded-lg object-cover border-2 border-slate-300 dark:border-slate-600 shadow-md flex-shrink-0"
+                    fallback={
+                      <div className="w-20 h-24 rounded-lg bg-slate-900 text-white flex flex-col items-center justify-center text-xs font-bold flex-shrink-0">
+                        <User className="w-8 h-8 text-slate-400 mb-1" />
+                        <span>SANS PHOTO</span>
+                      </div>
+                    }
                   />
                 ) : (
                   <div className="w-20 h-24 rounded-lg bg-slate-900 text-white flex flex-col items-center justify-center text-xs font-bold flex-shrink-0">

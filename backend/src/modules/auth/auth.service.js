@@ -495,6 +495,7 @@ export class AuthService {
     const refreshPayload = {
       sub: user.id,
       family,
+      jti: crypto.randomUUID(),
       ...(deviceId ? { deviceId } : {}),
     };
 

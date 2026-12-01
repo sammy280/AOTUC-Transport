@@ -200,7 +200,20 @@ export const BadgeLicenceCenter: React.FC<{ currentUser?: UserContext }> = ({ cu
   const [selectedLicence, setSelectedLicence] = useState<LicenceRecord>(INITIAL_LICENCES[0]);
   const [isLoadingBadges, setIsLoadingBadges] = useState<boolean>(true);
   const [searchQuery, setSearchQuery] = useState<string>('');
+  const [debouncedSearch, setDebouncedSearch] = useState<string>('');
   const [statusFilter, setStatusFilter] = useState<'ALL' | BadgeWorkflowStatus>('ALL');
+  const [currentPage, setCurrentPage] = useState<number>(1);
+  const [pageSize, setPageSize] = useState<number>(15);
+  const [totalBadges, setTotalBadges] = useState<number>(0);
+  const [totalPages, setTotalPages] = useState<number>(1);
+  const [serverCounts, setServerCounts] = useState<{
+    total: number;
+    pendingValidation: number;
+    validated: number;
+    awaitingPayment: number;
+    nonEligibleDossier: number;
+    rejected: number;
+  } | null>(null);
   const [verificationFeedback, setVerificationFeedback] = useState<string | null>(null);
   const [errorFeedback, setErrorFeedback] = useState<string | null>(null);
   const [isDownloading, setIsDownloading] = useState<boolean>(false);
@@ -216,6 +229,7 @@ export const BadgeLicenceCenter: React.FC<{ currentUser?: UserContext }> = ({ cu
 
   // Loaded base64 portrait photo cache keyed by photoDocumentId
   const [portraitCache, setPortraitCache] = useState<Record<string, string>>({});
+  const inFlightPortraitIdsRef = useRef<Set<string>>(new Set());
   const [isUploadingPhoto, setIsUploadingPhoto] = useState<boolean>(false);
   const [isUpdatingSector, setIsUpdatingSector] = useState<boolean>(false);
   const [previewSide, setPreviewSide] = useState<'recto' | 'verso'>('recto');
@@ -253,59 +267,133 @@ export const BadgeLicenceCenter: React.FC<{ currentUser?: UserContext }> = ({ cu
     [canValidateBadge, isChefService, isDirector, currentUser?.communeId]
   );
 
-  // Fetch all enrolled drivers and their badge status from backend
-  const fetchDriverBadges = useCallback(async (preserveSelectedDriverId?: string) => {
-    setIsLoadingBadges(true);
-    setErrorFeedback(null);
-    try {
-      const token = getStoredAuthToken();
-      const res = await fetch(buildApiUrl('/api/v1/badges?limit=200'), {
-        headers: token ? { Authorization: `Bearer ${token}` } : {},
-      });
+  // Debounce search input and reset to page 1 when filters change
+  useEffect(() => {
+    const timer = setTimeout(() => {
+      setDebouncedSearch(searchQuery.trim());
+      setCurrentPage(1);
+    }, 300);
+    return () => clearTimeout(timer);
+  }, [searchQuery]);
 
-      if (!res.ok) {
-        throw new Error(`Erreur serveur (${res.status})`);
-      }
-
-      const body = await res.json();
-      const loadedItems: BadgeRecord[] = Array.isArray(body?.data)
-        ? body.data
-        : Array.isArray(body?.items)
-        ? body.items
-        : [];
-
-      if (loadedItems.length > 0) {
-        setBadges(loadedItems);
-        setSelectedBadge((prev) => {
-          const targetId = preserveSelectedDriverId || prev?.driverId || prev?.id;
-          if (targetId) {
-            const found = loadedItems.find((b) => b.driverId === targetId || b.id === targetId);
-            if (found) return found;
-          }
-          return loadedItems[0];
+  // Fetch paginated enrolled drivers and their lightweight badge metadata from backend
+  const fetchDriverBadges = useCallback(
+    async (
+      preserveSelectedDriverId?: string,
+      targetPage: number = currentPage,
+      targetLimit: number = pageSize,
+      targetSearch: string = debouncedSearch,
+      targetStatus: 'ALL' | BadgeWorkflowStatus = statusFilter
+    ) => {
+      setIsLoadingBadges(true);
+      setErrorFeedback(null);
+      try {
+        const token = getStoredAuthToken();
+        const params = new URLSearchParams({
+          page: String(targetPage),
+          limit: String(targetLimit),
         });
-      } else {
-        setBadges([]);
-        setSelectedBadge(null);
+        if (targetSearch) params.set('search', targetSearch);
+        if (targetStatus && targetStatus !== 'ALL') params.set('status', targetStatus);
+
+        const res = await fetch(buildApiUrl(`/api/v1/badges?${params.toString()}`), {
+          headers: token ? { Authorization: `Bearer ${token}` } : {},
+        });
+
+        if (!res.ok) {
+          throw new Error(`Erreur serveur (${res.status})`);
+        }
+
+        const body = await res.json();
+        const loadedItems: BadgeRecord[] = Array.isArray(body?.data)
+          ? body.data
+          : Array.isArray(body?.items)
+          ? body.items
+          : [];
+
+        if (body?.counts) {
+          setServerCounts(body.counts);
+        }
+        if (body?.pagination) {
+          setTotalBadges(Number(body.pagination.total) || loadedItems.length);
+          setTotalPages(Math.max(1, Number(body.pagination.totalPages) || 1));
+          if (Number(body.pagination.page) && Number(body.pagination.page) !== currentPage) {
+            setCurrentPage(Number(body.pagination.page));
+          }
+        } else {
+          setTotalBadges(loadedItems.length);
+          setTotalPages(1);
+        }
+
+        if (loadedItems.length > 0) {
+          setBadges(loadedItems);
+          setSelectedBadge((prev) => {
+            const targetId = preserveSelectedDriverId || prev?.driverId || prev?.id;
+            if (targetId) {
+              const found = loadedItems.find((b) => b.driverId === targetId || b.id === targetId);
+              if (found) return found;
+            }
+            return loadedItems[0];
+          });
+        } else {
+          setBadges([]);
+          setSelectedBadge(null);
+        }
+      } catch {
+        // Fallback to initial demo badges only if offline/unreachable and list is empty
+        setBadges((prev) => {
+          if (prev.length > 0) return prev;
+          setSelectedBadge(INITIAL_BADGES[0]);
+          return INITIAL_BADGES;
+        });
+      } finally {
+        setIsLoadingBadges(false);
       }
-    } catch {
-      // Fallback to initial demo badges only if offline/unreachable and list is empty
-      setBadges((prev) => {
-        if (prev.length > 0) return prev;
-        setSelectedBadge(INITIAL_BADGES[0]);
-        return INITIAL_BADGES;
-      });
-    } finally {
-      setIsLoadingBadges(false);
-    }
-  }, []);
+    },
+    [currentPage, pageSize, debouncedSearch, statusFilter]
+  );
 
   useEffect(() => {
-    fetchDriverBadges();
-  }, [fetchDriverBadges]);
+    fetchDriverBadges(undefined, currentPage, pageSize, debouncedSearch, statusFilter);
+  }, [fetchDriverBadges, currentPage, pageSize, debouncedSearch, statusFilter]);
 
-  // Load portrait photo with Authorization header when selectedBadge has a photoDocumentId
-  // and inline photoDataUrl was not already provided by the API
+  const loadPortraitByDocumentId = useCallback(
+    async (docId: string): Promise<string | null> => {
+      if (!docId) return null;
+      if (portraitCache[docId]) return portraitCache[docId];
+      if (inFlightPortraitIdsRef.current.has(docId)) return null;
+
+      const token = getStoredAuthToken();
+      if (!token) return null;
+
+      inFlightPortraitIdsRef.current.add(docId);
+      try {
+        const res = await fetch(buildApiUrl(`/api/v1/documents/${docId}/stream`), {
+          headers: { Authorization: `Bearer ${token}` },
+        });
+        if (!res.ok) return null;
+        const blob = await res.blob();
+        const dataUrl = await new Promise<string | null>((resolve) => {
+          const reader = new FileReader();
+          reader.onloadend = () =>
+            resolve(typeof reader.result === 'string' ? reader.result : null);
+          reader.onerror = () => resolve(null);
+          reader.readAsDataURL(blob);
+        });
+        if (dataUrl) {
+          setPortraitCache((prev) => ({ ...prev, [docId]: dataUrl }));
+        }
+        return dataUrl;
+      } catch {
+        return null;
+      } finally {
+        inFlightPortraitIdsRef.current.delete(docId);
+      }
+    },
+    [portraitCache]
+  );
+
+  // Load portrait photo immediately for selectedBadge when inline photoDataUrl is omitted
   useEffect(() => {
     const docId = selectedBadge?.photoDocumentId;
     if (!docId || portraitCache[docId]) return;
@@ -313,39 +401,49 @@ export const BadgeLicenceCenter: React.FC<{ currentUser?: UserContext }> = ({ cu
     if (selectedBadge?.photoUrl && selectedBadge.photoUrl.startsWith('data:')) return;
     if (selectedBadge?.photoMissingOnDisk) return;
 
-    const token = getStoredAuthToken();
-    if (!token) return;
-
-    let isCancelled = false;
-    fetch(buildApiUrl(`/api/v1/documents/${docId}/stream`), {
-      headers: { Authorization: `Bearer ${token}` },
-    })
-      .then((res) => (res.ok ? res.blob() : null))
-      .then((blob) => {
-        if (!blob || isCancelled) return;
-        const reader = new FileReader();
-        reader.onloadend = () => {
-          if (!isCancelled && typeof reader.result === 'string') {
-            setPortraitCache((prev) => ({ ...prev, [docId]: reader.result as string }));
-          }
-        };
-        reader.readAsDataURL(blob);
-      })
-      .catch(() => {});
-
-    return () => {
-      isCancelled = true;
-    };
+    void loadPortraitByDocumentId(docId);
   }, [
     selectedBadge?.photoDocumentId,
     selectedBadge?.photoDataUrl,
     selectedBadge?.photoUrl,
     selectedBadge?.photoMissingOnDisk,
     portraitCache,
+    loadPortraitByDocumentId,
   ]);
 
-  // Compute counts by badge workflow status
+  // Gently stream visible current-page row thumbnails (max 2 concurrent) via /stream
+  useEffect(() => {
+    const pendingDocIds = badges
+      .map((b) =>
+        b.photoDocumentId &&
+        !b.photoMissingOnDisk &&
+        !b.photoDataUrl?.startsWith('data:') &&
+        !portraitCache[b.photoDocumentId]
+          ? b.photoDocumentId
+          : null
+      )
+      .filter((id): id is string => Boolean(id));
+
+    if (pendingDocIds.length === 0) return;
+
+    let cancelled = false;
+    (async () => {
+      for (let i = 0; i < pendingDocIds.length && !cancelled; i += 2) {
+        const chunk = pendingDocIds.slice(i, i + 2);
+        await Promise.all(chunk.map((id) => loadPortraitByDocumentId(id)));
+      }
+    })();
+
+    return () => {
+      cancelled = true;
+    };
+  }, [badges, portraitCache, loadPortraitByDocumentId]);
+
+  // Compute counts by badge workflow status (using global counts from paginated backend)
   const statusCounts = useMemo(() => {
+    if (serverCounts) {
+      return serverCounts;
+    }
     return {
       total: badges.length,
       pendingValidation: badges.filter((b) => b.badgeWorkflowStatus === 'EN_ATTENTE_VALIDATION').length,
@@ -354,7 +452,7 @@ export const BadgeLicenceCenter: React.FC<{ currentUser?: UserContext }> = ({ cu
       nonEligibleDossier: badges.filter((b) => b.badgeWorkflowStatus === 'NON_ELIGIBLE_DOSSIER').length,
       rejected: badges.filter((b) => b.badgeWorkflowStatus === 'REJETE').length,
     };
-  }, [badges]);
+  }, [badges, serverCounts]);
 
   // Filtered badges based on search query and status filter
   const filteredBadges = useMemo(() => {
@@ -1010,7 +1108,7 @@ export const BadgeLicenceCenter: React.FC<{ currentUser?: UserContext }> = ({ cu
         <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-2.5">
           <button
             type="button"
-            onClick={() => setStatusFilter('ALL')}
+            onClick={() => { setStatusFilter('ALL'); setCurrentPage(1); }}
             className={`p-3 rounded-xl border text-left transition cursor-pointer ${
               statusFilter === 'ALL'
                 ? 'bg-slate-900 text-white border-slate-900 shadow-sm'
@@ -1023,7 +1121,7 @@ export const BadgeLicenceCenter: React.FC<{ currentUser?: UserContext }> = ({ cu
 
           <button
             type="button"
-            onClick={() => setStatusFilter('EN_ATTENTE_VALIDATION')}
+            onClick={() => { setStatusFilter('EN_ATTENTE_VALIDATION'); setCurrentPage(1); }}
             className={`p-3 rounded-xl border text-left transition cursor-pointer ${
               statusFilter === 'EN_ATTENTE_VALIDATION'
                 ? 'bg-blue-600 text-white border-blue-600 shadow-sm'
@@ -1036,7 +1134,7 @@ export const BadgeLicenceCenter: React.FC<{ currentUser?: UserContext }> = ({ cu
 
           <button
             type="button"
-            onClick={() => setStatusFilter('VALIDE')}
+            onClick={() => { setStatusFilter('VALIDE'); setCurrentPage(1); }}
             className={`p-3 rounded-xl border text-left transition cursor-pointer ${
               statusFilter === 'VALIDE'
                 ? 'bg-emerald-600 text-white border-emerald-600 shadow-sm'
@@ -1049,7 +1147,7 @@ export const BadgeLicenceCenter: React.FC<{ currentUser?: UserContext }> = ({ cu
 
           <button
             type="button"
-            onClick={() => setStatusFilter('ATTENTE_PAIEMENT')}
+            onClick={() => { setStatusFilter('ATTENTE_PAIEMENT'); setCurrentPage(1); }}
             className={`p-3 rounded-xl border text-left transition cursor-pointer ${
               statusFilter === 'ATTENTE_PAIEMENT'
                 ? 'bg-amber-600 text-white border-amber-600 shadow-sm'
@@ -1062,7 +1160,7 @@ export const BadgeLicenceCenter: React.FC<{ currentUser?: UserContext }> = ({ cu
 
           <button
             type="button"
-            onClick={() => setStatusFilter('NON_ELIGIBLE_DOSSIER')}
+            onClick={() => { setStatusFilter('NON_ELIGIBLE_DOSSIER'); setCurrentPage(1); }}
             className={`p-3 rounded-xl border text-left transition cursor-pointer ${
               statusFilter === 'NON_ELIGIBLE_DOSSIER'
                 ? 'bg-slate-700 text-white border-slate-700 shadow-sm'
@@ -1075,7 +1173,7 @@ export const BadgeLicenceCenter: React.FC<{ currentUser?: UserContext }> = ({ cu
 
           <button
             type="button"
-            onClick={() => setStatusFilter('REJETE')}
+            onClick={() => { setStatusFilter('REJETE'); setCurrentPage(1); }}
             className={`p-3 rounded-xl border text-left transition cursor-pointer ${
               statusFilter === 'REJETE'
                 ? 'bg-rose-600 text-white border-rose-600 shadow-sm'
@@ -1130,7 +1228,7 @@ export const BadgeLicenceCenter: React.FC<{ currentUser?: UserContext }> = ({ cu
               {activeTab === 'badges' ? (
                 <>
                   <IdCard className="w-4 h-4 text-blue-600" />
-                  <span>Registre des Badges Chauffeurs & Éligibilité ({filteredBadges.length})</span>
+                  <span>Registre des Badges Chauffeurs & Éligibilité ({totalBadges || filteredBadges.length})</span>
                 </>
               ) : (
                 <>
@@ -1351,6 +1449,9 @@ export const BadgeLicenceCenter: React.FC<{ currentUser?: UserContext }> = ({ cu
                                     );
                                     return;
                                   }
+                                  if (b.photoDocumentId && !b.photoMissingOnDisk && !portraitCache[b.photoDocumentId]) {
+                                    void loadPortraitByDocumentId(b.photoDocumentId);
+                                  }
                                   setIsPrintModalOpen(true);
                                 }}
                                 title={
@@ -1473,6 +1574,56 @@ export const BadgeLicenceCenter: React.FC<{ currentUser?: UserContext }> = ({ cu
               </table>
             )}
           </div>
+
+          {activeTab === 'badges' && totalBadges > 0 && (
+            <div className="px-4 py-3 border-t border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-800/40 flex flex-col sm:flex-row items-center justify-between gap-3 text-xs">
+              <div className="text-slate-600 dark:text-slate-400">
+                Affichage{' '}
+                <span className="font-bold text-slate-900 dark:text-slate-200">
+                  {(currentPage - 1) * pageSize + 1}–{Math.min(currentPage * pageSize, totalBadges)}
+                </span>{' '}
+                sur <span className="font-bold text-slate-900 dark:text-slate-200">{totalBadges}</span> chauffeurs
+              </div>
+
+              <div className="flex items-center space-x-2">
+                <select
+                  aria-label="Nombre par page"
+                  value={pageSize}
+                  onChange={(e) => {
+                    setPageSize(Number(e.target.value) || 15);
+                    setCurrentPage(1);
+                  }}
+                  className="px-2 py-1 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-200 text-xs"
+                >
+                  <option value={15}>15 / page</option>
+                  <option value={25}>25 / page</option>
+                  <option value={50}>50 / page</option>
+                </select>
+
+                <button
+                  type="button"
+                  disabled={currentPage <= 1 || isLoadingBadges}
+                  onClick={() => setCurrentPage((p) => Math.max(1, p - 1))}
+                  className="px-2.5 py-1 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-200 font-semibold disabled:opacity-40 cursor-pointer disabled:cursor-not-allowed hover:bg-slate-100 dark:hover:bg-slate-700 transition"
+                >
+                  Précédent
+                </button>
+
+                <span className="px-2 font-mono font-bold text-slate-700 dark:text-slate-200">
+                  Page {currentPage} / {totalPages}
+                </span>
+
+                <button
+                  type="button"
+                  disabled={currentPage >= totalPages || isLoadingBadges}
+                  onClick={() => setCurrentPage((p) => Math.min(totalPages, p + 1))}
+                  className="px-2.5 py-1 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-200 font-semibold disabled:opacity-40 cursor-pointer disabled:cursor-not-allowed hover:bg-slate-100 dark:hover:bg-slate-700 transition"
+                >
+                  Suivant
+                </button>
+              </div>
+            </div>
+          )}
         </div>
 
         {/* Right Column: Physical Document Live Preview & Validation Panel */}

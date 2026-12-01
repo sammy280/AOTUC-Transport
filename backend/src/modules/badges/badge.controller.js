@@ -6,13 +6,13 @@ import { AppError } from '../../middlewares/errorHandler.js';
 export class BadgeController {
   static async listDriverBadges(req, res, next) {
     try {
-      const { search = '', status = 'ALL', communeId = null, page = 1, limit = 100 } = req.query;
+      const { search = '', status = 'ALL', communeId = null, page = 1, limit = 20 } = req.query;
       const result = await BadgeService.listDriverBadges(req.user, {
         search,
         status,
         communeId,
         page: Number(page) || 1,
-        limit: Number(limit) || 100,
+        limit: Number(limit) || 20,
       });
 
       return res.status(200).json({
@@ -20,6 +20,7 @@ export class BadgeController {
         data: result.items,
         items: result.items,
         counts: result.counts,
+        pagination: result.pagination,
       });
     } catch (err) {
       next(err);
@@ -28,7 +29,11 @@ export class BadgeController {
 
   static async getBadgeStatistics(req, res, next) {
     try {
-      const result = await BadgeService.listDriverBadges(req.user, { limit: 500 });
+      const result = await BadgeService.listDriverBadges(req.user, {
+        page: 1,
+        limit: 1,
+        includeQr: false,
+      });
       return res.status(200).json({
         success: true,
         data: result.counts,

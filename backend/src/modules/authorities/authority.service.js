@@ -105,10 +105,10 @@ export class AuthorityService {
         authorityId: authority.id,
       });
 
-      // If photo portrait was saved and photoUrl wasn't set or was base64, set URL to document route
+      // If photo portrait was saved and photoUrl wasn't set or was base64, set URL to canonical document stream route
       const portrait = savedDocs.find((d) => d.category === 'PHOTO_PORTRAIT');
       if (portrait && (!photoUrl || photoUrl.startsWith('data:'))) {
-        photoUrl = `/api/v1/documents/${portrait.id}/view`;
+        photoUrl = `/api/v1/documents/${portrait.id}/stream`;
         await prisma.authority.update({
           where: { id: authority.id },
           data: { photoUrl },
@@ -142,6 +142,18 @@ export class AuthorityService {
     return this.getAuthorityById(authority.id);
   }
 
+  static normalizeAuthorityMedia(authority) {
+    if (!authority) return authority;
+    if (typeof authority.photoUrl === 'string') {
+      const normalized = authority.photoUrl.replace(
+        /^(\/api\/v1\/documents\/[^/]+)\/view$/i,
+        '$1/stream'
+      );
+      return { ...authority, photoUrl: normalized };
+    }
+    return authority;
+  }
+
   /**
    * Get authority by ID with all relations.
    */
@@ -171,7 +183,7 @@ export class AuthorityService {
       throw new AppError('Autorité administrative introuvable.', 404, 'AUTHORITY_NOT_FOUND');
     }
 
-    return authority;
+    return AuthorityService.normalizeAuthorityMedia(authority);
   }
 
   /**
@@ -240,7 +252,7 @@ export class AuthorityService {
     });
 
     return {
-      authorities,
+      authorities: authorities.map((a) => AuthorityService.normalizeAuthorityMedia(a)),
       pagination: {
         total,
         page,
@@ -302,7 +314,7 @@ export class AuthorityService {
       if (portrait && (!updatePayload.photoUrl || updatePayload.photoUrl.startsWith('data:'))) {
         await prisma.authority.update({
           where: { id: authorityId },
-          data: { photoUrl: `/api/v1/documents/${portrait.id}/view` },
+          data: { photoUrl: `/api/v1/documents/${portrait.id}/stream` },
         });
       }
     }
@@ -392,7 +404,7 @@ export class AuthorityService {
       pending,
       suspended,
       institutionsCount: institutions.size,
-      recent,
+      recent: recent.map((a) => AuthorityService.normalizeAuthorityMedia(a)),
     };
   }
 }

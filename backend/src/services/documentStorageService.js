@@ -235,6 +235,25 @@ export class DocumentStorageService {
   }
 
   /**
+   * Checks synchronously whether a non-data document file exists on local disk cache.
+   */
+  static hasLocalFile(document) {
+    if (!document) return false;
+    if (typeof document.storagePath === 'string' && !document.storagePath.startsWith('data:')) {
+      try {
+        if (fs.existsSync(document.storagePath)) return true;
+      } catch (_) {}
+    }
+    if (typeof document.fileName === 'string' && document.fileName.trim()) {
+      const candidatePath = path.join(STORAGE_BASE_DIR, path.basename(document.fileName));
+      try {
+        if (fs.existsSync(candidatePath)) return true;
+      } catch (_) {}
+    }
+    return false;
+  }
+
+  /**
    * Resolves a document as a ready-to-render base64 Data URL (`data:<mime>;base64,...`),
    * or null if the binary content is unavailable.
    */
@@ -260,6 +279,7 @@ export class DocumentStorageService {
           },
         },
         union: true,
+        authority: true,
       },
     });
 
@@ -279,7 +299,8 @@ export class DocumentStorageService {
       const docCommuneId =
         document.person?.communeId ||
         document.vehicle?.owner?.person?.communeId ||
-        document.union?.communeId;
+        document.union?.communeId ||
+        document.authority?.communeId;
       if (docCommuneId && userContext.communeId && docCommuneId !== userContext.communeId) {
         logger.warn('Forbidden document access attempt across communes', {
           userId: userContext.id,
