@@ -270,6 +270,7 @@ model Driver {
   person      Person              @relation(fields: [personId], references: [id], onDelete: Restrict)
   assignments VehicleAssignment[]
   badges      DriverBadge[]
+  legacyMappings BadgeLegacyMapping[]
   fieldInspections FieldInspection[] @relation("DriverFieldInspections")
 
   @@index([drivingLicenseNumber])
@@ -673,13 +674,41 @@ model DriverBadge {
   createdAt DateTime @default(now()) @map("created_at")
   updatedAt DateTime @updatedAt @map("updated_at")
 
-  driver Driver @relation(fields: [driverId], references: [id], onDelete: Cascade)
+  driver        Driver               @relation(fields: [driverId], references: [id], onDelete: Cascade)
+  legacyMapping BadgeLegacyMapping?
 
   @@index([driverId])
   @@index([badgeNumber])
   @@index([status])
   @@index([expiresAt])
   @@map("driver_badges")
+}
+
+model BadgeLegacyMapping {
+  id                   String   @id @default(uuid())
+  driverId             String   @map("driver_id")
+  badgeId              String   @unique @map("badge_id")
+  legacyBadgeNumber    String   @unique @map("legacy_badge_number")
+  officialBadgeNumber  String   @map("official_badge_number")
+  legacyQrPayload      String   @unique @map("legacy_qr_payload")
+  legacySignature      String   @map("legacy_signature")
+  legacyKeyId          String   @map("legacy_key_id")
+  legacyDataHash       String?  @map("legacy_data_hash")
+  legacyIssuedAt       DateTime @map("legacy_issued_at")
+  legacyExpiresAt      DateTime @map("legacy_expires_at")
+  legacyCreatedAt      DateTime @map("legacy_created_at")
+  communeBadgeCode     String   @map("commune_badge_code")
+  isProvisionalCommune Boolean  @default(false) @map("is_provisional_commune")
+  migratedAt           DateTime @default(now()) @map("migrated_at")
+  createdAt            DateTime @default(now()) @map("created_at")
+
+  driver Driver      @relation(fields: [driverId], references: [id], onDelete: Cascade)
+  badge  DriverBadge @relation(fields: [badgeId], references: [id], onDelete: Cascade)
+
+  @@index([driverId])
+  @@index([officialBadgeNumber])
+  @@index([legacySignature])
+  @@map("badge_legacy_mappings")
 }
 
 model BadgeSequence {

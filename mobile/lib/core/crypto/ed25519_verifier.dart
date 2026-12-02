@@ -161,7 +161,8 @@ class Ed25519Verifier {
     }
 
     final parts = qrData.split('.');
-    if (parts.length != 8 || parts.any((p) => p.trim().isEmpty)) {
+    if ((parts.length != 8 && parts.length != 9) ||
+        parts.any((p) => p.trim().isEmpty)) {
       const outcome = InspectionOutcome(
         status: InspectionResultType.FRAUDE_ROUGE,
         code: 'MALFORMED_QR',
@@ -180,7 +181,9 @@ class Ed25519Verifier {
     final targetId = parts[4].trim();
     final iatSec = int.tryParse(parts[5].trim());
     final expSec = int.tryParse(parts[6].trim());
-    final signatureBase64Url = parts[7].trim();
+    final String? dataHash = parts.length == 9 ? parts[7].trim() : null;
+    final signatureBase64Url =
+        (parts.length == 9 ? parts[8] : parts[7]).trim();
 
     final typeLabel = _frenchLabelForCredentialType(rawType);
     if (typeLabel == null ||
@@ -308,9 +311,10 @@ class Ed25519Verifier {
       return outcome;
     }
 
-    // 3. Real RFC 8032 Ed25519 Cryptographic Signature Verification
-    final canonicalString =
-        '$keyId:$credentialId:$rawType:$targetId:$iatSec:$expSec';
+    // 3. Real RFC 8032 Ed25519 Cryptographic Signature Verification (supports 8-part legacy & 9-part data-bound tokens)
+    final canonicalString = dataHash != null
+        ? '$keyId:$credentialId:$rawType:$targetId:$iatSec:$expSec:$dataHash'
+        : '$keyId:$credentialId:$rawType:$targetId:$iatSec:$expSec';
     final messageBytes = utf8.encode(canonicalString);
     final publicKey = SimplePublicKey(
       rawPublicKeyBytes,

@@ -849,7 +849,9 @@ class OfflineDatabase {
         if (rev is Map) {
           final credId = (rev['credentialId'] ?? rev['credential_id'])?.toString();
           final sigKey = (rev['revokedSignature'] ?? rev['revoked_signature'])?.toString();
+          final legacySigKey = (rev['legacySignature'] ?? rev['legacy_signature'])?.toString();
           final serial = (rev['serialNumber'] ?? rev['serial_number'])?.toString();
+          final legacySerial = (rev['legacyBadgeNumber'] ?? rev['legacy_badge_number'])?.toString();
           final cType =
               (rev['credentialType'] ?? rev['type'] ?? 'DRIVER_BADGE').toString();
           final reason =
@@ -857,7 +859,7 @@ class OfflineDatabase {
           final revokedAt =
               (rev['revokedAt'] ?? DateTime.now().toIso8601String()).toString();
 
-          for (final key in {credId, sigKey, serial}) {
+          for (final key in {credId, sigKey, legacySigKey, serial, legacySerial}) {
             if (key != null && key.trim().isNotEmpty) {
               _memoryRevocations[key.trim()] = {
                 'credential_id': key.trim(),
@@ -881,7 +883,9 @@ class OfflineDatabase {
       if (rev is Map) {
         final credId = (rev['credentialId'] ?? rev['credential_id'])?.toString();
         final sigKey = (rev['revokedSignature'] ?? rev['revoked_signature'])?.toString();
+        final legacySigKey = (rev['legacySignature'] ?? rev['legacy_signature'])?.toString();
         final serial = (rev['serialNumber'] ?? rev['serial_number'])?.toString();
+        final legacySerial = (rev['legacyBadgeNumber'] ?? rev['legacy_badge_number'])?.toString();
         final cType =
             (rev['credentialType'] ?? rev['type'] ?? 'DRIVER_BADGE').toString();
         final reason =
@@ -889,7 +893,7 @@ class OfflineDatabase {
         final revokedAt =
             (rev['revokedAt'] ?? DateTime.now().toIso8601String()).toString();
 
-        for (final key in {credId, sigKey, serial}) {
+        for (final key in {credId, sigKey, legacySigKey, serial, legacySerial}) {
           if (key != null && key.trim().isNotEmpty) {
             batch.insert(
               'revocations',

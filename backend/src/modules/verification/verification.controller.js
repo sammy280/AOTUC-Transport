@@ -57,7 +57,10 @@ function safeEqualStrings(a, b) {
  * Inspector Verification Sheet (strictly excluding sensitive personal data like NIN,
  * personal phone number, emergency contact phone, home address, or GPS coordinates).
  */
-async function buildDriverBadgeVerificationResponse(badge, { revocation = null, isExpired = false } = {}) {
+async function buildDriverBadgeVerificationResponse(
+  badge,
+  { revocation = null, isExpired = false, legacyMapping = null } = {}
+) {
   const driver = badge.driver;
   const person = driver?.person;
   const driverName = `${person?.firstName || ''} ${person?.lastName || ''}`.trim() || 'Conducteur AOTUC';
@@ -178,6 +181,9 @@ async function buildDriverBadgeVerificationResponse(badge, { revocation = null, 
     documentType: 'DRIVER_BADGE',
     credentialNumber: badge.badgeNumber,
     badgeNumber: badge.badgeNumber,
+    ...(legacyMapping?.legacyBadgeNumber
+      ? { legacyBadgeNumber: legacyMapping.legacyBadgeNumber }
+      : {}),
     holderInfo: driverName,
     driverName,
     firstName: person?.firstName || '',
@@ -261,14 +267,32 @@ export class VerificationController {
         const credentialId = candidatePayload?.credentialId || null;
 
         let badge = null;
+        let legacyMapping = null;
         let isSupersededQr = false;
         if (credentialId && candidatePayload?.type === 'DRIVER_BADGE') {
           try {
-            // Exact QR payload match first (preserves individual status of replaced/revoked physical cards)
+            // 1a. Exact QR payload match on active/historical DriverBadge
             badge = await prisma.driverBadge.findFirst({
               where: { qrPayload: rawString },
               include: BADGE_INCLUDE,
             });
+
+            // 1b. If converted from legacy CH-*, resolve verbatim archived legacy QR payload
+            if (!badge && typeof prisma.badgeLegacyMapping?.findFirst === 'function') {
+              legacyMapping = await prisma.badgeLegacyMapping.findFirst({
+                where: { legacyQrPayload: rawString },
+                include: {
+                  badge: {
+                    include: BADGE_INCLUDE,
+                  },
+                },
+              });
+              if (legacyMapping?.badge) {
+                badge = legacyMapping.badge;
+              }
+            }
+
+            // 1c. Neither current nor archived verbatim QR matched; detect superseded serial QR
             if (!badge) {
               const existingSerialBadges = await prisma.driverBadge.findMany({
                 where: { badgeNumber: credentialId },
@@ -279,22 +303,35 @@ export class VerificationController {
               if (existingSerialBadges.length > 0) {
                 isSupersededQr = true;
                 badge = existingSerialBadges[0];
+              } else if (typeof prisma.badgeLegacyMapping?.findFirst === 'function') {
+                const supersededLegacy = await prisma.badgeLegacyMapping.findFirst({
+                  where: { legacyBadgeNumber: credentialId },
+                  include: { badge: { include: BADGE_INCLUDE } },
+                });
+                if (supersededLegacy?.badge) {
+                  isSupersededQr = true;
+                  badge = supersededLegacy.badge;
+                  legacyMapping = supersededLegacy;
+                }
               }
             }
           } catch (_) {}
         }
 
         // Check if signature is valid via current deterministic Ed25519 public key,
-        // OR matches an existing unmodified legacy 8-part badge stored in PostgreSQL
+        // OR matches verbatim an unmodified 8/9-part badge / archived legacy QR stored in PostgreSQL
         let isSignatureAuthentic = cryptoResult.isValid;
         if (
           !isSignatureAuthentic &&
           cryptoResult.code === 'SIGNATURE_MISMATCH' &&
-          cryptoResult.parsedParts?.partCount === 8 &&
+          (cryptoResult.parsedParts?.partCount === 8 || cryptoResult.parsedParts?.partCount === 9) &&
           badge &&
           badge.driverId === cryptoResult.parsedParts.targetId &&
-          safeEqualStrings(badge.qrPayload, cryptoResult.parsedParts.rawToken) &&
-          safeEqualStrings(badge.signature, cryptoResult.parsedParts.signatureBase64Url)
+          ((safeEqualStrings(badge.qrPayload, cryptoResult.parsedParts.rawToken) &&
+            safeEqualStrings(badge.signature, cryptoResult.parsedParts.signatureBase64Url)) ||
+            (legacyMapping &&
+              safeEqualStrings(legacyMapping.legacyQrPayload, cryptoResult.parsedParts.rawToken) &&
+              safeEqualStrings(legacyMapping.legacySignature, cryptoResult.parsedParts.signatureBase64Url)))
         ) {
           isSignatureAuthentic = true;
         }
@@ -317,7 +354,12 @@ export class VerificationController {
 
         // If badge exists in PostgreSQL, enforce strict data-integrity checks
         if (badge) {
-          if (badge.driverId !== payload.targetId) {
+          if (
+            badge.driverId !== payload.targetId ||
+            (legacyMapping &&
+              (!safeEqualStrings(legacyMapping.legacySignature, payload.signatureBase64Url || rawString.split('.').pop()) ||
+                legacyMapping.legacyBadgeNumber !== credentialId))
+          ) {
             return res.status(200).json({
               success: true,
               isAuthentic: false,
@@ -331,10 +373,11 @@ export class VerificationController {
           }
 
           if (payload.dataHash) {
+            const hashSerial = legacyMapping ? legacyMapping.legacyBadgeNumber : badge.badgeNumber;
             const matchingHash = VALID_SECTOR_CODES.some((code) => {
               const candidateHash = CryptoSignatureService.computeBadgeDataHash({
                 driverId: badge.driverId,
-                badgeNumber: badge.badgeNumber,
+                badgeNumber: hashSerial,
                 licenseNumber: badge.driver?.drivingLicenseNumber || '',
                 sectorCode: code,
               });
@@ -381,9 +424,16 @@ export class VerificationController {
           let revocation = null;
           if (badge.status !== 'ACTIF') {
             try {
+              const serialCandidates = [badge.badgeNumber, credentialId];
+              if (legacyMapping?.legacyBadgeNumber) {
+                serialCandidates.push(legacyMapping.legacyBadgeNumber);
+              }
               revocation = await prisma.credentialRevocation.findFirst({
                 where: {
-                  OR: [{ credentialId: badge.id }, { serialNumber: credentialId }],
+                  OR: [
+                    { credentialId: badge.id },
+                    { serialNumber: { in: [...new Set(serialCandidates.filter(Boolean))] } },
+                  ],
                 },
                 orderBy: { revokedAt: 'desc' },
               });
@@ -393,6 +443,7 @@ export class VerificationController {
           const fullSheet = await buildDriverBadgeVerificationResponse(badge, {
             revocation,
             isExpired,
+            legacyMapping,
           });
           return res.status(200).json(fullSheet);
         }
@@ -497,11 +548,12 @@ export class VerificationController {
         });
       }
 
-      // 2. Direct lookup in PostgreSQL by official Badge Number (CODE-YYYY-MM-NNNNN or legacy CH-*)
+      // 2. Direct lookup in PostgreSQL by official Badge Number (CODE-YYYY-MM-NNNNN or archived legacy CH-*)
       if (isOfficialBadgeLookupSerial(rawString)) {
         try {
           const upperSerial = rawString.toUpperCase();
-          const badge =
+          let legacyMapping = null;
+          let badge =
             (await prisma.driverBadge.findFirst({
               where: { badgeNumber: upperSerial, status: 'ACTIF' },
               include: BADGE_INCLUDE,
@@ -512,13 +564,35 @@ export class VerificationController {
               include: BADGE_INCLUDE,
               orderBy: [{ createdAt: 'desc' }],
             }));
+
+          if (!badge && /^CH-/i.test(upperSerial) && typeof prisma.badgeLegacyMapping?.findFirst === 'function') {
+            legacyMapping = await prisma.badgeLegacyMapping.findFirst({
+              where: { legacyBadgeNumber: upperSerial },
+              include: {
+                badge: {
+                  include: BADGE_INCLUDE,
+                },
+              },
+            });
+            if (legacyMapping?.badge) {
+              badge = legacyMapping.badge;
+            }
+          }
+
           if (badge) {
             let revocation = null;
             if (badge.status !== 'ACTIF') {
               try {
+                const serialCandidates = [badge.badgeNumber];
+                if (legacyMapping?.legacyBadgeNumber) {
+                  serialCandidates.push(legacyMapping.legacyBadgeNumber);
+                }
                 revocation = await prisma.credentialRevocation.findFirst({
                   where: {
-                    OR: [{ credentialId: badge.id }, { serialNumber: badge.badgeNumber }],
+                    OR: [
+                      { credentialId: badge.id },
+                      { serialNumber: { in: [...new Set(serialCandidates.filter(Boolean))] } },
+                    ],
                   },
                   orderBy: { revokedAt: 'desc' },
                 });
@@ -528,6 +602,7 @@ export class VerificationController {
             const fullSheet = await buildDriverBadgeVerificationResponse(badge, {
               revocation,
               isExpired,
+              legacyMapping,
             });
             return res.status(200).json(fullSheet);
           }

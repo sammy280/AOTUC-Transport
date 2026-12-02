@@ -330,22 +330,45 @@ describe('AOTUC — Official Sequential Chauffeur Badge Numbering (CODE-YYYY-MM-
     ).rejects.toThrow();
   });
 
-  it('6. Preserves legacy CH-2026-* badges and keeps their QR verification and CR80 PDF working', async () => {
-    const legacy = await prisma.driverBadge.findFirst({
+  it('6. Preserves legacy CH-2026-* QR verification and CR80 PDF continuity before and after conversion', async () => {
+    const unconverted = await prisma.driverBadge.findFirst({
       where: { badgeNumber: { startsWith: 'CH-' }, status: 'ACTIF' },
     });
-    expect(legacy).toBeTruthy();
+
+    if (unconverted) {
+      const qrCheck = await request(app)
+        .post('/api/v1/verification/verify')
+        .send({ qrPayload: unconverted.qrPayload });
+      expect(qrCheck.status).toBe(200);
+      expect(qrCheck.body.status).toBe('VALID');
+      expect(qrCheck.body.badgeNumber).toBe(unconverted.badgeNumber);
+
+      const serialCheck = await request(app).get(`/api/v1/verification/status/${unconverted.badgeNumber}`);
+      expect(serialCheck.status).toBe(200);
+      expect(serialCheck.body.status).toBe('VALID');
+      expect(serialCheck.body.badgeNumber).toBe(unconverted.badgeNumber);
+      return;
+    }
+
+    const convertedMapping = await prisma.badgeLegacyMapping.findFirst({
+      where: { badge: { status: 'ACTIF' } },
+      include: { badge: true },
+    });
+    expect(convertedMapping).toBeTruthy();
 
     const qrCheck = await request(app)
       .post('/api/v1/verification/verify')
-      .send({ qrPayload: legacy.qrPayload });
+      .send({ qrPayload: convertedMapping.legacyQrPayload });
     expect(qrCheck.status).toBe(200);
     expect(qrCheck.body.status).toBe('VALID');
-    expect(qrCheck.body.badgeNumber).toBe(legacy.badgeNumber);
+    expect(qrCheck.body.badgeNumber).toBe(convertedMapping.officialBadgeNumber);
+    expect(qrCheck.body.legacyBadgeNumber).toBe(convertedMapping.legacyBadgeNumber);
 
-    const serialCheck = await request(app).get(`/api/v1/verification/status/${legacy.badgeNumber}`);
+    const serialCheck = await request(app).get(
+      `/api/v1/verification/status/${convertedMapping.legacyBadgeNumber}`
+    );
     expect(serialCheck.status).toBe(200);
     expect(serialCheck.body.status).toBe('VALID');
-    expect(serialCheck.body.badgeNumber).toBe(legacy.badgeNumber);
+    expect(serialCheck.body.badgeNumber).toBe(convertedMapping.officialBadgeNumber);
   });
 });

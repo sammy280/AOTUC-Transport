@@ -129,18 +129,35 @@ export async function buildSafeRevocationFeed(rawRevocations) {
       : [];
   const sigByBadgeId = new Map(supersededBadges.map((b) => [b.id, b.signature]));
 
+  // Include archived legacy signatures & legacy CH-* serials for any revoked/replaced badge
+  // that was converted to an official number, so old distributed cards stay blocked offline too.
+  const allBadgeCredentialIds = [
+    ...new Set(list.map((r) => r.credentialId).filter((id) => typeof id === 'string' && id.trim())),
+  ];
+  const legacyMappings =
+    allBadgeCredentialIds.length > 0 && typeof prisma.badgeLegacyMapping?.findMany === 'function'
+      ? await prisma.badgeLegacyMapping.findMany({
+          where: { badgeId: { in: allBadgeCredentialIds } },
+          select: { badgeId: true, legacySignature: true, legacyBadgeNumber: true },
+        })
+      : [];
+  const legacyByBadgeId = new Map(legacyMappings.map((m) => [m.badgeId, m]));
+
   const entries = list.map((r) => {
     const activeIdForSerial = r.serialNumber ? activeBadgeIdBySerial.get(r.serialNumber) : null;
     const isSupersededOnActiveSerial = Boolean(
       activeIdForSerial && activeIdForSerial !== r.credentialId
     );
     const cardSignature = sigByBadgeId.get(r.credentialId) || null;
+    const legacyInfo = legacyByBadgeId.get(r.credentialId) || null;
     const reasonText = r.reason || r.revocationReason || 'Révoqué';
 
     return {
       id: r.id,
       credentialId: isSupersededOnActiveSerial ? cardSignature || r.credentialId : r.credentialId,
       revokedSignature: cardSignature,
+      legacySignature: legacyInfo?.legacySignature || null,
+      legacyBadgeNumber: legacyInfo?.legacyBadgeNumber || null,
       serialNumber: isSupersededOnActiveSerial ? null : r.serialNumber,
       credentialType: r.credentialType,
       type: r.credentialType,
@@ -524,6 +541,13 @@ export class BadgeService {
                 badges: {
                   some: {
                     badgeNumber: { contains: trimmedSearch, mode: 'insensitive' },
+                  },
+                },
+              },
+              {
+                legacyMappings: {
+                  some: {
+                    legacyBadgeNumber: { contains: trimmedSearch, mode: 'insensitive' },
                   },
                 },
               },
@@ -1596,18 +1620,51 @@ export class BadgeService {
     const { isExpired, payload } = cryptoResult;
     const credentialId = payload.credentialId;
 
-    // 2. Match exact DriverBadge row by qrPayload so re-issued ACTIF cards keep working
-    // even when older cards with the same permanent badgeNumber were revoked/replaced.
+    // 2. Match exact DriverBadge row by qrPayload (or archived verbatim legacy CH-* QR)
+    // so re-issued ACTIF cards keep working while revoked/replaced cards remain blocked individually.
     if (payload.type === 'DRIVER_BADGE' && typeof prisma.driverBadge?.findFirst === 'function') {
-      const exactBadge = await prisma.driverBadge.findFirst({
+      let exactBadge = await prisma.driverBadge.findFirst({
         where: { qrPayload: rawToken },
+        include: { driver: { select: { id: true, status: true } } },
       });
 
+      let legacyMapping = null;
+      if (!exactBadge && typeof prisma.badgeLegacyMapping?.findFirst === 'function') {
+        legacyMapping = await prisma.badgeLegacyMapping.findFirst({
+          where: { legacyQrPayload: rawToken },
+          include: {
+            badge: {
+              include: { driver: { select: { id: true, status: true } } },
+            },
+          },
+        });
+        if (legacyMapping?.badge) {
+          const sigPart = cryptoResult.parsedParts?.signatureBase64Url || rawToken.split('.').pop();
+          if (
+            legacyMapping.legacySignature === sigPart &&
+            legacyMapping.legacyBadgeNumber === credentialId
+          ) {
+            exactBadge = legacyMapping.badge;
+          }
+        }
+      }
+
       if (exactBadge) {
-        if (exactBadge.status !== 'ACTIF') {
+        if (
+          exactBadge.status !== 'ACTIF' ||
+          exactBadge.driver?.status === 'SUSPENDU' ||
+          exactBadge.driver?.status === 'INACTIF'
+        ) {
+          const serialCandidates = [exactBadge.badgeNumber, credentialId];
+          if (legacyMapping?.legacyBadgeNumber) {
+            serialCandidates.push(legacyMapping.legacyBadgeNumber);
+          }
           const rev = await prisma.credentialRevocation.findFirst({
             where: {
-              OR: [{ credentialId: exactBadge.id }, { serialNumber: credentialId }],
+              OR: [
+                { credentialId: exactBadge.id },
+                { serialNumber: { in: [...new Set(serialCandidates.filter(Boolean))] } },
+              ],
             },
             orderBy: { revokedAt: 'desc' },
           });
@@ -1623,10 +1680,17 @@ export class BadgeService {
           };
         }
       } else {
-        const existingSerialCount = await prisma.driverBadge.count({
-          where: { badgeNumber: credentialId },
-        });
-        if (existingSerialCount > 0) {
+        const [existingSerialCount, existingLegacyCount] = await Promise.all([
+          prisma.driverBadge.count({
+            where: { badgeNumber: credentialId },
+          }),
+          typeof prisma.badgeLegacyMapping?.count === 'function'
+            ? prisma.badgeLegacyMapping.count({
+                where: { legacyBadgeNumber: credentialId },
+              })
+            : Promise.resolve(0),
+        ]);
+        if (existingSerialCount > 0 || existingLegacyCount > 0) {
           return {
             isAuthentic: true,
             isExpired,
