@@ -489,8 +489,8 @@ export class PdfBadgeService {
       const col2W = 84;
       const expDate = new Date(expiresAt).toLocaleDateString('fr-FR');
 
-      // Row 1: N° Badge | Licence AOTUC
-      doc.fontSize(4.2).font('Helvetica-Bold').fillColor(darkHex).text('N° BADGE', col1X, 104);
+      // Row 1: N° AOTUC | Licence AOTUC
+      doc.fontSize(4.2).font('Helvetica-Bold').fillColor(darkHex).text('N° AOTUC', col1X, 104);
       doc
         .fontSize(5.8)
         .font('Helvetica-Bold')

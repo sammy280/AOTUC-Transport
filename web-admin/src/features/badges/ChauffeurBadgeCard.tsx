@@ -980,7 +980,7 @@ export const ChauffeurBadgeCard: React.FC<ChauffeurBadgeCardProps> = ({
             >
               <div>
                 <div style={{ fontSize: '5px', fontWeight: 800, color: darkHex, textTransform: 'uppercase' }}>
-                  N° Badge
+                  N° AOTUC
                 </div>
                 <div
                   style={{

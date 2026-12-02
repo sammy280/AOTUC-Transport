@@ -379,7 +379,7 @@ export const PublicVerificationView: React.FC<{
 
                             <div>
                               <span className="text-[10px] font-bold text-slate-400 uppercase">
-                                N° Officiel du Badge
+                                N° AOTUC
                               </span>
                               <div className="font-mono font-black text-sm text-slate-900 dark:text-white mt-0.5">
                                 {displayBadgeNumber}
