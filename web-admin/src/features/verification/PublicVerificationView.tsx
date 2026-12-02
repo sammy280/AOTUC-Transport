@@ -243,7 +243,7 @@ export const PublicVerificationView: React.FC<{
                 type="text"
                 value={inputCode}
                 onChange={(e) => setInputCode(e.target.value)}
-                placeholder="Ex : CH-2026-41ACD5, URL de scan QR ou signature AOTUC1..."
+                placeholder="Ex : MA-2026-12-00001, CH-2026-41ACD5, URL de scan QR ou signature AOTUC1..."
                 className="w-full pl-11 pr-4 py-3 text-sm font-medium border border-slate-300 dark:border-slate-700 rounded-2xl bg-slate-50 dark:bg-slate-800 focus:outline-none focus:ring-2 focus:ring-emerald-500 text-slate-900 dark:text-white"
               />
             </div>

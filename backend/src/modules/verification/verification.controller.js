@@ -8,6 +8,7 @@ import {
   resolveDriverTransportSector,
 } from '../../config/sectorColors.js';
 import { resolveDriverVehicleAndUnion } from '../badges/badge.service.js';
+import { isOfficialBadgeLookupSerial } from '../../config/communeBadgeCodes.js';
 import prisma from '../../utils/prisma.js';
 import logger from '../../utils/logger.js';
 
@@ -260,12 +261,26 @@ export class VerificationController {
         const credentialId = candidatePayload?.credentialId || null;
 
         let badge = null;
+        let isSupersededQr = false;
         if (credentialId && candidatePayload?.type === 'DRIVER_BADGE') {
           try {
-            badge = await prisma.driverBadge.findUnique({
-              where: { badgeNumber: credentialId },
+            // Exact QR payload match first (preserves individual status of replaced/revoked physical cards)
+            badge = await prisma.driverBadge.findFirst({
+              where: { qrPayload: rawString },
               include: BADGE_INCLUDE,
             });
+            if (!badge) {
+              const existingSerialBadges = await prisma.driverBadge.findMany({
+                where: { badgeNumber: credentialId },
+                include: BADGE_INCLUDE,
+                orderBy: [{ createdAt: 'desc' }],
+                take: 5,
+              });
+              if (existingSerialBadges.length > 0) {
+                isSupersededQr = true;
+                badge = existingSerialBadges[0];
+              }
+            }
           } catch (_) {}
         }
 
@@ -340,15 +355,40 @@ export class VerificationController {
             }
           }
 
-          let revocation = null;
-          try {
-            revocation = await prisma.credentialRevocation.findFirst({
-              where: {
-                OR: [{ serialNumber: credentialId }, { credentialId: badge.id }],
-              },
-              orderBy: { revokedAt: 'desc' },
+          if (isSupersededQr) {
+            return res.status(200).json({
+              success: true,
+              isAuthentic: true,
+              isRevoked: true,
+              status: 'REVOKED',
+              badgeStatus: 'BADGE RÉVOQUÉ',
+              statusText: 'BADGE RÉVOQUÉ — ANCIEN QR CODE REMPLACÉ',
+              documentType: 'DRIVER_BADGE',
+              credentialNumber: badge.badgeNumber,
+              badgeNumber: badge.badgeNumber,
+              driverName:
+                `${badge.driver?.person?.firstName || ''} ${badge.driver?.person?.lastName || ''}`.trim() ||
+                'Conducteur AOTUC',
+              revocationReason:
+                'Cet ancien support QR code a été remplacé ou mis à jour par un titre plus récent.',
+              issuingAuthority: 'AOTUC — Direction Générale (Conakry, République de Guinée)',
+              message:
+                'Cet ancien QR code n est plus actif car le badge du chauffeur a été mis à jour ou remplacé. Veuillez scanner le titre actif le plus récent.',
+              verifiedAt: new Date().toISOString(),
             });
-          } catch (_) {}
+          }
+
+          let revocation = null;
+          if (badge.status !== 'ACTIF') {
+            try {
+              revocation = await prisma.credentialRevocation.findFirst({
+                where: {
+                  OR: [{ credentialId: badge.id }, { serialNumber: credentialId }],
+                },
+                orderBy: { revokedAt: 'desc' },
+              });
+            } catch (_) {}
+          }
 
           const fullSheet = await buildDriverBadgeVerificationResponse(badge, {
             revocation,
@@ -457,23 +497,33 @@ export class VerificationController {
         });
       }
 
-      // 2. Direct lookup in PostgreSQL by official Badge Number (e.g. CH-2026-41ACD5)
-      if (/^CH-/i.test(rawString)) {
+      // 2. Direct lookup in PostgreSQL by official Badge Number (CODE-YYYY-MM-NNNNN or legacy CH-*)
+      if (isOfficialBadgeLookupSerial(rawString)) {
         try {
-          const badge = await prisma.driverBadge.findUnique({
-            where: { badgeNumber: rawString.toUpperCase() },
-            include: BADGE_INCLUDE,
-          });
+          const upperSerial = rawString.toUpperCase();
+          const badge =
+            (await prisma.driverBadge.findFirst({
+              where: { badgeNumber: upperSerial, status: 'ACTIF' },
+              include: BADGE_INCLUDE,
+              orderBy: [{ createdAt: 'desc' }],
+            })) ||
+            (await prisma.driverBadge.findFirst({
+              where: { badgeNumber: upperSerial },
+              include: BADGE_INCLUDE,
+              orderBy: [{ createdAt: 'desc' }],
+            }));
           if (badge) {
             let revocation = null;
-            try {
-              revocation = await prisma.credentialRevocation.findFirst({
-                where: {
-                  OR: [{ serialNumber: badge.badgeNumber }, { credentialId: badge.id }],
-                },
-                orderBy: { revokedAt: 'desc' },
-              });
-            } catch (_) {}
+            if (badge.status !== 'ACTIF') {
+              try {
+                revocation = await prisma.credentialRevocation.findFirst({
+                  where: {
+                    OR: [{ credentialId: badge.id }, { serialNumber: badge.badgeNumber }],
+                  },
+                  orderBy: { revokedAt: 'desc' },
+                });
+              } catch (_) {}
+            }
             const isExpired = new Date() > new Date(badge.expiresAt);
             const fullSheet = await buildDriverBadgeVerificationResponse(badge, {
               revocation,

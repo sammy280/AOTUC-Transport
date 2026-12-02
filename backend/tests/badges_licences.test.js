@@ -408,7 +408,7 @@ describe('Milestone 4 — Badges, Licences & Asymmetric Ed25519 Cryptography', (
       expect(validateRes.body.data.status).toBe('ACTIF');
       expect(validateRes.body.data.hasIssuedBadge).toBe(true);
       expect(validateRes.body.data.canPrint).toBe(true);
-      expect(validateRes.body.data.badgeNumber).toMatch(/^CH-\d{4}-[A-F0-9]+$/);
+      expect(validateRes.body.data.badgeNumber).toMatch(/^[A-Z]{2}-\d{4}-\d{2}-\d{5}$/);
       issuedBadgeId = validateRes.body.data.badgeId;
 
       // Verify state remains persisted after refreshing

@@ -832,11 +832,23 @@ class OfflineDatabase {
     await db.delete('public_keys');
   }
 
-  Future<void> saveRevocationsBatch(List<dynamic> revocations) async {
+  Future<void> saveRevocationsBatch(
+    List<dynamic> revocations, {
+    List<dynamic>? activeSerialNumbers,
+  }) async {
+    final activeSerials = (activeSerialNumbers ?? const [])
+        .map((s) => s?.toString().trim() ?? '')
+        .where((s) => s.isNotEmpty)
+        .toList();
+
     if (_useInMemoryTestStore) {
+      for (final active in activeSerials) {
+        _memoryRevocations.remove(active);
+      }
       for (final rev in revocations) {
         if (rev is Map) {
           final credId = (rev['credentialId'] ?? rev['credential_id'])?.toString();
+          final sigKey = (rev['revokedSignature'] ?? rev['revoked_signature'])?.toString();
           final serial = (rev['serialNumber'] ?? rev['serial_number'])?.toString();
           final cType =
               (rev['credentialType'] ?? rev['type'] ?? 'DRIVER_BADGE').toString();
@@ -845,7 +857,7 @@ class OfflineDatabase {
           final revokedAt =
               (rev['revokedAt'] ?? DateTime.now().toIso8601String()).toString();
 
-          for (final key in {credId, serial}) {
+          for (final key in {credId, sigKey, serial}) {
             if (key != null && key.trim().isNotEmpty) {
               _memoryRevocations[key.trim()] = {
                 'credential_id': key.trim(),
@@ -862,9 +874,13 @@ class OfflineDatabase {
 
     final db = await instance.database;
     final batch = db.batch();
+    for (final active in activeSerials) {
+      batch.delete('revocations', where: 'credential_id = ?', whereArgs: [active]);
+    }
     for (final rev in revocations) {
       if (rev is Map) {
         final credId = (rev['credentialId'] ?? rev['credential_id'])?.toString();
+        final sigKey = (rev['revokedSignature'] ?? rev['revoked_signature'])?.toString();
         final serial = (rev['serialNumber'] ?? rev['serial_number'])?.toString();
         final cType =
             (rev['credentialType'] ?? rev['type'] ?? 'DRIVER_BADGE').toString();
@@ -873,7 +889,7 @@ class OfflineDatabase {
         final revokedAt =
             (rev['revokedAt'] ?? DateTime.now().toIso8601String()).toString();
 
-        for (final key in {credId, serial}) {
+        for (final key in {credId, sigKey, serial}) {
           if (key != null && key.trim().isNotEmpty) {
             batch.insert(
               'revocations',

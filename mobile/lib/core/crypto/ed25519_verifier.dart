@@ -349,8 +349,11 @@ class Ed25519Verifier {
     }
 
     // 4. Local Revocation Blacklist Check (SQLite `revocations`)
+    // Check per-card Ed25519 signature first so a replaced/re-issued active card sharing
+    // the driver's permanent badgeNumber is never mistakenly blocked by a superseded card's entry.
     final revocation =
-        await OfflineDatabase.instance.getRevocationRecord(credentialId) ??
+        await OfflineDatabase.instance.getRevocationRecord(signatureBase64Url) ??
+            await OfflineDatabase.instance.getRevocationRecord(credentialId) ??
             await OfflineDatabase.instance.getRevocationRecord(targetId);
 
     if (revocation != null) {

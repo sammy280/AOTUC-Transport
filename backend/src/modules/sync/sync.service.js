@@ -7,6 +7,7 @@ import { normalizeGuineanPhone, VIN_REGEX } from '../registration/registration.s
 import { matchTransportSector } from '../../config/sectorColors.js';
 import InspectionsService from '../field-operations/inspections.service.js';
 import MissionReportsService from '../field-operations/mission-reports.service.js';
+import { buildSafeRevocationFeed } from '../badges/badge.service.js';
 
 /**
  * Helper to resolve communeId from either a UUID, a commune code (e.g. 'MTT'), or commune name (e.g. 'Matoto').
@@ -121,16 +122,7 @@ export class SyncService {
       orderBy: { revokedAt: 'asc' },
     });
 
-    const revocations = rawRevocations.map((r) => ({
-      id: r.id,
-      credentialId: r.credentialId,
-      serialNumber: r.serialNumber,
-      credentialType: r.credentialType,
-      reason: r.reason || r.revocationReason || 'Révoqué',
-      revocationReason: r.reason || r.revocationReason || 'Révoqué',
-      isPermanent: r.isPermanent ?? true,
-      revokedAt: r.revokedAt,
-    }));
+    const { entries: revocations, activeSerialNumbers } = await buildSafeRevocationFeed(rawRevocations);
 
     // 3. Active Lines & Stops Catalog
     const lines = await prisma.transportLine.findMany({
@@ -212,6 +204,7 @@ export class SyncService {
       publicKeys,
       revocationsCount: revocations.length,
       revocations,
+      activeSerialNumbers,
       lines,
       communes,
       unions,

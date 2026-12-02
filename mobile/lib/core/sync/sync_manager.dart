@@ -144,14 +144,19 @@ class SyncManager extends ChangeNotifier {
             (jsonDecode(response.body) as Map<String, dynamic>)['data'] ?? {};
         final publicKeys = (data['publicKeys'] as List<dynamic>?) ?? [];
         final revocations = (data['revocations'] as List<dynamic>?) ?? [];
+        final activeSerialNumbers =
+            (data['activeSerialNumbers'] as List<dynamic>?) ?? [];
         final fieldAssignments = (data['fieldAssignments'] as List<dynamic>?) ?? [];
         final unions = (data['unions'] as List<dynamic>?) ?? [];
 
         if (publicKeys.isNotEmpty) {
           await OfflineDatabase.instance.savePublicKeysBatch(publicKeys);
         }
-        if (revocations.isNotEmpty) {
-          await OfflineDatabase.instance.saveRevocationsBatch(revocations);
+        if (revocations.isNotEmpty || activeSerialNumbers.isNotEmpty) {
+          await OfflineDatabase.instance.saveRevocationsBatch(
+            revocations,
+            activeSerialNumbers: activeSerialNumbers,
+          );
         }
         if (fieldAssignments.isNotEmpty) {
           await OfflineDatabase.instance.saveFieldAssignmentsBatch(fieldAssignments);
@@ -185,8 +190,14 @@ class SyncManager extends ChangeNotifier {
             (jsonDecode(revRes.body) as Map<String, dynamic>)['data'];
         final revList =
             (revData is Map ? revData['revocations'] : revData) as List<dynamic>?;
+        final activeSerials = revData is Map
+            ? revData['activeSerialNumbers'] as List<dynamic>?
+            : null;
         if (revList != null) {
-          await OfflineDatabase.instance.saveRevocationsBatch(revList);
+          await OfflineDatabase.instance.saveRevocationsBatch(
+            revList,
+            activeSerialNumbers: activeSerials,
+          );
           updatedAny = true;
         }
       }

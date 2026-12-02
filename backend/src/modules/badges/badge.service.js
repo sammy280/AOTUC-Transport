@@ -6,6 +6,7 @@ import { AppError } from '../../middlewares/errorHandler.js';
 import CryptoSignatureService from '../../services/cryptoSignatureService.js';
 import PdfBadgeService from '../../services/pdfBadgeService.js';
 import DocumentStorageService from '../../services/documentStorageService.js';
+import { allocateDriverAotucBadgeNumber } from '../../services/aotucBadgeNumberGenerator.js';
 import {
   AOTUC_SECTOR_LIST,
   matchTransportSector,
@@ -50,6 +51,109 @@ export function resolveDriverVehicleAndUnion(driver) {
     vehiclePlateNumber: activeVehicle?.plateNumber || null,
     vehicleType: activeVehicle?.vehicleType || null,
     unionName,
+  };
+}
+
+export async function resignActiveBadgeForSector(tx, driver, activeBadge, sectorCode, includeDriver = false) {
+  const dataHash = CryptoSignatureService.computeBadgeDataHash({
+    driverId: driver.id,
+    badgeNumber: activeBadge.badgeNumber,
+    licenseNumber: driver.drivingLicenseNumber,
+    sectorCode,
+  });
+  const { keyId, signature, qrPayload } = CryptoSignatureService.signCredential({
+    credentialId: activeBadge.badgeNumber,
+    type: 'DRIVER_BADGE',
+    targetId: driver.id,
+    issuedAt: activeBadge.issuedAt,
+    expiresAt: activeBadge.expiresAt,
+    dataHash,
+  });
+  return await tx.driverBadge.update({
+    where: { id: activeBadge.id },
+    data: { keyId, signature, qrPayload },
+    ...(includeDriver
+      ? {
+          include: {
+            driver: {
+              include: { person: { include: { commune: true } }, union: true },
+            },
+          },
+        }
+      : {}),
+  });
+}
+
+/**
+ * Formats revocation records for mobile/inspector snapshots while keeping a permanent
+ * badge serial unblocked if the driver currently holds a newer ACTIF badge under that serial.
+ * Superseded cards are exported by their exact `signature` (`credentialId` / `revokedSignature`)
+ * rather than their shared permanent `serialNumber`.
+ */
+export async function buildSafeRevocationFeed(rawRevocations) {
+  const list = Array.isArray(rawRevocations) ? rawRevocations : [];
+  if (list.length === 0) {
+    return { entries: [], activeSerialNumbers: [] };
+  }
+
+  const serialNumbers = [
+    ...new Set(list.map((r) => r.serialNumber).filter((s) => typeof s === 'string' && s.trim())),
+  ];
+
+  const activeBadges =
+    serialNumbers.length > 0 && typeof prisma.driverBadge?.findMany === 'function'
+      ? await prisma.driverBadge.findMany({
+          where: { badgeNumber: { in: serialNumbers }, status: 'ACTIF' },
+          select: { id: true, badgeNumber: true },
+        })
+      : [];
+
+  const activeBadgeIdBySerial = new Map(activeBadges.map((b) => [b.badgeNumber, b.id]));
+
+  const supersededCredentialIds = list
+    .filter(
+      (r) =>
+        r.serialNumber &&
+        activeBadgeIdBySerial.has(r.serialNumber) &&
+        activeBadgeIdBySerial.get(r.serialNumber) !== r.credentialId
+    )
+    .map((r) => r.credentialId)
+    .filter(Boolean);
+
+  const supersededBadges =
+    supersededCredentialIds.length > 0 && typeof prisma.driverBadge?.findMany === 'function'
+      ? await prisma.driverBadge.findMany({
+          where: { id: { in: supersededCredentialIds } },
+          select: { id: true, signature: true },
+        })
+      : [];
+  const sigByBadgeId = new Map(supersededBadges.map((b) => [b.id, b.signature]));
+
+  const entries = list.map((r) => {
+    const activeIdForSerial = r.serialNumber ? activeBadgeIdBySerial.get(r.serialNumber) : null;
+    const isSupersededOnActiveSerial = Boolean(
+      activeIdForSerial && activeIdForSerial !== r.credentialId
+    );
+    const cardSignature = sigByBadgeId.get(r.credentialId) || null;
+    const reasonText = r.reason || r.revocationReason || 'Révoqué';
+
+    return {
+      id: r.id,
+      credentialId: isSupersededOnActiveSerial ? cardSignature || r.credentialId : r.credentialId,
+      revokedSignature: cardSignature,
+      serialNumber: isSupersededOnActiveSerial ? null : r.serialNumber,
+      credentialType: r.credentialType,
+      type: r.credentialType,
+      reason: reasonText,
+      revocationReason: reasonText,
+      isPermanent: r.isPermanent ?? true,
+      revokedAt: r.revokedAt,
+    };
+  });
+
+  return {
+    entries,
+    activeSerialNumbers: Array.from(activeBadgeIdBySerial.keys()),
   };
 }
 
@@ -261,7 +365,7 @@ export class BadgeService {
         ? latestBadge.badgeNumber
         : latestBadge && (latestBadge.status === 'REVOQUE' || latestBadge.status === 'SUSPENDU')
         ? latestBadge.badgeNumber
-        : `EN-ATTENTE (${driver.drivingLicenseNumber})`;
+        : driver.officialBadgeNumber || `EN-ATTENTE (${driver.drivingLicenseNumber})`;
 
     const sector = resolveDriverTransportSector(driver);
     const {
@@ -760,7 +864,11 @@ export class BadgeService {
   /**
    * Issues / Validates a signed CR80 professional badge for an approved driver.
    */
-  static async issueDriverBadge(driverId, actorUser, { comment = null, transportSector = null } = {}) {
+  static async issueDriverBadge(
+    driverId,
+    actorUser,
+    { comment = null, transportSector = null, issuedAtOverride = null, forceReissue = false } = {}
+  ) {
     // 1. Verify driver exists and is approved (ACTIF)
     let driver = await prisma.driver.findUnique({
       where: { id: driverId },
@@ -769,7 +877,7 @@ export class BadgeService {
         union: true,
         assignments: VEHICLE_ASSIGNMENTS_INCLUDE,
         badges: {
-          where: { status: 'ACTIF' },
+          orderBy: { createdAt: 'desc' },
         },
       },
     });
@@ -781,22 +889,9 @@ export class BadgeService {
     // Enforce role & commune scope
     this.enforceBadgeValidationScope(actorUser, driver);
 
+    let requestedSector = null;
     if (transportSector) {
-      const matched = matchTransportSector(transportSector);
-      if (matched && driver.transportSector !== matched.code) {
-        driver = await prisma.driver.update({
-          where: { id: driver.id },
-          data: { transportSector: matched.code },
-          include: {
-            person: { include: { commune: true, documents: true } },
-            union: true,
-            assignments: VEHICLE_ASSIGNMENTS_INCLUDE,
-            badges: {
-              where: { status: 'ACTIF' },
-            },
-          },
-        });
-      }
+      requestedSector = matchTransportSector(transportSector);
     }
 
     if (driver.status !== 'ACTIF') {
@@ -816,39 +911,97 @@ export class BadgeService {
       );
     }
 
-    // 2. Compute 1-year validity period
-    const issuedAt = new Date();
-    const expiresAt = new Date();
+    // Compute 1-year validity period anchored to official attribution date
+    const issuedAt = issuedAtOverride ? new Date(issuedAtOverride) : new Date();
+    const expiresAt = new Date(issuedAt.getTime());
     expiresAt.setFullYear(expiresAt.getFullYear() + 1);
 
-    // 3. Generate unique sequential badge serial (CH-YYYY-HEX)
-    const badgeNumber = `CH-${issuedAt.getFullYear()}-${crypto.randomBytes(3).toString('hex').toUpperCase()}`;
+    // Atomic database execution: serialize concurrent requests per driver with FOR UPDATE
+    // before evaluating idempotence or allocating/reusing the permanent Numéro AOTUC.
+    const resultBadge = await prisma.$transaction(async (tx) => {
+      if (typeof tx.$queryRawUnsafe === 'function') {
+        try {
+          await tx.$queryRawUnsafe('SELECT id FROM drivers WHERE id = $1 FOR UPDATE', driver.id);
+        } catch {
+          // Ignore if running under mocked unit-test client
+        }
+      }
 
-    // 4. Compute cryptographic data-binding hash over chauffeur & badge core attributes
-    const sector = resolveDriverTransportSector(driver);
-    const dataHash = CryptoSignatureService.computeBadgeDataHash({
-      driverId: driver.id,
-      badgeNumber,
-      licenseNumber: driver.drivingLicenseNumber,
-      sectorCode: sector.code,
-    });
+      let lockedDriver = await tx.driver.findUnique({
+        where: { id: driver.id },
+        include: {
+          person: { include: { commune: true, documents: true } },
+          union: true,
+          assignments: VEHICLE_ASSIGNMENTS_INCLUDE,
+          badges: {
+            orderBy: { createdAt: 'desc' },
+          },
+        },
+      });
 
-    // 5. Cryptographically sign the credential using Ed25519 private key
-    const { keyId, signature, qrPayload } = CryptoSignatureService.signCredential({
-      credentialId: badgeNumber,
-      type: 'DRIVER_BADGE',
-      targetId: driver.id,
-      issuedAt,
-      expiresAt,
-      dataHash,
-    });
+      let sectorChanged = false;
+      if (requestedSector && lockedDriver.transportSector !== requestedSector.code) {
+        sectorChanged = true;
+        lockedDriver = await tx.driver.update({
+          where: { id: lockedDriver.id },
+          data: { transportSector: requestedSector.code },
+          include: {
+            person: { include: { commune: true, documents: true } },
+            union: true,
+            assignments: VEHICLE_ASSIGNMENTS_INCLUDE,
+            badges: {
+              orderBy: { createdAt: 'desc' },
+            },
+          },
+        });
+      }
 
-    // 5. Atomic database execution: replace existing active or rejected badge if renewal/replacement
-    const newBadge = await prisma.$transaction(async (tx) => {
+      // Idempotence guard evaluated INSIDE the driver row lock:
+      // if two agents validate the same driver concurrently (and forceReissue is false),
+      // the second agent cleanly reuses the already-created ACTIF badge without revoking/replacing it.
+      const existingActiveBadge = (lockedDriver.badges || []).find((b) => b.status === 'ACTIF') || null;
+      if (existingActiveBadge && !forceReissue) {
+        if (sectorChanged) {
+          const updatedSector = resolveDriverTransportSector(lockedDriver);
+          return await resignActiveBadgeForSector(tx, lockedDriver, existingActiveBadge, updatedSector.code, true);
+        }
+        return await tx.driverBadge.findUnique({
+          where: { id: existingActiveBadge.id },
+          include: {
+            driver: {
+              include: { person: { include: { commune: true } }, union: true },
+            },
+          },
+        });
+      }
+
+      const sector = resolveDriverTransportSector(lockedDriver);
+      const { badgeNumber } = await allocateDriverAotucBadgeNumber(tx, {
+        driver: lockedDriver,
+        attributionDate: issuedAt,
+      });
+
+      // Compute cryptographic data-binding hash & Ed25519 signature over the permanent badgeNumber
+      const dataHash = CryptoSignatureService.computeBadgeDataHash({
+        driverId: lockedDriver.id,
+        badgeNumber,
+        licenseNumber: lockedDriver.drivingLicenseNumber,
+        sectorCode: sector.code,
+      });
+
+      const { keyId, signature, qrPayload } = CryptoSignatureService.signCredential({
+        credentialId: badgeNumber,
+        type: 'DRIVER_BADGE',
+        targetId: lockedDriver.id,
+        issuedAt,
+        expiresAt,
+        dataHash,
+      });
+
       let replacesBadgeId = null;
 
       const existingBadges = await tx.driverBadge.findMany({
-        where: { driverId: driver.id, status: { in: ['ACTIF', 'REVOQUE', 'SUSPENDU'] } },
+        where: { driverId: lockedDriver.id, status: { in: ['ACTIF', 'REVOQUE', 'SUSPENDU'] } },
         orderBy: { createdAt: 'desc' },
       });
 
@@ -857,7 +1010,7 @@ export class BadgeService {
         replacesBadgeId = previousBadge.id;
 
         await tx.driverBadge.updateMany({
-          where: { driverId: driver.id, status: { in: ['ACTIF', 'REVOQUE', 'SUSPENDU'] } },
+          where: { driverId: lockedDriver.id, status: { in: ['ACTIF', 'REVOQUE', 'SUSPENDU'] } },
           data: { status: 'REMPLACE' },
         });
 
@@ -868,16 +1021,16 @@ export class BadgeService {
               credentialId: previousBadge.id,
               serialNumber: previousBadge.badgeNumber,
               revokedByUserId: actorUser.id,
-              reason: `Remplacé par le nouveau badge ${badgeNumber}`,
+              reason: `Remplacé par le nouveau support du badge ${badgeNumber}`,
             },
           });
         }
       }
 
-      // Create new badge
+      // Create new badge preserving permanent driver badgeNumber
       const createdBadge = await tx.driverBadge.create({
         data: {
-          driverId: driver.id,
+          driverId: lockedDriver.id,
           badgeNumber,
           qrPayload,
           signature,
@@ -885,7 +1038,7 @@ export class BadgeService {
           issuedAt,
           expiresAt,
           status: 'ACTIF',
-          isPaymentConfirmed: driver.isPaymentConfirmed ?? true,
+          isPaymentConfirmed: lockedDriver.isPaymentConfirmed ?? true,
           replacesBadgeId,
         },
         include: {
@@ -901,12 +1054,12 @@ export class BadgeService {
           actorId: actorUser.id,
           action: 'DRIVER_BADGE_ISSUED',
           targetModule: 'BADGES',
-          targetRecordId: driver.id,
+          targetRecordId: lockedDriver.id,
           reason: comment ? comment.trim() : 'Validation et émission officielle du badge chauffeur CR80',
           newValues: {
             badgeId: createdBadge.id,
             badgeNumber,
-            driverId: driver.id,
+            driverId: lockedDriver.id,
             keyId,
             expiresAt,
             comment: comment ? comment.trim() : null,
@@ -916,7 +1069,7 @@ export class BadgeService {
 
       logger.info('Driver badge validated, issued and signed', {
         badgeNumber,
-        driverId: driver.id,
+        driverId: lockedDriver.id,
         keyId,
         actorId: actorUser.id,
       });
@@ -924,7 +1077,7 @@ export class BadgeService {
       return createdBadge;
     }, { maxWait: 10000, timeout: 25000 });
 
-    return newBadge;
+    return resultBadge;
   }
 
   /**
@@ -1246,31 +1399,25 @@ export class BadgeService {
     }
 
     await prisma.$transaction(async (tx) => {
-      await tx.driver.update({
+      if (typeof tx.$queryRawUnsafe === 'function') {
+        try {
+          await tx.$queryRawUnsafe('SELECT id FROM drivers WHERE id = $1 FOR UPDATE', driver.id);
+        } catch {
+          // Ignore under unit mocks
+        }
+      }
+
+      const updatedDriver = await tx.driver.update({
         where: { id: driver.id },
         data: { transportSector: matched.code },
       });
 
-      const activeBadge = driver.badges?.[0];
+      const activeBadge = await tx.driverBadge.findFirst({
+        where: { driverId: driver.id, status: 'ACTIF' },
+        orderBy: { createdAt: 'desc' },
+      });
       if (activeBadge) {
-        const dataHash = CryptoSignatureService.computeBadgeDataHash({
-          driverId: driver.id,
-          badgeNumber: activeBadge.badgeNumber,
-          licenseNumber: driver.drivingLicenseNumber,
-          sectorCode: matched.code,
-        });
-        const { keyId, signature, qrPayload } = CryptoSignatureService.signCredential({
-          credentialId: activeBadge.badgeNumber,
-          type: 'DRIVER_BADGE',
-          targetId: driver.id,
-          issuedAt: activeBadge.issuedAt,
-          expiresAt: activeBadge.expiresAt,
-          dataHash,
-        });
-        await tx.driverBadge.update({
-          where: { id: activeBadge.id },
-          data: { keyId, signature, qrPayload },
-        });
+        await resignActiveBadgeForSector(tx, updatedDriver, activeBadge, matched.code);
       }
 
       await tx.auditLog.create({
@@ -1432,8 +1579,10 @@ export class BadgeService {
    * Used by roadside inspector terminals.
    */
   static async verifyBadgeQr(qrPayload) {
+    const rawToken = CryptoSignatureService.extractQrToken(String(qrPayload || '')) || String(qrPayload || '').trim();
+
     // 1. Asymmetric cryptographic verification (can run completely offline!)
-    const cryptoResult = CryptoSignatureService.verifyQrPayload(qrPayload);
+    const cryptoResult = CryptoSignatureService.verifyQrPayload(rawToken);
     if (!cryptoResult.isValid) {
       return {
         isAuthentic: false,
@@ -1447,22 +1596,66 @@ export class BadgeService {
     const { isExpired, payload } = cryptoResult;
     const credentialId = payload.credentialId;
 
-    // 2. Check live/cached revocation database
-    const revocation = await prisma.credentialRevocation.findFirst({
-      where: {
-        OR: [{ serialNumber: credentialId }, { credentialId }],
-      },
-    });
+    // 2. Match exact DriverBadge row by qrPayload so re-issued ACTIF cards keep working
+    // even when older cards with the same permanent badgeNumber were revoked/replaced.
+    if (payload.type === 'DRIVER_BADGE' && typeof prisma.driverBadge?.findFirst === 'function') {
+      const exactBadge = await prisma.driverBadge.findFirst({
+        where: { qrPayload: rawToken },
+      });
 
-    if (revocation) {
-      return {
-        isAuthentic: true,
-        isExpired,
-        isRevoked: true,
-        statusText: 'SUSPENDU_OU_REVOQUE',
-        message: `Titre révoqué/suspendu le ${revocation.revokedAt.toLocaleDateString('fr-FR')} : « ${revocation.reason} »`,
-        payload,
-      };
+      if (exactBadge) {
+        if (exactBadge.status !== 'ACTIF') {
+          const rev = await prisma.credentialRevocation.findFirst({
+            where: {
+              OR: [{ credentialId: exactBadge.id }, { serialNumber: credentialId }],
+            },
+            orderBy: { revokedAt: 'desc' },
+          });
+          return {
+            isAuthentic: true,
+            isExpired,
+            isRevoked: true,
+            statusText: 'SUSPENDU_OU_REVOQUE',
+            message: rev
+              ? `Titre révoqué/suspendu le ${rev.revokedAt.toLocaleDateString('fr-FR')} : « ${rev.reason} »`
+              : `Ce support de badge (${exactBadge.status}) n'est plus actif.`,
+            payload,
+          };
+        }
+      } else {
+        const existingSerialCount = await prisma.driverBadge.count({
+          where: { badgeNumber: credentialId },
+        });
+        if (existingSerialCount > 0) {
+          return {
+            isAuthentic: true,
+            isExpired,
+            isRevoked: true,
+            statusText: 'SUSPENDU_OU_REVOQUE',
+            message:
+              'Cet ancien support QR code a été remplacé ou mis à jour par une version plus récente.',
+            payload,
+          };
+        }
+      }
+    } else {
+      const revocation = await prisma.credentialRevocation.findFirst({
+        where: {
+          OR: [{ serialNumber: credentialId }, { credentialId }],
+        },
+        orderBy: { revokedAt: 'desc' },
+      });
+
+      if (revocation) {
+        return {
+          isAuthentic: true,
+          isExpired,
+          isRevoked: true,
+          statusText: 'SUSPENDU_OU_REVOQUE',
+          message: `Titre révoqué/suspendu le ${revocation.revokedAt.toLocaleDateString('fr-FR')} : « ${revocation.reason} »`,
+          payload,
+        };
+      }
     }
 
     if (isExpired) {
@@ -1541,20 +1734,18 @@ export class BadgeService {
    * Returns revocation list snapshot for mobile offline synchronisation.
    */
   static async getRevocationSnapshot() {
-    const revocations = await prisma.credentialRevocation.findMany({
+    const rawRevocations = await prisma.credentialRevocation.findMany({
       orderBy: { revokedAt: 'desc' },
       take: 1000,
     });
 
+    const { entries, activeSerialNumbers } = await buildSafeRevocationFeed(rawRevocations);
+
     return {
       snapshotTimestamp: new Date().toISOString(),
-      count: revocations.length,
-      revocations: revocations.map((r) => ({
-        serialNumber: r.serialNumber,
-        type: r.credentialType,
-        revokedAt: r.revokedAt,
-        reason: r.reason,
-      })),
+      count: entries.length,
+      activeSerialNumbers,
+      revocations: entries,
     };
   }
 }

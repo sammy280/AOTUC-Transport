@@ -297,7 +297,7 @@ describe('Authorities Role & Payment Gated Printing Verification Suite', () => {
       expect(res.status).toBe(201);
       expect(res.body.success).toBe(true);
       expect(res.body.data.isPaymentConfirmed).toBe(true);
-      expect(res.body.data.badgeNumber).toMatch(/^CH-\d{4}-[A-Z0-9]+$/);
+      expect(res.body.data.badgeNumber).toMatch(/^[A-Z]{2}-\d{4}-\d{2}-\d{5}$/);
     });
   });
 
