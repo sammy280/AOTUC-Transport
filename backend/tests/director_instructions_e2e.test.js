@@ -1,4 +1,6 @@
 import crypto from 'crypto';
+import fs from 'fs';
+import path from 'path';
 import jwt from 'jsonwebtoken';
 import request from 'supertest';
 import { jest } from '@jest/globals';
@@ -505,12 +507,15 @@ describe('Director Directives End-to-End Suite (Documents, Field Media, Validati
       { expiresIn: '15m' }
     );
 
-    const [valList, drvList, vehList, fldList, fldSummary] = await Promise.all([
+    const [valList, drvList, vehList, fldList, fldSummary, recNullList, recChefList, recAliasList] = await Promise.all([
       request(app).get('/api/v1/validation/requests').set('Authorization', `Bearer ${nullChefToken}`),
       request(app).get('/api/v1/registration/drivers').set('Authorization', `Bearer ${nullChefToken}`),
       request(app).get('/api/v1/registration/vehicles').set('Authorization', `Bearer ${nullChefToken}`),
       request(app).get('/api/v1/field/assignments').set('Authorization', `Bearer ${nullChefToken}`),
       request(app).get('/api/v1/field/dashboard-summary').set('Authorization', `Bearer ${nullChefToken}`),
+      request(app).get('/api/v1/field-operations/receipts?limit=50&page=1').set('Authorization', `Bearer ${nullChefToken}`),
+      request(app).get('/api/v1/field-operations/receipts?limit=50&page=1').set('Authorization', `Bearer ${chefMatotoToken}`),
+      request(app).get('/api/v1/field/receipts?limit=50&page=1').set('Authorization', `Bearer ${chefKaloumToken}`),
     ]);
 
     expect(valList.statusCode).toBe(200);
@@ -524,11 +529,37 @@ describe('Director Directives End-to-End Suite (Documents, Field Media, Validati
     expect(fldSummary.statusCode).toBe(200);
     expect(fldSummary.body.data.totalAssignments).toBe(0);
 
+    // Receipts endpoint MUST coerce string limit/page and fail-closed with receipts: [] (no 500 error)
+    expect(recNullList.statusCode).toBe(200);
+    expect(recNullList.body.receipts).toEqual([]);
+    expect(recNullList.body.total).toBe(0);
+    expect(recChefList.statusCode).toBe(200);
+    expect(Array.isArray(recChefList.body.receipts)).toBe(true);
+    expect(recAliasList.statusCode).toBe(200);
+    expect(Array.isArray(recAliasList.body.receipts)).toBe(true);
+
     if (createdDriverIds[0]) {
       const drvDetail = await request(app)
         .get(`/api/v1/registration/drivers/${createdDriverIds[0]}`)
         .set('Authorization', `Bearer ${nullChefToken}`);
       expect(drvDetail.statusCode).toBe(403);
     }
+  });
+
+  it('5. Web Admin KPI & Field commune filter regressions are resolved cleanly', () => {
+    const dashboardSrc = fs.readFileSync(
+      path.resolve(process.cwd(), '../web-admin/src/features/dashboard/DashboardOverview.tsx'),
+      'utf8'
+    );
+    expect(dashboardSrc).toContain('valRes?.data?.summary');
+    expect(dashboardSrc).toContain('drvRes?.data?.pagination?.total');
+    expect(dashboardSrc).toContain('vehRes?.data?.pagination?.total');
+
+    const fieldViewSrc = fs.readFileSync(
+      path.resolve(process.cwd(), '../web-admin/src/features/field/FieldOperationsView.tsx'),
+      'utf8'
+    );
+    expect(fieldViewSrc).toContain('chefCommuneName');
+    expect(fieldViewSrc).toContain("useState<string>(\n    isChef ? chefCommuneName : 'ALL'");
   });
 });

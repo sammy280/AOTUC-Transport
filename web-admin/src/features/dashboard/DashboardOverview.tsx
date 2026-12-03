@@ -67,15 +67,17 @@ export const DashboardOverview: React.FC<DashboardOverviewProps> = ({
         .then((r) => (r.ok ? r.json() : null))
         .catch(() => null),
     ]).then(([valRes, drvRes, vehRes]) => {
-      const s = valRes?.summary || {};
+      const s = valRes?.data?.summary ?? valRes?.summary ?? {};
+      const drvTotal = drvRes?.data?.pagination?.total ?? drvRes?.pagination?.total;
+      const vehTotal = vehRes?.data?.pagination?.total ?? vehRes?.pagination?.total;
       setLiveSummary({
         soumisN2: Number(s.SOUMIS_NIVEAU2 || 0),
         attenteN3: Number(s.EN_ATTENTE_NIVEAU3 || 0),
         valides: Number(s.VALIDE || 0),
         retournes: Number(s.RETOURNE_POUR_CORRECTION || 0),
         rejetes: Number(s.REJETE || 0),
-        driversTotal: typeof drvRes?.pagination?.total === 'number' ? drvRes.pagination.total : null,
-        vehiclesTotal: typeof vehRes?.pagination?.total === 'number' ? vehRes.pagination.total : null,
+        driversTotal: typeof drvTotal === 'number' ? drvTotal : null,
+        vehiclesTotal: typeof vehTotal === 'number' ? vehTotal : null,
       });
     });
   }, [currentUser.id, currentUser.role, currentUser.communeId]);

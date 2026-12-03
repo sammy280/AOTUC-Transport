@@ -267,6 +267,9 @@ export class FieldOperationsService {
       }
     }
 
+    const safePage = Math.max(1, Number(query.page) || 1);
+    const safeLimit = Math.min(200, Math.max(1, Number(query.limit) || 50));
+
     const assignments = await prisma.fieldAssignment.findMany({
       where,
       include: {
@@ -317,8 +320,8 @@ export class FieldOperationsService {
         },
       },
       orderBy: { createdAt: 'desc' },
-      take: query.limit || 50,
-      skip: ((query.page || 1) - 1) * (query.limit || 50),
+      take: safeLimit,
+      skip: (safePage - 1) * safeLimit,
     });
 
     const total = await prisma.fieldAssignment.count({ where });
@@ -336,8 +339,8 @@ export class FieldOperationsService {
 
     return {
       total,
-      page: query.page || 1,
-      limit: query.limit || 50,
+      page: safePage,
+      limit: safeLimit,
       assignments: enriched,
     };
   }
@@ -1384,6 +1387,8 @@ export class FieldOperationsService {
    * List receipts with search & filters.
    */
   static async listReceipts(user, query = {}) {
+    const safePage = Math.max(1, Number(query.page) || 1);
+    const safeLimit = Math.min(200, Math.max(1, Number(query.limit) || 50));
     const where = {};
     const isChef = user.roles?.includes('CHEF_SERVICE') && !user.roles?.includes('SUPER_ADMIN') && !user.roles?.includes('DIRECTOR');
     const isAgent = user.roles?.includes('AGENT_TERRAIN') && !user.roles?.includes('CHEF_SERVICE') && !user.roles?.includes('SUPER_ADMIN') && !user.roles?.includes('DIRECTOR');
@@ -1394,9 +1399,9 @@ export class FieldOperationsService {
       if (!user.communeId) {
         return {
           total: 0,
-          page: query.page || 1,
-          limit: query.limit || 50,
-          assignments: [],
+          page: safePage,
+          limit: safeLimit,
+          receipts: [],
         };
       }
       where.communeId = user.communeId;
@@ -1426,16 +1431,16 @@ export class FieldOperationsService {
         assignment: { select: { id: true, reference: true, title: true, locationName: true } },
       },
       orderBy: { issuedAt: 'desc' },
-      take: query.limit || 50,
-      skip: ((query.page || 1) - 1) * (query.limit || 50),
+      take: safeLimit,
+      skip: (safePage - 1) * safeLimit,
     });
 
     const total = await prisma.fieldReceipt.count({ where });
 
     return {
       total,
-      page: query.page || 1,
-      limit: query.limit || 50,
+      page: safePage,
+      limit: safeLimit,
       receipts,
     };
   }

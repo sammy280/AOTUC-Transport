@@ -54,8 +54,21 @@ export const FieldOperationsView: React.FC<FieldOperationsViewProps> = ({ curren
   const [isLoading, setIsLoading] = useState<boolean>(true);
   const [error, setError] = useState<string | null>(null);
 
+  const isChef = currentUser.role === 'CHEF_SERVICE';
+  const chefCommuneName = isChef && currentUser.communeId
+    ? CONAKRY_COMMUNES.find(
+        (c) =>
+          currentUser.communeName &&
+          c.name.toLowerCase() === currentUser.communeName.trim().toLowerCase()
+      )?.name ||
+      currentUser.communeName ||
+      ''
+    : '';
+
   // Filters
-  const [communeFilter, setCommuneFilter] = useState<string>(currentUser.communeId || 'ALL');
+  const [communeFilter, setCommuneFilter] = useState<string>(
+    isChef ? chefCommuneName : 'ALL'
+  );
   const [statusFilter, setStatusFilter] = useState<string>('ALL');
   const [searchTerm, setSearchTerm] = useState<string>('');
 
@@ -98,7 +111,6 @@ export const FieldOperationsView: React.FC<FieldOperationsViewProps> = ({ curren
     supervisorNotes: '',
   });
 
-  const isChef = currentUser.role === 'CHEF_SERVICE';
   const isAgent = currentUser.role === 'AGENT_TERRAIN';
   const canManage =
     currentUser.role === 'SUPER_ADMIN' ||
@@ -741,12 +753,20 @@ export const FieldOperationsView: React.FC<FieldOperationsViewProps> = ({ curren
             disabled={isChef}
             className="px-2.5 py-1.5 text-xs rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-800 dark:text-slate-200"
           >
-            {!isChef && <option value="ALL">Toutes les Communes</option>}
-            {CONAKRY_COMMUNES.map((c) => (
-              <option key={c.code} value={c.name}>
-                {c.name}
+            {isChef ? (
+              <option value={chefCommuneName}>
+                {chefCommuneName || 'Aucune commune assignée'}
               </option>
-            ))}
+            ) : (
+              <>
+                <option value="ALL">Toutes les Communes</option>
+                {CONAKRY_COMMUNES.map((c) => (
+                  <option key={c.code} value={c.name}>
+                    {c.name}
+                  </option>
+                ))}
+              </>
+            )}
           </select>
 
           {/* Status Filter */}
@@ -1080,12 +1100,20 @@ export const FieldOperationsView: React.FC<FieldOperationsViewProps> = ({ curren
                     disabled={isChef}
                     className="w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-900 dark:text-slate-100"
                   >
-                    <option value="">Sélectionner une commune</option>
-                    {CONAKRY_COMMUNES.map((c) => (
-                      <option key={c.code} value={c.name}>
-                        {c.name}
+                    {isChef && currentUser.communeId ? (
+                      <option value={currentUser.communeId}>
+                        {chefCommuneName || currentUser.communeName || 'Ma commune'}
                       </option>
-                    ))}
+                    ) : (
+                      <>
+                        <option value="">Sélectionner une commune</option>
+                        {CONAKRY_COMMUNES.map((c) => (
+                          <option key={c.code} value={c.name}>
+                            {c.name}
+                          </option>
+                        ))}
+                      </>
+                    )}
                   </select>
                 </div>
 
