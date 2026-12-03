@@ -306,15 +306,21 @@ class SyncManager extends ChangeNotifier {
       return null;
     }
 
-    final docs = payload['documents'];
-    if (docs is List) {
-      for (final d in docs) {
-        if (d is Map) {
-          final docMap = Map<String, dynamic>.from(d);
-          final ok = await MediaAndGpsService.verifyDocumentIntegrity(docMap);
-          if (!ok) {
-            final name = docMap['originalName'] ?? docMap['category'] ?? 'Document';
-            return 'Intégrité compromise pour la pièce jointe "$name" (empreinte SHA-256 invalide).';
+    for (final listKey in const ['documents', 'evidencePhotos', 'photos']) {
+      final docs = payload[listKey];
+      if (docs is List) {
+        for (final d in docs) {
+          if (d is Map) {
+            final docMap = Map<String, dynamic>.from(d);
+            if ((docMap['base64Data'] ?? '').toString().trim().isEmpty &&
+                (docMap['fileUrl'] ?? '').toString().trim().isNotEmpty) {
+              continue;
+            }
+            final ok = await MediaAndGpsService.verifyDocumentIntegrity(docMap);
+            if (!ok) {
+              final name = docMap['originalName'] ?? docMap['category'] ?? 'Document';
+              return 'Intégrité compromise pour la pièce jointe "$name" (empreinte SHA-256 invalide).';
+            }
           }
         }
       }

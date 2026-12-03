@@ -73,6 +73,8 @@ class _EnrolmentFormViewState extends State<EnrolmentFormView> {
   final _drvLicenseCtrl = TextEditingController();
   final _drvLicenseExpCtrl = TextEditingController(text: '2029-12-31');
   String _drvLicenseCategory = 'B';
+  String _drvLicenseStatus = 'VALIDE';
+  final _drvLicenseStatusNoteCtrl = TextEditingController();
   String? _drvSelectedCommune;
   String? _drvSelectedUnionId;
   final Map<String, CapturedDocument> _driverDocs = {};
@@ -96,6 +98,8 @@ class _EnrolmentFormViewState extends State<EnrolmentFormView> {
   final _vehicleFormKey = GlobalKey<FormState>();
   final _vehPlateCtrl = TextEditingController();
   final _vehCardCtrl = TextEditingController();
+  String _vehCardStatus = 'VALIDE';
+  final _vehCardStatusNoteCtrl = TextEditingController();
   final _vehVinCtrl = TextEditingController();
   final _vehAtrCtrl = TextEditingController();
   final _vehAotucLicCtrl = TextEditingController();
@@ -159,6 +163,7 @@ class _EnrolmentFormViewState extends State<EnrolmentFormView> {
     _drvAddressCtrl.dispose();
     _drvLicenseCtrl.dispose();
     _drvLicenseExpCtrl.dispose();
+    _drvLicenseStatusNoteCtrl.dispose();
     _ownFirstNameCtrl.dispose();
     _ownLastNameCtrl.dispose();
     _ownBusinessNameCtrl.dispose();
@@ -169,6 +174,7 @@ class _EnrolmentFormViewState extends State<EnrolmentFormView> {
     _ownAddressCtrl.dispose();
     _vehPlateCtrl.dispose();
     _vehCardCtrl.dispose();
+    _vehCardStatusNoteCtrl.dispose();
     _vehVinCtrl.dispose();
     _vehAtrCtrl.dispose();
     _vehAotucLicCtrl.dispose();
@@ -246,15 +252,25 @@ class _EnrolmentFormViewState extends State<EnrolmentFormView> {
       }
     }
 
-    final doc = await MediaAndGpsService.pickDocumentImage(
-      category: category,
-      label: label,
-      source: source,
-    );
-    if (doc != null && mounted) {
-      setState(() {
-        targetMap[category] = doc;
-      });
+    try {
+      final doc = await MediaAndGpsService.pickDocumentImage(
+        category: category,
+        label: label,
+        source: source,
+      );
+      if (doc != null && mounted) {
+        setState(() {
+          targetMap[category] = doc;
+          _statusIsError = false;
+        });
+      }
+    } catch (e) {
+      if (mounted) {
+        setState(() {
+          _statusIsError = true;
+          _statusMessage = e.toString();
+        });
+      }
     }
   }
 
@@ -313,6 +329,33 @@ class _EnrolmentFormViewState extends State<EnrolmentFormView> {
     final cleanedEmergencyPhone =
         (rawEmergencyPhone.isEmpty || rawEmergencyPhone == '+224') ? null : rawEmergencyPhone;
 
+    final driverDocumentsJson = <Map<String, dynamic>>[];
+    for (final entry in _driverDocs.entries) {
+      final cat = entry.key == 'PERMIS_CONDUIRE'
+          ? 'PERMIS_CONDUIRE_RECTO'
+          : entry.key;
+      final isPermit =
+          cat == 'PERMIS_CONDUIRE_RECTO' || cat == 'PERMIS_CONDUIRE_VERSO';
+      driverDocumentsJson.add(
+        entry.value.toJson(
+          overrideCategory: cat,
+          overrideStatus: isPermit ? _drvLicenseStatus : 'VALIDE',
+          overrideStatusNote: isPermit && _drvLicenseStatusNoteCtrl.text.trim().isNotEmpty
+              ? _drvLicenseStatusNoteCtrl.text.trim()
+              : null,
+        ),
+      );
+    }
+    if (_drvLicenseStatus != 'VALIDE' &&
+        !driverDocumentsJson.any((d) => d['category'] == 'PERMIS_CONDUIRE_RECTO')) {
+      driverDocumentsJson.add({
+        'category': 'PERMIS_CONDUIRE_RECTO',
+        'status': _drvLicenseStatus,
+        if (_drvLicenseStatusNoteCtrl.text.trim().isNotEmpty)
+          'statusNote': _drvLicenseStatusNoteCtrl.text.trim(),
+      });
+    }
+
     final payload = <String, dynamic>{
       'firstName': _drvFirstNameCtrl.text.trim(),
       'lastName': _drvLastNameCtrl.text.trim(),
@@ -329,7 +372,9 @@ class _EnrolmentFormViewState extends State<EnrolmentFormView> {
       'address': _drvAddressCtrl.text.trim().isEmpty ? null : _drvAddressCtrl.text.trim(),
       'commune': effectiveCommune,
       'communeId': user.communeId,
-      'drivingLicenseNumber': _drvLicenseCtrl.text.trim().toUpperCase(),
+      'drivingLicenseNumber': _drvLicenseCtrl.text.trim().isEmpty
+          ? null
+          : _drvLicenseCtrl.text.trim().toUpperCase(),
       'licenseCategory': _drvLicenseCategory,
       'licenseExpirationDate': _drvLicenseExpCtrl.text.trim(),
       'unionId': _drvSelectedUnionId ?? user.unionId,
@@ -339,7 +384,7 @@ class _EnrolmentFormViewState extends State<EnrolmentFormView> {
         'longitude': _currentGps!.longitude,
         'gpsCapturedAt': _currentGps!.capturedAt?.toIso8601String(),
       },
-      'documents': _driverDocs.values.map((d) => d.toJson()).toList(),
+      'documents': driverDocumentsJson,
     };
 
     final res = await _apiService.submitRegistration(
@@ -366,6 +411,8 @@ class _EnrolmentFormViewState extends State<EnrolmentFormView> {
           _drvEmailCtrl.clear();
           _drvAddressCtrl.clear();
           _drvLicenseCtrl.clear();
+          _drvLicenseStatus = 'VALIDE';
+          _drvLicenseStatusNoteCtrl.clear();
           _driverDocs.clear();
         }
       });
@@ -463,6 +510,28 @@ class _EnrolmentFormViewState extends State<EnrolmentFormView> {
         ? _catalog.drivers[_selectedDriverIndex!]
         : null;
 
+    final vehicleDocumentsJson = <Map<String, dynamic>>[];
+    for (final entry in _vehicleDocs.entries) {
+      final isCarteGrise = entry.key == 'CARTE_GRISE';
+      vehicleDocumentsJson.add(
+        entry.value.toJson(
+          overrideStatus: isCarteGrise ? _vehCardStatus : 'VALIDE',
+          overrideStatusNote: isCarteGrise && _vehCardStatusNoteCtrl.text.trim().isNotEmpty
+              ? _vehCardStatusNoteCtrl.text.trim()
+              : null,
+        ),
+      );
+    }
+    if (_vehCardStatus != 'VALIDE' &&
+        !vehicleDocumentsJson.any((d) => d['category'] == 'CARTE_GRISE')) {
+      vehicleDocumentsJson.add({
+        'category': 'CARTE_GRISE',
+        'status': _vehCardStatus,
+        if (_vehCardStatusNoteCtrl.text.trim().isNotEmpty)
+          'statusNote': _vehCardStatusNoteCtrl.text.trim(),
+      });
+    }
+
     final payload = <String, dynamic>{
       'ownerId': chosenOwner['id'],
       'ownerClientGeneratedId': chosenOwner['clientGeneratedId'],
@@ -471,7 +540,9 @@ class _EnrolmentFormViewState extends State<EnrolmentFormView> {
       'driverClientGeneratedId': chosenDriver?['clientGeneratedId'],
       'transportLineId': _selectedLineId,
       'plateNumber': _vehPlateCtrl.text.trim().toUpperCase(),
-      'registrationCardNumber': _vehCardCtrl.text.trim().toUpperCase(),
+      'registrationCardNumber': _vehCardCtrl.text.trim().isEmpty
+          ? null
+          : _vehCardCtrl.text.trim().toUpperCase(),
       'chassisVin': _vehVinCtrl.text.trim().toUpperCase(),
       'atrNumber': _vehAtrCtrl.text.trim().isEmpty ? null : _vehAtrCtrl.text.trim().toUpperCase(),
       'aotucLicenseNumber': _vehAotucLicCtrl.text.trim().isEmpty ? null : _vehAotucLicCtrl.text.trim().toUpperCase(),
@@ -492,7 +563,7 @@ class _EnrolmentFormViewState extends State<EnrolmentFormView> {
         'longitude': _currentGps!.longitude,
         'gpsCapturedAt': _currentGps!.capturedAt?.toIso8601String(),
       },
-      'documents': _vehicleDocs.values.map((d) => d.toJson()).toList(),
+      'documents': vehicleDocumentsJson,
     };
 
     final res = await _apiService.submitRegistration(
@@ -517,6 +588,8 @@ class _EnrolmentFormViewState extends State<EnrolmentFormView> {
           _vehMakeCtrl.clear();
           _vehModelCtrl.clear();
           _vehInspCertCtrl.clear();
+          _vehCardStatus = 'VALIDE';
+          _vehCardStatusNoteCtrl.clear();
           _vehicleDocs.clear();
         }
       });
@@ -1288,12 +1361,17 @@ class _EnrolmentFormViewState extends State<EnrolmentFormView> {
                 child: TextFormField(
                   key: const Key('driver_license_input'),
                   controller: _drvLicenseCtrl,
-                  decoration: const InputDecoration(
-                    labelText: 'N° Permis de Conduire *',
-                    border: OutlineInputBorder(),
-                    contentPadding: EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+                  decoration: InputDecoration(
+                    labelText: _drvLicenseStatus == 'VALIDE'
+                        ? 'N° Permis de Conduire *'
+                        : 'N° Permis de Conduire (Optionnel)',
+                    border: const OutlineInputBorder(),
+                    contentPadding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
                   ),
-                  validator: (v) => v == null || v.trim().length < 4 ? 'Requis' : null,
+                  validator: (v) {
+                    if (_drvLicenseStatus != 'VALIDE') return null;
+                    return v == null || v.trim().length < 4 ? 'Requis' : null;
+                  },
                 ),
               ),
               const SizedBox(width: 8),
@@ -1370,6 +1448,51 @@ class _EnrolmentFormViewState extends State<EnrolmentFormView> {
             style: TextStyle(fontSize: 11, fontWeight: FontWeight.bold),
           ),
           const SizedBox(height: 6),
+          Row(
+            children: [
+              Expanded(
+                child: DropdownButtonFormField<String>(
+                  key: const Key('driver_license_status_dropdown'),
+                  isExpanded: true,
+                  initialValue: _drvLicenseStatus,
+                  decoration: const InputDecoration(
+                    labelText: 'Statut Permis',
+                    border: OutlineInputBorder(),
+                    contentPadding: EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+                  ),
+                  items: const [
+                    DropdownMenuItem(
+                      value: 'VALIDE',
+                      child: Text('VALIDE', overflow: TextOverflow.ellipsis, style: TextStyle(fontSize: 12)),
+                    ),
+                    DropdownMenuItem(
+                      value: 'NON_VALIDE',
+                      child: Text('NON VALIDE', overflow: TextOverflow.ellipsis, style: TextStyle(fontSize: 12)),
+                    ),
+                    DropdownMenuItem(
+                      value: 'PAS_DISPONIBLE',
+                      child: Text('PAS DISPONIBLE', overflow: TextOverflow.ellipsis, style: TextStyle(fontSize: 12)),
+                    ),
+                  ],
+                  onChanged: (v) {
+                    if (v != null) setState(() => _drvLicenseStatus = v);
+                  },
+                ),
+              ),
+              const SizedBox(width: 8),
+              Expanded(
+                child: TextFormField(
+                  controller: _drvLicenseStatusNoteCtrl,
+                  decoration: const InputDecoration(
+                    labelText: 'Note statut permis (optionnel)',
+                    border: OutlineInputBorder(),
+                    contentPadding: EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+                  ),
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 8),
           _buildDocumentCaptureRow(
             docsMap: _driverDocs,
             category: 'PHOTO_PORTRAIT',
@@ -1378,7 +1501,9 @@ class _EnrolmentFormViewState extends State<EnrolmentFormView> {
           _buildDocumentCaptureRow(
             docsMap: _driverDocs,
             category: 'PERMIS_CONDUIRE',
-            label: 'Permis de Conduire (Face Avant / Recto)',
+            label: _drvLicenseStatus == 'VALIDE'
+                ? 'Permis de Conduire (Recto — Obligatoire)'
+                : 'Permis de Conduire (Recto — Photo optionnelle)',
           ),
           _buildDocumentCaptureRow(
             docsMap: _driverDocs,
@@ -1753,13 +1878,17 @@ class _EnrolmentFormViewState extends State<EnrolmentFormView> {
                 child: TextFormField(
                   key: const Key('vehicle_card_input'),
                   controller: _vehCardCtrl,
-                  decoration: const InputDecoration(
-                    labelText: 'N° Carte Grise *',
-                    border: OutlineInputBorder(),
-                    contentPadding: EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+                  decoration: InputDecoration(
+                    labelText: _vehCardStatus == 'VALIDE'
+                        ? 'N° Carte Grise *'
+                        : 'N° Carte Grise (Optionnel)',
+                    border: const OutlineInputBorder(),
+                    contentPadding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
                   ),
-                  validator: (v) =>
-                      v == null || v.trim().length < 4 ? 'Carte grise requise' : null,
+                  validator: (v) {
+                    if (_vehCardStatus != 'VALIDE') return null;
+                    return v == null || v.trim().length < 4 ? 'Carte grise requise' : null;
+                  },
                 ),
               ),
               const SizedBox(width: 8),
@@ -1933,6 +2062,51 @@ class _EnrolmentFormViewState extends State<EnrolmentFormView> {
             style: TextStyle(fontSize: 11, fontWeight: FontWeight.bold),
           ),
           const SizedBox(height: 6),
+          Row(
+            children: [
+              Expanded(
+                child: DropdownButtonFormField<String>(
+                  key: const Key('vehicle_card_status_dropdown'),
+                  isExpanded: true,
+                  initialValue: _vehCardStatus,
+                  decoration: const InputDecoration(
+                    labelText: 'Statut Carte Grise',
+                    border: OutlineInputBorder(),
+                    contentPadding: EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+                  ),
+                  items: const [
+                    DropdownMenuItem(
+                      value: 'VALIDE',
+                      child: Text('VALIDE', overflow: TextOverflow.ellipsis, style: TextStyle(fontSize: 12)),
+                    ),
+                    DropdownMenuItem(
+                      value: 'NON_VALIDE',
+                      child: Text('NON VALIDE', overflow: TextOverflow.ellipsis, style: TextStyle(fontSize: 12)),
+                    ),
+                    DropdownMenuItem(
+                      value: 'PAS_DISPONIBLE',
+                      child: Text('PAS DISPONIBLE', overflow: TextOverflow.ellipsis, style: TextStyle(fontSize: 12)),
+                    ),
+                  ],
+                  onChanged: (v) {
+                    if (v != null) setState(() => _vehCardStatus = v);
+                  },
+                ),
+              ),
+              const SizedBox(width: 8),
+              Expanded(
+                child: TextFormField(
+                  controller: _vehCardStatusNoteCtrl,
+                  decoration: const InputDecoration(
+                    labelText: 'Note Carte Grise (optionnel)',
+                    border: OutlineInputBorder(),
+                    contentPadding: EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+                  ),
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 8),
           _buildDocumentCaptureRow(
             docsMap: _vehicleDocs,
             category: 'PHOTO_VEHICULE_AVANT',
@@ -1941,7 +2115,9 @@ class _EnrolmentFormViewState extends State<EnrolmentFormView> {
           _buildDocumentCaptureRow(
             docsMap: _vehicleDocs,
             category: 'CARTE_GRISE',
-            label: 'Carte Grise d Immatriculation',
+            label: _vehCardStatus == 'VALIDE'
+                ? 'Carte Grise d Immatriculation (Photo obligatoire)'
+                : 'Carte Grise d Immatriculation (Photo optionnelle)',
           ),
           _buildDocumentCaptureRow(
             docsMap: _vehicleDocs,

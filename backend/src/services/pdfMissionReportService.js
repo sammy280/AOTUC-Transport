@@ -370,6 +370,29 @@ export class PdfMissionReportService {
         y += 28;
       }
 
+      const evidenceCount = Array.isArray(report.evidencePhotos) ? report.evidencePhotos.length : 0;
+      const docsCount = Array.isArray(report.documents) ? report.documents.length : 0;
+      const totalPhotos = Math.max(evidenceCount, docsCount);
+      if (totalPhotos > 0) {
+        doc
+          .font('Helvetica-Bold')
+          .fontSize(8.5)
+          .fillColor(AOTUC_BRANDING.colors.primaryNavy)
+          .text(`PIÈCES PHOTOGRAPHIQUES JOINTES (${totalPhotos} photo${totalPhotos > 1 ? 's' : ''})`, margin, y);
+        y += 12;
+        doc
+          .font('Helvetica')
+          .fontSize(7.2)
+          .fillColor('#334155')
+          .text(
+            `${totalPhotos} photographie(s) de terrain archivée(s) et horodatée(s) avec empreinte SHA-256 dans le dossier numérique de mission.`,
+            margin,
+            y,
+            { width: contentWidth }
+          );
+        y += 16;
+      }
+
       y += 6;
 
       // 9. Supervisor Review & Formal Authorization Seal Block

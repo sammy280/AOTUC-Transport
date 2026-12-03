@@ -4,6 +4,11 @@ import crypto from 'crypto';
 import prisma from '../utils/prisma.js';
 import logger from '../utils/logger.js';
 import { AppError } from '../middlewares/errorHandler.js';
+import {
+  normalizeDocumentStatus,
+  isPhotoRequiredForStatus,
+  DOC_CATEGORY_LABELS,
+} from '../config/documentStatusRules.js';
 
 // Base storage directory outside public web root
 const STORAGE_BASE_DIR = path.resolve(process.env.STORAGE_DIR || './storage/documents');
@@ -117,21 +122,16 @@ export class DocumentStorageService {
   }
 
   /**
-   * Securely saves an uploaded file buffer to disk and registers it in the database.
+   * Builds binary storage metadata for a validated buffer (writes best-effort local disk cache
+   * and returns the PostgreSQL Data URI + file metadata).
    */
-  static async storeFile({
+  static async prepareBinaryPayload({
     fileBuffer,
-    originalName,
-    declaredMime,
-    category,
-    uploadedByUserId,
-    personId = null,
-    vehicleId = null,
-    unionId = null,
-    authorityId = null,
+    originalName = 'document.jpg',
+    declaredMime = 'image/jpeg',
     expectedSha256 = null,
+    uploadedByUserId,
   }) {
-    // 1–3. Validate Size, Magic Bytes & SHA-256 Integrity
     const hash = DocumentStorageService.validateFileBuffer({
       fileBuffer,
       declaredMime,
@@ -140,14 +140,11 @@ export class DocumentStorageService {
       uploadedByUserId,
     });
 
-    // 4. Generate Safe Server Filename
     const extension = path.extname(originalName).toLowerCase().replace(/[^a-z0-9]/g, '');
     const safeExtension = extension ? `.${extension}` : (declaredMime === 'application/pdf' ? '.pdf' : '.jpg');
     const safeServerFileName = `${crypto.randomUUID()}${safeExtension}`;
     const destinationPath = path.join(STORAGE_BASE_DIR, safeServerFileName);
 
-    // 5. Write to local disk cache (best-effort) AND persist as Data URI in PostgreSQL
-    // so uploaded portraits and documents survive ephemeral container restarts (Render).
     try {
       await fs.promises.writeFile(destinationPath, fileBuffer, { mode: 0o600 });
     } catch (diskErr) {
@@ -158,17 +155,73 @@ export class DocumentStorageService {
     }
 
     const persistentDataUri = `data:${declaredMime};base64,${fileBuffer.toString('base64')}`;
+    return {
+      fileName: safeServerFileName,
+      originalName: path.basename(originalName).substring(0, 255),
+      mimeType: declaredMime,
+      fileSizeBytes: fileBuffer.length,
+      storagePath: persistentDataUri,
+      fileHashSha256: hash,
+    };
+  }
 
-    // 6. Record in Database
-    const document = await prisma.document.create({
+  /**
+   * Securely saves an uploaded file buffer (or status-only NON_VALIDE / PAS_DISPONIBLE document)
+   * and registers it in the database.
+   */
+  static async storeFile({
+    fileBuffer = null,
+    originalName = null,
+    declaredMime = null,
+    category,
+    status = 'VALIDE',
+    statusNote = null,
+    uploadedByUserId,
+    personId = null,
+    vehicleId = null,
+    unionId = null,
+    authorityId = null,
+    expectedSha256 = null,
+    db = prisma,
+  }) {
+    const normalizedStatus = normalizeDocumentStatus(status, 'VALIDE');
+    const hasBuffer = Boolean(fileBuffer && fileBuffer.length > 0);
+
+    if (isPhotoRequiredForStatus(normalizedStatus) && !hasBuffer) {
+      throw new AppError(
+        `Photo obligatoire manquante pour « ${DOC_CATEGORY_LABELS[category] || category} » (statut VALIDE).`,
+        400,
+        'DOCUMENT_PHOTO_REQUIRED_WHEN_VALID',
+        { category, status: normalizedStatus }
+      );
+    }
+
+    let binaryFields = {
+      fileName: null,
+      originalName: null,
+      mimeType: null,
+      fileSizeBytes: null,
+      storagePath: null,
+      fileHashSha256: null,
+    };
+
+    if (hasBuffer) {
+      binaryFields = await DocumentStorageService.prepareBinaryPayload({
+        fileBuffer,
+        originalName: originalName || `${String(category).toLowerCase()}.jpg`,
+        declaredMime: declaredMime || 'image/jpeg',
+        expectedSha256,
+        uploadedByUserId,
+      });
+    }
+
+    // Record in Database
+    const document = await db.document.create({
       data: {
-        fileName: safeServerFileName,
-        originalName: path.basename(originalName).substring(0, 255),
-        mimeType: declaredMime,
-        fileSizeBytes: fileBuffer.length,
-        storagePath: persistentDataUri,
-        fileHashSha256: hash,
+        ...binaryFields,
         category,
+        status: normalizedStatus,
+        statusNote: statusNote ? String(statusNote).trim() : null,
         uploadedByUserId,
         personId,
         vehicleId,
@@ -177,18 +230,138 @@ export class DocumentStorageService {
       },
     });
 
-    // 7. Audit Log
-    await prisma.auditLog.create({
+    // Audit Log
+    await db.auditLog.create({
       data: {
         actorId: uploadedByUserId,
-        action: 'DOCUMENT_UPLOADED',
+        action: hasBuffer ? 'DOCUMENT_UPLOADED' : 'DOCUMENT_STATUS_RECORDED',
         targetModule: 'DOCUMENTS',
         targetRecordId: document.id,
-        newValues: { category, fileSizeBytes: fileBuffer.length, originalName, unionId, authorityId },
+        newValues: {
+          category,
+          status: normalizedStatus,
+          statusNote: statusNote || null,
+          hasPhoto: hasBuffer,
+          fileSizeBytes: binaryFields.fileSizeBytes,
+          originalName: binaryFields.originalName,
+          unionId,
+          authorityId,
+        },
       },
     });
 
     return document;
+  }
+
+  /**
+   * Separately manages document status (VALIDE / NON_VALIDE / PAS_DISPONIBLE) and optional photo
+   * for an existing person (driver/owner) or vehicle document category.
+   * Preserves existing stored photo when only updating status unless replacePhoto/clearPhoto is supplied.
+   */
+  static async upsertEntityDocumentStatus({
+    category,
+    status = 'VALIDE',
+    statusNote = null,
+    fileBuffer = null,
+    originalName = null,
+    declaredMime = null,
+    expectedSha256 = null,
+    clearPhoto = false,
+    uploadedByUserId,
+    personId = null,
+    vehicleId = null,
+    db = prisma,
+  }) {
+    const cleanCategory = String(category || '').trim().toUpperCase();
+    const normalizedStatus = normalizeDocumentStatus(status, 'VALIDE');
+    const hasNewBuffer = Boolean(fileBuffer && fileBuffer.length > 0);
+
+    const whereScope = personId
+      ? { personId, category: cleanCategory }
+      : { vehicleId, category: cleanCategory };
+
+    const existing = await db.document.findFirst({
+      where: whereScope,
+      orderBy: { createdAt: 'desc' },
+    });
+
+    const willHavePhoto = hasNewBuffer || (!clearPhoto && Boolean(existing?.storagePath));
+    if (isPhotoRequiredForStatus(normalizedStatus) && !willHavePhoto) {
+      throw new AppError(
+        `Photo obligatoire manquante pour « ${DOC_CATEGORY_LABELS[cleanCategory] || cleanCategory} » (statut VALIDE).`,
+        400,
+        'DOCUMENT_PHOTO_REQUIRED_WHEN_VALID',
+        { category: cleanCategory, status: normalizedStatus }
+      );
+    }
+
+    if (!existing) {
+      return DocumentStorageService.storeFile({
+        fileBuffer: hasNewBuffer ? fileBuffer : null,
+        originalName,
+        declaredMime,
+        category: cleanCategory,
+        status: normalizedStatus,
+        statusNote,
+        uploadedByUserId,
+        personId,
+        vehicleId,
+        expectedSha256,
+        db,
+      });
+    }
+
+    const updateData = {
+      status: normalizedStatus,
+      statusNote: statusNote !== undefined ? (statusNote ? String(statusNote).trim() : null) : existing.statusNote,
+      uploadedByUserId,
+    };
+
+    if (hasNewBuffer) {
+      const binaryFields = await DocumentStorageService.prepareBinaryPayload({
+        fileBuffer,
+        originalName: originalName || `${cleanCategory.toLowerCase()}.jpg`,
+        declaredMime: declaredMime || 'image/jpeg',
+        expectedSha256,
+        uploadedByUserId,
+      });
+      Object.assign(updateData, binaryFields);
+    } else if (clearPhoto && normalizedStatus !== 'VALIDE') {
+      updateData.fileName = null;
+      updateData.originalName = null;
+      updateData.mimeType = null;
+      updateData.fileSizeBytes = null;
+      updateData.storagePath = null;
+      updateData.fileHashSha256 = null;
+    }
+
+    const updated = await db.document.update({
+      where: { id: existing.id },
+      data: updateData,
+    });
+
+    await db.auditLog.create({
+      data: {
+        actorId: uploadedByUserId,
+        action: 'DOCUMENT_STATUS_UPDATED',
+        targetModule: 'DOCUMENTS',
+        targetRecordId: updated.id,
+        previousValues: {
+          category: existing.category,
+          status: existing.status,
+          statusNote: existing.statusNote,
+          hasPhoto: Boolean(existing.storagePath),
+        },
+        newValues: {
+          category: updated.category,
+          status: updated.status,
+          statusNote: updated.statusNote,
+          hasPhoto: Boolean(updated.storagePath),
+        },
+      },
+    });
+
+    return updated;
   }
 
   /**
@@ -295,25 +468,34 @@ export class DocumentStorageService {
       userRoles.includes('IT');
 
     if (!isGlobalAuthority) {
-      // If user is CHEF_SERVICE or AGENT_TERRAIN, ensure document belongs to their assigned commune
+      // Fail-closed territorial check: non-global users must belong to a commune matching the document
       const docCommuneId =
         document.person?.communeId ||
         document.vehicle?.owner?.person?.communeId ||
         document.union?.communeId ||
-        document.authority?.communeId;
-      if (docCommuneId && userContext.communeId && docCommuneId !== userContext.communeId) {
+        document.authority?.communeId ||
+        null;
+      if (!userContext?.communeId || (docCommuneId && docCommuneId !== userContext.communeId)) {
         logger.warn('Forbidden document access attempt across communes', {
-          userId: userContext.id,
-          userCommune: userContext.communeId,
+          userId: userContext?.id,
+          userCommune: userContext?.communeId || null,
           docCommune: docCommuneId,
           documentId,
         });
         throw new AppError(
-          'Accès refusé. Ce document relève d une autre commune.',
+          'Accès refusé. Ce document relève d une autre commune ou votre périmètre territorial est manquant.',
           403,
           'FORBIDDEN_DOCUMENT_SCOPE'
         );
       }
+    }
+
+    if (!document.storagePath && !document.fileName) {
+      throw new AppError(
+        'Aucune photo ou pièce numérisée n est jointe à ce document.',
+        404,
+        'DOCUMENT_NO_PHOTO_ATTACHED'
+      );
     }
 
     const fileBuffer = DocumentStorageService.resolveDocumentBuffer(document);

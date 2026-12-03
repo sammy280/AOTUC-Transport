@@ -64,26 +64,26 @@ describe('Chef des Agents Validation Workflow & Rejection Remarks Suite', () => 
     );
   });
 
-  describe('1. State Machine: Transfer of Chauffeur & Vehicle Validation to Chef des Agents', () => {
-    it('allows Chef des Agents (CHEF_SERVICE) to APPROVE_FINAL a chauffeur dossier from SOUMIS_NIVEAU2', () => {
+  describe('1. State Machine: 3-Level Hierarchy AGENT_TERRAIN -> CHEF_SERVICE (N2) -> DIRECTOR (N3)', () => {
+    it('allows Chef des Agents (CHEF_SERVICE) to validate Level 2 and FORWARD_TO_L3 a chauffeur dossier from SOUMIS_NIVEAU2', () => {
       const result = ValidationStateMachine.evaluate({
         currentStatus: 'SOUMIS_NIVEAU2',
-        action: 'APPROVE_FINAL',
+        action: 'FORWARD_TO_L3',
         reviewerUser: chefMatotoUser,
         submitterId: agentUser.id,
-        comment: null,
+        comment: 'Dossier complet vérifié au Niveau 2.',
         requestCommuneId: 'test-matoto-commune-id',
         entityType: 'DRIVER_ENROLMENT',
       });
 
-      expect(result.newStatus).toBe('VALIDE');
-      expect(result.newLevel).toBe(2);
+      expect(result.newStatus).toBe('EN_ATTENTE_NIVEAU3');
+      expect(result.newLevel).toBe(3);
     });
 
-    it('allows Chef des Agents (CHEF_SERVICE) to APPROVE_FINAL a vehicle dossier from SOUMIS_NIVEAU2', () => {
+    it('allows Chef des Agents (CHEF_SERVICE) to validate Level 2 and FORWARD_TO_L3 a vehicle dossier from SOUMIS_NIVEAU2', () => {
       const result = ValidationStateMachine.evaluate({
         currentStatus: 'SOUMIS_NIVEAU2',
-        action: 'APPROVE_FINAL',
+        action: 'FORWARD_TO_L3',
         reviewerUser: chefMatotoUser,
         submitterId: agentUser.id,
         comment: null,
@@ -91,11 +91,37 @@ describe('Chef des Agents Validation Workflow & Rejection Remarks Suite', () => 
         entityType: 'VEHICLE_ENROLMENT',
       });
 
-      expect(result.newStatus).toBe('VALIDE');
-      expect(result.newLevel).toBe(2);
+      expect(result.newStatus).toBe('EN_ATTENTE_NIVEAU3');
+      expect(result.newLevel).toBe(3);
     });
 
-    it('STRICTLY BLOCKS the Director from validating chauffeur dossiers (FORBIDDEN_DIRECTOR_VALIDATION)', () => {
+    it('allows DIRECTOR to perform final APPROVE_FINAL on chauffeur & vehicle dossiers forwarded to EN_ATTENTE_NIVEAU3', () => {
+      const drvRes = ValidationStateMachine.evaluate({
+        currentStatus: 'EN_ATTENTE_NIVEAU3',
+        action: 'APPROVE_FINAL',
+        reviewerUser: directorUser,
+        submitterId: agentUser.id,
+        comment: null,
+        requestCommuneId: 'test-matoto-commune-id',
+        entityType: 'DRIVER_ENROLMENT',
+      });
+      expect(drvRes.newStatus).toBe('VALIDE');
+      expect(drvRes.newLevel).toBe(3);
+
+      const vehRes = ValidationStateMachine.evaluate({
+        currentStatus: 'EN_ATTENTE_NIVEAU3',
+        action: 'APPROVE_FINAL',
+        reviewerUser: directorUser,
+        submitterId: agentUser.id,
+        comment: null,
+        requestCommuneId: 'test-matoto-commune-id',
+        entityType: 'VEHICLE_ENROLMENT',
+      });
+      expect(vehRes.newStatus).toBe('VALIDE');
+      expect(vehRes.newLevel).toBe(3);
+    });
+
+    it('STRICTLY BLOCKS Director from bypassing Level 2 directly from SOUMIS_NIVEAU2', () => {
       expect(() => {
         ValidationStateMachine.evaluate({
           currentStatus: 'SOUMIS_NIVEAU2',
@@ -106,27 +132,27 @@ describe('Chef des Agents Validation Workflow & Rejection Remarks Suite', () => 
           requestCommuneId: 'test-matoto-commune-id',
           entityType: 'DRIVER_ENROLMENT',
         });
-      }).toThrow('La validation des dossiers chauffeurs et véhicules est attribuée exclusivement au Chef des Agents');
+      }).toThrow(/Chef des Agents/i);
     });
 
-    it('STRICTLY BLOCKS the Director from validating vehicle dossiers (FORBIDDEN_DIRECTOR_VALIDATION)', () => {
+    it('STRICTLY BLOCKS Chef des Agents from performing final L3 APPROVE_FINAL without Director', () => {
       expect(() => {
         ValidationStateMachine.evaluate({
           currentStatus: 'SOUMIS_NIVEAU2',
           action: 'APPROVE_FINAL',
-          reviewerUser: directorUser,
+          reviewerUser: chefMatotoUser,
           submitterId: agentUser.id,
           comment: null,
           requestCommuneId: 'test-matoto-commune-id',
-          entityType: 'VEHICLE_ENROLMENT',
+          entityType: 'DRIVER_ENROLMENT',
         });
-      }).toThrow('La validation des dossiers chauffeurs et véhicules est attribuée exclusivement au Chef des Agents');
+      }).toThrow(/Directeur Général|Niveau 3/i);
     });
 
     it('STRICTLY BLOCKS unauthorized roles (e.g. AGENT_TERRAIN) from executing APPROVE_FINAL', () => {
       expect(() => {
         ValidationStateMachine.evaluate({
-          currentStatus: 'SOUMIS_NIVEAU2',
+          currentStatus: 'EN_ATTENTE_NIVEAU3',
           action: 'APPROVE_FINAL',
           reviewerUser: agentUser,
           submitterId: 'another-agent-uuid',
@@ -141,7 +167,7 @@ describe('Chef des Agents Validation Workflow & Rejection Remarks Suite', () => 
       expect(() => {
         ValidationStateMachine.evaluate({
           currentStatus: 'SOUMIS_NIVEAU2',
-          action: 'APPROVE_FINAL',
+          action: 'FORWARD_TO_L3',
           reviewerUser: chefMatotoUser,
           submitterId: chefMatotoUser.id, // SAME ACTOR
           comment: null,
@@ -155,7 +181,7 @@ describe('Chef des Agents Validation Workflow & Rejection Remarks Suite', () => 
       expect(() => {
         ValidationStateMachine.evaluate({
           currentStatus: 'SOUMIS_NIVEAU2',
-          action: 'APPROVE_FINAL',
+          action: 'FORWARD_TO_L3',
           reviewerUser: chefKaloumUser,
           submitterId: agentUser.id,
           comment: null,

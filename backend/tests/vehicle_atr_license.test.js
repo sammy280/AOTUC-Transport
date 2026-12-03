@@ -48,10 +48,12 @@ describe('AOTUC — Vehicle ATR, Auto-Generated AOTUC Licence, VIN & Mandatory D
   jest.setTimeout(45000);
 
   let agentUser;
+  let chefUser;
   let directorUser;
   let superAdminUser;
   let testOwner;
   let agentToken;
+  let chefToken;
   let directorToken;
   let superAdminToken;
 
@@ -65,10 +67,15 @@ describe('AOTUC — Vehicle ATR, Auto-Generated AOTUC Licence, VIN & Mandatory D
         where: { email: { contains: 'agent' } },
       })) || (await prisma.user.findFirst());
 
-    directorUser =
+    chefUser =
       (await prisma.user.findFirst({
         where: { roles: { some: { role: { name: 'CHEF_SERVICE' } } } },
       })) || agentUser;
+
+    directorUser =
+      (await prisma.user.findFirst({
+        where: { roles: { some: { role: { name: 'DIRECTOR' } } } },
+      })) || chefUser;
 
     superAdminUser =
       (await prisma.user.findFirst({
@@ -96,12 +103,49 @@ describe('AOTUC — Vehicle ATR, Auto-Generated AOTUC Licence, VIN & Mandatory D
       { expiresIn: '1h' }
     );
 
+    testOwner = await prisma.owner.findFirst({
+      where: { person: { communeId: { not: null } } },
+      include: { person: true },
+    });
+
+    if (!testOwner) {
+      const defaultCommune = await prisma.commune.findFirst({ where: { code: 'MTT' } }) || (await prisma.commune.findFirst());
+      const p = await prisma.person.create({
+        data: {
+          firstName: 'Proprio',
+          lastName: 'Test',
+          nin: `NIN-OWN-${testSuffix}`,
+          phoneNumber: `+224628${testSuffix}`,
+          communeId: defaultCommune?.id || null,
+        },
+      });
+      testOwner = await prisma.owner.create({
+        data: {
+          personId: p.id,
+          ownerType: 'INDIVIDU',
+        },
+        include: { person: true },
+      });
+    }
+
+    chefToken = jwt.sign(
+      {
+        sub: chefUser.id,
+        email: chefUser.email,
+        phoneNumber: chefUser.phoneNumber,
+        roles: ['CHEF_SERVICE'],
+        communeId: testOwner.person?.communeId || chefUser.communeId || null,
+      },
+      config.JWT_ACCESS_SECRET,
+      { expiresIn: '1h' }
+    );
+
     directorToken = jwt.sign(
       {
         sub: directorUser.id,
         email: directorUser.email,
         phoneNumber: directorUser.phoneNumber,
-        roles: ['CHEF_SERVICE'],
+        roles: ['DIRECTOR'],
         communeId: null,
       },
       config.JWT_ACCESS_SECRET,
@@ -129,28 +173,6 @@ describe('AOTUC — Vehicle ATR, Auto-Generated AOTUC Licence, VIN & Mandatory D
       config.JWT_ACCESS_SECRET,
       { expiresIn: '1h' }
     );
-
-    testOwner = await prisma.owner.findFirst({
-      include: { person: true },
-    });
-
-    if (!testOwner) {
-      const p = await prisma.person.create({
-        data: {
-          firstName: 'Proprio',
-          lastName: 'Test',
-          nin: `NIN-OWN-${testSuffix}`,
-          phoneNumber: `+224628${testSuffix}`,
-        },
-      });
-      testOwner = await prisma.owner.create({
-        data: {
-          personId: p.id,
-          ownerType: 'INDIVIDU',
-        },
-        include: { person: true },
-      });
-    }
   });
 
   afterAll(async () => {
@@ -215,7 +237,16 @@ describe('AOTUC — Vehicle ATR, Auto-Generated AOTUC Licence, VIN & Mandatory D
     });
     expect(valReq).not.toBeNull();
 
-    // Approve validation request as Director -> auto-generates aotucLicenseNumber
+    // Step L2: Forward as Chef des Agents -> then Step L3: Approve as Director -> auto-generates aotucLicenseNumber
+    const fwdRes = await request(app)
+      .post(`/api/v1/validation/requests/${valReq.id}/transition`)
+      .set('Authorization', `Bearer ${chefToken}`)
+      .send({
+        action: 'FORWARD_TO_L3',
+        comment: 'Véhicule poids lourd conforme, transmis au Directeur.',
+      });
+    expect(fwdRes.status).toBe(200);
+
     const approveRes = await request(app)
       .post(`/api/v1/validation/requests/${valReq.id}/transition`)
       .set('Authorization', `Bearer ${directorToken}`)

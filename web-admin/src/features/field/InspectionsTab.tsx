@@ -19,8 +19,14 @@ import {
   CheckpointStatus,
   InspectionOutcome,
 } from '../../types';
-import { buildApiUrl, getStoredAuthToken } from '../../utils/api';
+import {
+  buildApiUrl,
+  getStoredAuthToken,
+  readFilesAsEncodedPhotos,
+  EncodedPhotoPayload,
+} from '../../utils/api';
 import { OFFICIAL_COMMUNES } from '../../config/communes';
+import AuthenticatedImage from '../../components/AuthenticatedImage';
 
 interface InspectionsTabProps {
   currentUser: UserContext;
@@ -66,6 +72,7 @@ export const InspectionsTab: React.FC<InspectionsTabProps> = ({ currentUser, ass
   });
 
   const [infractionInput, setInfractionInput] = useState<string>('');
+  const [uploadedPhotos, setUploadedPhotos] = useState<EncodedPhotoPayload[]>([]);
 
   const fetchInspections = useCallback(async () => {
     setIsLoading(true);
@@ -132,9 +139,19 @@ export const InspectionsTab: React.FC<InspectionsTabProps> = ({ currentUser, ass
 
     try {
       const token = getStoredAuthToken();
-      const documents = createForm.evidenceUrl.trim()
-        ? [{ fileUrl: createForm.evidenceUrl.trim(), category: 'VIOLATION_EVIDENCE', mimeType: 'image/jpeg' }]
-        : [];
+      const documents: Array<Record<string, any>> = uploadedPhotos.map((photo) => ({
+        category: 'VIOLATION_EVIDENCE',
+        originalName: photo.originalName,
+        mimeType: photo.mimeType,
+        base64Data: photo.base64Data,
+      }));
+      if (createForm.evidenceUrl.trim()) {
+        documents.push({
+          fileUrl: createForm.evidenceUrl.trim(),
+          category: 'VIOLATION_EVIDENCE',
+          mimeType: 'image/jpeg',
+        });
+      }
 
       const payload = {
         missionId: createForm.missionId,
@@ -170,6 +187,7 @@ export const InspectionsTab: React.FC<InspectionsTabProps> = ({ currentUser, ass
       }
 
       setShowCreateModal(false);
+      setUploadedPhotos([]);
       // Reset form
       setCreateForm({
         missionId: '',
@@ -629,14 +647,47 @@ export const InspectionsTab: React.FC<InspectionsTabProps> = ({ currentUser, ass
                 </div>
                 <div>
                   <label className="block font-semibold text-slate-700 dark:text-slate-300 mb-1">
-                    Photo / Preuve Documentaire (URL)
+                    Photos / Preuves Terrain (Appareil / Fichiers)
                   </label>
+                  <input
+                    type="file"
+                    accept="image/*"
+                    multiple
+                    onChange={async (e) => {
+                      if (!e.target.files?.length) return;
+                      try {
+                        const encoded = await readFilesAsEncodedPhotos(e.target.files, 6);
+                        setUploadedPhotos((prev) => [...prev, ...encoded].slice(0, 6));
+                      } catch (err: any) {
+                        setError(err?.message || 'Erreur lors de la lecture de la photo.');
+                      }
+                      e.target.value = '';
+                    }}
+                    className="w-full text-[11px] file:mr-2 file:py-1 file:px-2.5 file:rounded file:border-0 file:text-[11px] file:font-semibold file:bg-emerald-50 file:text-emerald-700 hover:file:bg-emerald-100"
+                  />
+                  {uploadedPhotos.length > 0 && (
+                    <div className="flex flex-wrap gap-1.5 mt-2">
+                      {uploadedPhotos.map((p, idx) => (
+                        <div key={idx} className="relative w-12 h-12 rounded border overflow-hidden">
+                          <img src={p.previewUrl} alt={p.originalName} className="w-full h-full object-cover" />
+                          <button
+                            type="button"
+                            onClick={() => setUploadedPhotos((prev) => prev.filter((_, i) => i !== idx))}
+                            className="absolute top-0 right-0 bg-black/70 text-white text-[9px] px-1"
+                            title="Retirer"
+                          >
+                            ✕
+                          </button>
+                        </div>
+                      ))}
+                    </div>
+                  )}
                   <input
                     type="text"
                     value={createForm.evidenceUrl}
                     onChange={(e) => setCreateForm({ ...createForm, evidenceUrl: e.target.value })}
-                    placeholder="https://... ou identifiant photo"
-                    className="w-full px-3 py-2 text-xs bg-slate-50 dark:bg-slate-800 border rounded-lg"
+                    placeholder="Ou lien/identifiant externe (optionnel)"
+                    className="w-full mt-1.5 px-3 py-1.5 text-xs bg-slate-50 dark:bg-slate-800 border rounded-lg"
                   />
                 </div>
               </div>
@@ -795,12 +846,55 @@ export const InspectionsTab: React.FC<InspectionsTabProps> = ({ currentUser, ass
                 </div>
               </div>
 
+              {Array.isArray(selectedInspection.violations) && selectedInspection.violations.length > 0 && (
+                <div>
+                  <span className="text-slate-500 font-semibold block mb-1">Infractions constatées :</span>
+                  <div className="flex flex-wrap gap-1.5">
+                    {selectedInspection.violations.map((v: any, idx: number) => (
+                      <span
+                        key={idx}
+                        className="px-2 py-0.5 rounded bg-rose-50 dark:bg-rose-950/60 text-rose-700 dark:text-rose-300 border border-rose-200 dark:border-rose-800 text-[11px]"
+                      >
+                        {typeof v === 'string' ? v : JSON.stringify(v)}
+                      </span>
+                    ))}
+                  </div>
+                </div>
+              )}
+
               {selectedInspection.observations && (
                 <div>
                   <span className="text-slate-500 font-semibold block mb-1">Observations :</span>
                   <p className="p-2.5 bg-slate-50 dark:bg-slate-800 rounded-lg text-slate-700 dark:text-slate-300 italic">
                     "{selectedInspection.observations}"
                   </p>
+                </div>
+              )}
+
+              {Array.isArray(selectedInspection.documents) && selectedInspection.documents.length > 0 && (
+                <div>
+                  <span className="text-slate-500 font-semibold block mb-1.5">
+                    Preuves photographiques ({selectedInspection.documents.length}) :
+                  </span>
+                  <div className="grid grid-cols-3 gap-2">
+                    {selectedInspection.documents.map((doc) => (
+                      <div
+                        key={doc.id}
+                        className="rounded-lg overflow-hidden border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800"
+                      >
+                        <AuthenticatedImage
+                          src={doc.fileUrl}
+                          alt={doc.originalName || doc.category}
+                          className="w-full h-24 object-cover"
+                          fallback={
+                            <div className="w-full h-24 flex items-center justify-center text-[10px] text-slate-400">
+                              Aperçu indisponible
+                            </div>
+                          }
+                        />
+                      </div>
+                    ))}
+                  </div>
                 </div>
               )}
             </div>

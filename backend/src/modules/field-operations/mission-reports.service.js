@@ -3,6 +3,21 @@ import prisma from '../../utils/prisma.js';
 import logger from '../../utils/logger.js';
 import { AppError } from '../../middlewares/errorHandler.js';
 import SocketService from '../../services/socketService.js';
+import FieldMediaService from './field-media.service.js';
+
+const REPORT_DOCUMENT_SAFE_SELECT = {
+  id: true,
+  inspectionId: true,
+  missionReportId: true,
+  category: true,
+  fileUrl: true,
+  originalName: true,
+  fileSizeBytes: true,
+  uploadedByUserId: true,
+  fileHash: true,
+  mimeType: true,
+  createdAt: true,
+};
 
 export class MissionReportsService {
   /**
@@ -166,11 +181,15 @@ export class MissionReportsService {
             inspections: {
               include: {
                 agentUser: { select: { id: true, firstName: true, lastName: true, employeeNumber: true } },
-                documents: true,
+                documents: { select: REPORT_DOCUMENT_SAFE_SELECT },
               },
               orderBy: { inspectedAt: 'desc' },
             },
           },
+        },
+        documents: {
+          select: REPORT_DOCUMENT_SAFE_SELECT,
+          orderBy: { createdAt: 'desc' },
         },
         versions: {
           include: {
@@ -242,8 +261,16 @@ export class MissionReportsService {
                 },
               },
             },
-            inspections: true,
+            inspections: {
+              include: {
+                documents: { select: REPORT_DOCUMENT_SAFE_SELECT },
+              },
+            },
           },
+        },
+        documents: {
+          select: REPORT_DOCUMENT_SAFE_SELECT,
+          orderBy: { createdAt: 'desc' },
         },
         versions: {
           include: {
@@ -332,7 +359,7 @@ export class MissionReportsService {
     const inspectionsCount = assignment.inspections.length;
     let violationsCount = 0;
     for (const insp of assignment.inspections) {
-      if (insp.outcome === 'NON_CONFORME' || insp.outcome === 'IMMOBILISATION' || insp.outcome === 'AVEC_RESERVES') {
+      if (['NON_CONFORME', 'INFRACTION', 'AVERTISSEMENT', 'IMMOBILISATION', 'AVEC_RESERVES'].includes(insp.outcome)) {
         violationsCount++;
       }
     }
@@ -341,6 +368,30 @@ export class MissionReportsService {
       where: { assignmentId: assignment.id },
       include: { versions: { orderBy: { versionNumber: 'desc' }, take: 1 } },
     });
+
+    const rawPhotoInputs = [
+      ...(Array.isArray(data.evidencePhotos) ? data.evidencePhotos : []),
+      ...(Array.isArray(data.photos) ? data.photos : []),
+    ];
+    const normalizedPhotoInputs = FieldMediaService.normalizePhotoInputs([], rawPhotoInputs);
+    FieldMediaService.prevalidatePhotoInputs(normalizedPhotoInputs, user.id);
+
+    const existingEvidenceList = Array.isArray(existingReport?.evidencePhotos)
+      ? existingReport.evidencePhotos
+      : [];
+    const urlOnlyPhotos = normalizedPhotoInputs
+      .filter((p) => !p.fileBuffer && p.fileUrl)
+      .map((p) => ({
+        url: p.fileUrl,
+        category: p.category || 'REPORT_EVIDENCE',
+        originalName: p.originalName || null,
+        mimeType: p.mimeType || 'image/jpeg',
+        fileHash: p.fileHash || null,
+      }));
+    const mergedStaticPhotos =
+      rawPhotoInputs.length > 0
+        ? [...existingEvidenceList, ...urlOnlyPhotos.filter((u) => !existingEvidenceList.some((e) => (e?.url || e) === u.url))]
+        : existingEvidenceList;
 
     const reportStatus = isSubmit ? 'SUBMITTED' : (existingReport ? existingReport.status : 'DRAFT');
 
@@ -361,13 +412,15 @@ export class MissionReportsService {
             objectivesAssessed: data.objectivesAssessed || null,
             inspectionsCount,
             violationsCount,
-            observations: data.observations || null,
+            observations: typeof data.observations === 'string'
+              ? data.observations
+              : (Array.isArray(data.observations) ? JSON.stringify(data.observations) : null),
             recommendations: data.recommendations || null,
             conclusions: data.conclusions || null,
             contributors: data.contributors || [
               { userId: user.id, name: `${user.firstName || ''} ${user.lastName || ''}`.trim(), role: 'LEAD', timestamp: new Date().toISOString() },
             ],
-            evidencePhotos: data.evidencePhotos || [],
+            evidencePhotos: mergedStaticPhotos,
             submittedAt: isSubmit ? new Date() : null,
           },
         });
@@ -382,6 +435,13 @@ export class MissionReportsService {
           nextVersion = existingReport.currentVersion + 1;
         }
 
+        const nextObservations =
+          data.observations === undefined
+            ? existingReport.observations
+            : typeof data.observations === 'string'
+              ? data.observations
+              : JSON.stringify(data.observations);
+
         report = await tx.missionReport.update({
           where: { id: existingReport.id },
           data: {
@@ -391,11 +451,11 @@ export class MissionReportsService {
             objectivesAssessed: data.objectivesAssessed !== undefined ? data.objectivesAssessed : existingReport.objectivesAssessed,
             inspectionsCount,
             violationsCount,
-            observations: data.observations !== undefined ? data.observations : existingReport.observations,
+            observations: nextObservations,
             recommendations: data.recommendations !== undefined ? data.recommendations : existingReport.recommendations,
             conclusions: data.conclusions !== undefined ? data.conclusions : existingReport.conclusions,
             contributors: data.contributors || existingReport.contributors,
-            evidencePhotos: data.evidencePhotos || existingReport.evidencePhotos,
+            evidencePhotos: rawPhotoInputs.length > 0 ? mergedStaticPhotos : existingReport.evidencePhotos,
             submittedAt: isSubmit ? new Date() : existingReport.submittedAt,
           },
         });
@@ -403,6 +463,36 @@ export class MissionReportsService {
         if (isSubmit) {
           versionToCreate = nextVersion;
         }
+      }
+
+      // Persist any new binary photos attached inline (camera/gallery)
+      const binaryPhotos = normalizedPhotoInputs.filter((p) => Boolean(p.fileBuffer));
+      if (binaryPhotos.length > 0) {
+        const persistedEntries = [];
+        for (const bp of binaryPhotos) {
+          const savedDoc = await FieldMediaService.persistPhotoRecord(bp, {
+            missionReportId: report.id,
+            uploadedByUserId: user.id,
+            db: tx,
+          });
+          persistedEntries.push({
+            id: savedDoc.id,
+            url: savedDoc.url,
+            category: savedDoc.category,
+            originalName: savedDoc.originalName,
+            mimeType: savedDoc.mimeType,
+            fileHash: savedDoc.fileHash,
+            createdAt: savedDoc.createdAt,
+          });
+        }
+        const combinedPhotos = [
+          ...(Array.isArray(report.evidencePhotos) ? report.evidencePhotos : []),
+          ...persistedEntries,
+        ];
+        report = await tx.missionReport.update({
+          where: { id: report.id },
+          data: { evidencePhotos: combinedPhotos },
+        });
       }
 
       // Create snapshot version upon submission
@@ -490,7 +580,7 @@ export class MissionReportsService {
    * Allow contributing agents to add observations and evidence to the shared mission report.
    * Every observation retains original author and timestamp.
    */
-  static async contributeObservation(user, reportId, data) {
+  static async contributeObservation(user, reportId, data, reqFiles = []) {
     const report = await prisma.missionReport.findUnique({
       where: { id: reportId },
       include: {
@@ -520,10 +610,17 @@ export class MissionReportsService {
       throw new AppError('Accès refusé : vous devez être membre de la mission pour y contribuer.', 403, 'FORBIDDEN');
     }
 
-    const observationText = data.text || data.observation;
+    const observationText = data.text || data.observation || data.observations;
     if (!observationText || observationText.trim().length < 3) {
       throw new AppError('Le texte de l observation est requis (au moins 3 caractères).', 400, 'TEXT_REQUIRED');
     }
+
+    const rawContribPhotos = [
+      ...(Array.isArray(data.photos) ? data.photos : []),
+      ...(Array.isArray(data.evidencePhotos) ? data.evidencePhotos : []),
+    ];
+    const normalizedPhotos = FieldMediaService.normalizePhotoInputs(reqFiles, rawContribPhotos);
+    FieldMediaService.prevalidatePhotoInputs(normalizedPhotos, user.id);
 
     const authorName = `${user.firstName || ''} ${user.lastName || ''}`.trim() || user.email;
     const observationEntry = {
@@ -533,22 +630,44 @@ export class MissionReportsService {
       employeeNumber: user.employeeNumber || null,
       text: observationText.trim(),
       observation: observationText.trim(),
-      photos: data.photos || [],
+      photos: [],
       timestamp: new Date().toISOString(),
     };
-
-    const existingContributors = Array.isArray(report.contributors) ? report.contributors : [];
-    existingContributors.push(observationEntry);
 
     const formattedNote = `\n[${new Date().toISOString()}] Contribution de ${authorName} :\n${observationText.trim()}`;
     const mergedObservations = report.observations ? `${report.observations}\n${formattedNote}` : formattedNote;
 
     const updated = await prisma.$transaction(async (tx) => {
+      const savedPhotoItems = [];
+      for (const photo of normalizedPhotos) {
+        const savedDoc = await FieldMediaService.persistPhotoRecord(photo, {
+          missionReportId: report.id,
+          uploadedByUserId: user.id,
+          db: tx,
+        });
+        savedPhotoItems.push({
+          id: savedDoc.id,
+          url: savedDoc.url,
+          category: savedDoc.category,
+          originalName: savedDoc.originalName,
+          mimeType: savedDoc.mimeType,
+          fileHash: savedDoc.fileHash,
+          createdAt: savedDoc.createdAt,
+        });
+      }
+
+      observationEntry.photos = savedPhotoItems.map((p) => p.url);
+      const existingContributors = Array.isArray(report.contributors) ? [...report.contributors] : [];
+      existingContributors.push(observationEntry);
+      const existingEvidence = Array.isArray(report.evidencePhotos) ? [...report.evidencePhotos] : [];
+      const mergedEvidence = [...existingEvidence, ...savedPhotoItems];
+
       const res = await tx.missionReport.update({
         where: { id: reportId },
         data: {
           observations: mergedObservations,
           contributors: existingContributors,
+          evidencePhotos: mergedEvidence,
         },
       });
 
@@ -561,6 +680,7 @@ export class MissionReportsService {
           newValues: {
             observationId: observationEntry.id,
             authorId: user.id,
+            photosAdded: savedPhotoItems.length,
           },
         },
       });
@@ -573,6 +693,135 @@ export class MissionReportsService {
       contribution: observationEntry,
       report: updated,
     };
+  }
+
+  /**
+   * Attaches camera/gallery photos directly to a mission report (auto-creating a DRAFT report if needed).
+   */
+  static async attachPhotosToReport(user, { reportId = null, assignmentId = null }, reqFiles = [], jsonPhotos = []) {
+    const normalizedPhotos = FieldMediaService.normalizePhotoInputs(reqFiles, jsonPhotos);
+    if (normalizedPhotos.length === 0) {
+      throw new AppError('Aucune photo valide fournie.', 400, 'NO_PHOTOS_PROVIDED');
+    }
+    FieldMediaService.prevalidatePhotoInputs(normalizedPhotos, user.id);
+
+    let report = null;
+    if (reportId) {
+      report = await prisma.missionReport.findUnique({
+        where: { id: reportId },
+        include: { assignment: { include: { assignedAgents: true, inspections: true } } },
+      });
+      if (!report) {
+        throw new AppError('Rapport de mission introuvable.', 404, 'REPORT_NOT_FOUND');
+      }
+    } else if (assignmentId) {
+      const assignment = await prisma.fieldAssignment.findUnique({
+        where: { id: assignmentId },
+        include: { assignedAgents: true, inspections: true, missionReport: true },
+      });
+      if (!assignment) {
+        throw new AppError('Mission de rattachement introuvable.', 404, 'MISSION_NOT_FOUND');
+      }
+      report = assignment.missionReport ? { ...assignment.missionReport, assignment } : null;
+      if (!report) {
+        // Verify permission before auto-creating a draft
+        const isAssigned =
+          assignment.assignedUserId === user.id ||
+          assignment.assignedAgents?.some((a) => a.agentUserId === user.id) ||
+          user.roles?.includes('SUPER_ADMIN') ||
+          user.roles?.includes('DIRECTOR') ||
+          user.roles?.includes('CHEF_SERVICE');
+        if (!isAssigned) {
+          throw new AppError('Accès refusé : vous devez être assigné à cette mission.', 403, 'FORBIDDEN');
+        }
+        const reference = await this.generateReportReference();
+        const created = await prisma.missionReport.create({
+          data: {
+            reference,
+            assignmentId: assignment.id,
+            leadAuthorId: user.id,
+            currentVersion: 1,
+            status: 'DRAFT',
+            summary: `Brouillon terrain — ${assignment.title}`,
+            inspectionsCount: assignment.inspections.length,
+            violationsCount: assignment.inspections.filter((i) =>
+              ['NON_CONFORME', 'INFRACTION', 'AVERTISSEMENT', 'IMMOBILISATION', 'AVEC_RESERVES'].includes(i.outcome)
+            ).length,
+            contributors: [],
+            evidencePhotos: [],
+          },
+        });
+        report = { ...created, assignment };
+      }
+    } else {
+      throw new AppError('Identifiant de rapport ou de mission requis.', 400, 'MISSION_ID_REQUIRED');
+    }
+
+    if (report.status === 'APPROVED') {
+      throw new AppError('Impossible d ajouter des photos à un rapport déjà approuvé.', 400, 'REPORT_ALREADY_APPROVED');
+    }
+
+    const isAgent =
+      user.roles?.includes('AGENT_TERRAIN') &&
+      !user.roles?.includes('CHEF_SERVICE') &&
+      !user.roles?.includes('SUPER_ADMIN') &&
+      !user.roles?.includes('DIRECTOR');
+    if (isAgent) {
+      const isAssigned =
+        report.leadAuthorId === user.id ||
+        report.assignment.assignedUserId === user.id ||
+        report.assignment.assignedAgents?.some((a) => a.agentUserId === user.id);
+      if (!isAssigned) {
+        throw new AppError('Accès refusé : vous devez être membre de la mission pour ajouter des photos.', 403, 'FORBIDDEN');
+      }
+    } else if (user.roles?.includes('CHEF_SERVICE') && !user.roles?.includes('SUPER_ADMIN') && !user.roles?.includes('DIRECTOR')) {
+      if (!user.communeId || report.assignment.communeId !== user.communeId) {
+        throw new AppError('Accès interdit : ce rapport appartient à une autre commune.', 403, 'FORBIDDEN_COMMUNE_MISMATCH');
+      }
+    }
+
+    const savedResult = await prisma.$transaction(async (tx) => {
+      const added = [];
+      for (const photo of normalizedPhotos) {
+        const savedDoc = await FieldMediaService.persistPhotoRecord(photo, {
+          missionReportId: report.id,
+          uploadedByUserId: user.id,
+          db: tx,
+        });
+        added.push({
+          id: savedDoc.id,
+          url: savedDoc.url,
+          category: savedDoc.category,
+          originalName: savedDoc.originalName,
+          mimeType: savedDoc.mimeType,
+          fileHash: savedDoc.fileHash,
+          createdAt: savedDoc.createdAt,
+        });
+      }
+
+      const existingEvidence = Array.isArray(report.evidencePhotos) ? [...report.evidencePhotos] : [];
+      const updatedReport = await tx.missionReport.update({
+        where: { id: report.id },
+        data: { evidencePhotos: [...existingEvidence, ...added] },
+      });
+
+      await tx.auditLog.create({
+        data: {
+          actor: user?.id ? { connect: { id: user.id } } : undefined,
+          action: 'MISSION_REPORT_PHOTOS_ATTACHED',
+          targetModule: 'FIELD_OPERATIONS',
+          targetRecordId: report.id,
+          newValues: {
+            addedCount: added.length,
+            documentIds: added.map((d) => d.id),
+          },
+        },
+      });
+
+      return { added, report: updatedReport };
+    });
+
+    return savedResult;
   }
 
   /**

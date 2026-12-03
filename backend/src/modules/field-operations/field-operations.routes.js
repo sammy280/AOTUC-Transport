@@ -1,4 +1,5 @@
 import { Router } from 'express';
+import multer from 'multer';
 import FieldOperationsController from './field-operations.controller.js';
 import AgentManagementController from './agent-management.controller.js';
 import InspectionsController from './inspections.controller.js';
@@ -7,6 +8,10 @@ import { requireAuth, requirePermissions, requireRoles } from '../../middlewares
 import { PERMISSIONS } from '../../config/permissions.js';
 
 const router = Router();
+const uploadFieldMedia = multer({
+  storage: multer.memoryStorage(),
+  limits: { fileSize: 5 * 1024 * 1024, files: 10 },
+});
 
 // All field operations routes require authentication
 router.use(requireAuth);
@@ -112,6 +117,26 @@ router.get(
   InspectionsController.getInspectionById
 );
 
+router.post(
+  '/inspections/:id/photos',
+  requirePermissions(PERMISSIONS.INSPECTIONS_CREATE),
+  uploadFieldMedia.array('photos', 10),
+  InspectionsController.attachPhotos
+);
+
+// Authenticated Binary Media Streaming for Inspection & Report Photos
+router.get(
+  '/media/:docId',
+  requirePermissions(
+    PERMISSIONS.INSPECTIONS_READ,
+    PERMISSIONS.INSPECTIONS_CREATE,
+    PERMISSIONS.MISSION_REPORTS_READ,
+    PERMISSIONS.MISSION_REPORTS_SUBMIT,
+    PERMISSIONS.FIELD_ASSIGNMENTS_READ
+  ),
+  InspectionsController.streamMedia
+);
+
 // 4. Mission Reports & Review Workflow (Stage 6)
 router.get(
   '/reports',
@@ -152,7 +177,22 @@ router.post(
 router.post(
   '/reports/:id/contribute',
   requirePermissions(PERMISSIONS.MISSION_REPORTS_SUBMIT, PERMISSIONS.INSPECTIONS_CREATE),
+  uploadFieldMedia.array('photos', 10),
   MissionReportsController.contributeObservation
+);
+
+router.post(
+  '/reports/:id/photos',
+  requirePermissions(PERMISSIONS.MISSION_REPORTS_SUBMIT, PERMISSIONS.INSPECTIONS_CREATE),
+  uploadFieldMedia.array('photos', 10),
+  MissionReportsController.attachPhotos
+);
+
+router.post(
+  '/assignments/:assignmentId/report/photos',
+  requirePermissions(PERMISSIONS.MISSION_REPORTS_SUBMIT, PERMISSIONS.INSPECTIONS_CREATE),
+  uploadFieldMedia.array('photos', 10),
+  MissionReportsController.attachPhotos
 );
 
 router.post(

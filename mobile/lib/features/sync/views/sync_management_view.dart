@@ -773,6 +773,12 @@ class _SyncManagementViewState extends State<SyncManagementView> {
     if (entityType == 'DOCUMENT') {
       return '${p['category'] ?? 'Document'} (${p['originalName'] ?? 'fichier'})';
     }
+    if (entityType == 'FIELD_INSPECTION') {
+      return 'Contrôle Terrain — ${p['vehiclePlate'] ?? p['plateNumber'] ?? p['driverName'] ?? p['missionId'] ?? ''}';
+    }
+    if (entityType == 'MISSION_REPORT') {
+      return 'Rapport Mission (${p['action'] ?? 'SUBMIT'}) — ${p['assignmentId'] ?? p['reportId'] ?? ''}';
+    }
     return entityType;
   }
 
@@ -805,6 +811,17 @@ class _SyncManagementViewState extends State<SyncManagementView> {
       if (p['contactPhone'] != null && p['contactPhone'].toString().isNotEmpty) {
         extras.add('Tél: ${p['contactPhone']}');
       }
+    } else if (entityType == 'FIELD_INSPECTION') {
+      extras.add('Issue: ${p['outcome'] ?? 'NOT_ASSESSED'}');
+      final photosCount = (p['documents'] as List?)?.length ?? 0;
+      if (photosCount > 0) extras.add('$photosCount photo(s)');
+    } else if (entityType == 'MISSION_REPORT') {
+      final sum = (p['summary'] ?? p['observation'] ?? '').toString();
+      if (sum.isNotEmpty) {
+        extras.add(sum.length > 50 ? '${sum.substring(0, 50)}...' : sum);
+      }
+      final photosCount = ((p['evidencePhotos'] ?? p['photos']) as List?)?.length ?? 0;
+      if (photosCount > 0) extras.add('$photosCount photo(s)');
     }
     if (docCount > 0) extras.add('$docCount pièce(s) jointe(s)');
     if (hasGps) extras.add('GPS acquis');
@@ -824,6 +841,10 @@ class _SyncManagementViewState extends State<SyncManagementView> {
         return Icons.groups;
       case 'DOCUMENT':
         return Icons.description;
+      case 'FIELD_INSPECTION':
+        return Icons.fact_check_outlined;
+      case 'MISSION_REPORT':
+        return Icons.assignment_outlined;
       default:
         return Icons.folder;
     }
@@ -842,6 +863,10 @@ class _SyncManagementViewState extends State<SyncManagementView> {
         return 'SYNDICAT';
       case 'DOCUMENT':
         return 'DOCUMENT';
+      case 'FIELD_INSPECTION':
+        return 'CONTRÔLE MISSION';
+      case 'MISSION_REPORT':
+        return 'RAPPORT MISSION';
       default:
         return entityType;
     }

@@ -161,25 +161,44 @@ export const queryAgentsSchema = z.object({
 });
 
 // --- FIELD INSPECTIONS SCHEMAS ---
+const fieldPhotoInputSchema = z
+  .object({
+    documentType: z.string().optional(),
+    category: z.string().optional(),
+    fileUrl: z.string().optional().nullable(),
+    url: z.string().optional().nullable(),
+    base64Data: z.string().optional().nullable(),
+    mimeType: z.string().default('image/jpeg'),
+    fileName: z.string().optional().nullable(),
+    originalName: z.string().optional().nullable(),
+    fileHash: z.string().optional().nullable(),
+    fileHashSha256: z.string().optional().nullable(),
+  })
+  .refine(
+    (d) => Boolean((d.fileUrl && d.fileUrl.trim()) || (d.url && d.url.trim()) || (d.base64Data && d.base64Data.trim())),
+    { message: 'Chaque photo doit contenir base64Data ou fileUrl.' }
+  );
+
 export const createInspectionSchema = z.object({
-  assignmentId: z.string().uuid('Identifiant de mission requis.').optional().nullable(),
-  missionId: z.string().uuid('Identifiant de mission requis.').optional().nullable(),
+  assignmentId: z.string().uuid('Identifiant de mission invalide.').optional().nullable(),
+  missionId: z.string().uuid('Identifiant de mission invalide.').optional().nullable(),
+  targetType: z.string().optional().nullable(),
   vehicleId: z.string().uuid().optional().nullable(),
   personId: z.string().uuid().optional().nullable(),
+  vehiclePlate: z.string().optional().nullable(),
+  plateNumber: z.string().optional().nullable(),
   driverNin: z.string().optional().nullable(),
   driverLicenseNumber: z.string().optional().nullable(),
-  vehiclePlate: z.string().optional().nullable(),
+  licenseNumber: z.string().optional().nullable(),
   driverName: z.string().optional().nullable(),
   driverPhone: z.string().optional().nullable(),
-  plateNumber: z.string().optional().nullable(),
-  licenseNumber: z.string().optional().nullable(),
   vehicleType: z.string().optional().nullable(),
-  targetType: z.string().optional().nullable(),
 
-  checkpointVehiclePermit: z.string().optional().default('NOT_CHECKED'),
+  checkpointRegistration: z.string().optional().default('NOT_CHECKED'),
   checkpointInsurance: z.string().optional().default('NOT_CHECKED'),
   checkpointTechnicalVisit: z.string().optional().default('NOT_CHECKED'),
   checkpointDriverLicense: z.string().optional().default('NOT_CHECKED'),
+  checkpointVehiclePermit: z.string().optional().default('NOT_CHECKED'),
   checkpointFireExtinguisher: z.string().optional().default('NOT_CHECKED'),
   checkpointFirstAidKit: z.string().optional().default('NOT_CHECKED'),
   checkpointVehicleCondition: z.string().optional().default('NOT_CHECKED'),
@@ -201,14 +220,7 @@ export const createInspectionSchema = z.object({
   latitude: z.number().min(-90).max(90).optional().nullable(),
   longitude: z.number().min(-180).max(180).optional().nullable(),
   locationName: z.string().optional().nullable(),
-  documents: z.array(z.object({
-    documentType: z.string().optional(),
-    category: z.string().optional(),
-    fileUrl: z.string().min(1),
-    mimeType: z.string().default('image/jpeg'),
-    fileName: z.string().optional().nullable(),
-    fileHash: z.string().optional().nullable(),
-  })).optional().default([]),
+  documents: z.array(fieldPhotoInputSchema).optional().default([]),
 });
 
 export const queryInspectionsSchema = z.object({
@@ -240,10 +252,27 @@ export const submitReportSchema = z
     recommendations: z.string().optional().nullable(),
     conclusions: z.string().optional().nullable(),
     followUpActions: z.string().optional().nullable(),
+    contributors: z.array(z.any()).optional(),
+    evidencePhotos: z.array(z.union([z.string(), fieldPhotoInputSchema])).optional(),
+    photos: z.array(z.union([z.string(), fieldPhotoInputSchema])).optional(),
+    actionType: z.enum(['DRAFT', 'SUBMIT']).optional(),
   })
   .refine((d) => Boolean(d.summary || d.executiveSummary), {
     message: 'Le résumé du rapport (summary ou executiveSummary) doit comporter au moins 5 caractères.',
     path: ['summary'],
+  });
+
+export const contributeReportSchema = z
+  .object({
+    text: z.string().optional(),
+    observation: z.string().optional(),
+    observations: z.string().optional(),
+    photos: z.array(z.union([z.string(), fieldPhotoInputSchema])).optional().default([]),
+    evidencePhotos: z.array(z.union([z.string(), fieldPhotoInputSchema])).optional(),
+  })
+  .refine((d) => Boolean((d.text || d.observation || d.observations || '').trim().length >= 3), {
+    message: 'Le texte de l observation est requis (au moins 3 caractères).',
+    path: ['observation'],
   });
 
 export const reviewReportSchema = z

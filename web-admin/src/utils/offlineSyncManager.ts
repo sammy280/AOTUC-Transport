@@ -145,6 +145,8 @@ class OfflineSyncManager {
 
     return {
       category: doc.category,
+      status: doc.status || (base64 ? 'VALIDE' : 'PAS_DISPONIBLE'),
+      statusNote: doc.statusNote ?? null,
       originalName: doc.originalName || `${doc.category.toLowerCase()}.jpg`,
       mimeType: doc.mimeType || 'image/jpeg',
       base64Data: base64,
@@ -229,7 +231,7 @@ class OfflineSyncManager {
           for (const doc of item.draft.documents) {
             try {
               const formatted = await this.formatInlineDocument(doc);
-              if (formatted.base64Data) {
+              if (formatted.base64Data || formatted.status) {
                 formattedDocs.push(formatted);
               }
             } catch (docErr) {

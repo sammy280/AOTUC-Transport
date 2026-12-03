@@ -488,7 +488,7 @@ export const App: React.FC = () => {
             setCurrentTab(tab);
             setIsMobileMenuOpen(false);
           }}
-          pendingCount={notifications.filter((n) => !n.isRead && n.category === 'VALIDATION').length || 46}
+          pendingCount={notifications.filter((n) => !n.isRead && n.category === 'VALIDATION').length}
           currentUser={currentUser}
           isOpenMobile={isMobileMenuOpen}
           onCloseMobile={() => setIsMobileMenuOpen(false)}

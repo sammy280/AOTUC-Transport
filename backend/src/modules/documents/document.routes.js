@@ -21,6 +21,47 @@ router.post(
   DocumentController.upload
 );
 
+// Independent Document Status & Optional Photo Management (Driver & Vehicle)
+router.get(
+  '/drivers/:driverId',
+  requirePermissions(PERMISSIONS.DOCUMENTS_VERIFY, PERMISSIONS.DOCUMENTS_UPLOAD, PERMISSIONS.DRIVERS_READ),
+  DocumentController.listDriverDocuments
+);
+
+router.patch(
+  '/drivers/:driverId/status',
+  requirePermissions(PERMISSIONS.DOCUMENTS_UPLOAD, PERMISSIONS.DOCUMENTS_VERIFY, PERMISSIONS.DRIVERS_UPDATE),
+  upload.single('file'),
+  DocumentController.upsertDriverDocumentStatus
+);
+
+router.post(
+  '/drivers/:driverId/status',
+  requirePermissions(PERMISSIONS.DOCUMENTS_UPLOAD, PERMISSIONS.DOCUMENTS_VERIFY, PERMISSIONS.DRIVERS_UPDATE),
+  upload.single('file'),
+  DocumentController.upsertDriverDocumentStatus
+);
+
+router.get(
+  '/vehicles/:vehicleId',
+  requirePermissions(PERMISSIONS.DOCUMENTS_VERIFY, PERMISSIONS.DOCUMENTS_UPLOAD, PERMISSIONS.DRIVERS_READ),
+  DocumentController.listVehicleDocuments
+);
+
+router.patch(
+  '/vehicles/:vehicleId/status',
+  requirePermissions(PERMISSIONS.DOCUMENTS_UPLOAD, PERMISSIONS.DOCUMENTS_VERIFY, PERMISSIONS.DRIVERS_UPDATE),
+  upload.single('file'),
+  DocumentController.upsertVehicleDocumentStatus
+);
+
+router.post(
+  '/vehicles/:vehicleId/status',
+  requirePermissions(PERMISSIONS.DOCUMENTS_UPLOAD, PERMISSIONS.DOCUMENTS_VERIFY, PERMISSIONS.DRIVERS_UPDATE),
+  upload.single('file'),
+  DocumentController.upsertVehicleDocumentStatus
+);
+
 // Secure streaming & download endpoints (Authorized reviewers, agents, and supervisors)
 router.get(
   '/:id/stream',

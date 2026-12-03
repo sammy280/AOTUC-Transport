@@ -23,8 +23,14 @@ import {
   FieldAssignmentItem,
   MissionReportStatus,
 } from '../../types';
-import { buildApiUrl, getStoredAuthToken } from '../../utils/api';
+import {
+  buildApiUrl,
+  getStoredAuthToken,
+  readFilesAsEncodedPhotos,
+  EncodedPhotoPayload,
+} from '../../utils/api';
 import { OFFICIAL_COMMUNES } from '../../config/communes';
+import AuthenticatedImage from '../../components/AuthenticatedImage';
 
 interface MissionReportsTabProps {
   currentUser: UserContext;
@@ -59,6 +65,8 @@ export const MissionReportsTab: React.FC<MissionReportsTabProps> = ({
     observation: '',
     category: 'GENERAL',
   });
+  const [observationPhotos, setObservationPhotos] = useState<EncodedPhotoPayload[]>([]);
+  const [reportPhotos, setReportPhotos] = useState<EncodedPhotoPayload[]>([]);
 
   const [reviewForm, setReviewForm] = useState({
     decision: 'APPROVED' as 'APPROVED' | 'REJECTED' | 'CHANGES_REQUESTED',
@@ -107,7 +115,7 @@ export const MissionReportsTab: React.FC<MissionReportsTabProps> = ({
       }
 
       const json = await res.json();
-      setReports(json.data || []);
+      setReports(json.items || json.data?.items || (Array.isArray(json.data) ? json.data : []));
     } catch (err: unknown) {
       const e = err as Error;
       setError(e.message);
@@ -157,6 +165,12 @@ export const MissionReportsTab: React.FC<MissionReportsTabProps> = ({
         },
         body: JSON.stringify({
           observation: `[${observationForm.category}] ${observationForm.observation}`,
+          photos: observationPhotos.map((photo) => ({
+            category: 'REPORT_OBSERVATION',
+            originalName: photo.originalName,
+            mimeType: photo.mimeType,
+            base64Data: photo.base64Data,
+          })),
         }),
       });
 
@@ -169,6 +183,7 @@ export const MissionReportsTab: React.FC<MissionReportsTabProps> = ({
       setSelectedReport(updatedRes.data);
       setShowObservationModal(false);
       setObservationForm({ observation: '', category: 'GENERAL' });
+      setObservationPhotos([]);
       fetchReports();
     } catch (err: unknown) {
       const e = err as Error;
@@ -190,7 +205,15 @@ export const MissionReportsTab: React.FC<MissionReportsTabProps> = ({
           'Content-Type': 'application/json',
           Authorization: token ? `Bearer ${token}` : '',
         },
-        body: JSON.stringify(createReportForm),
+        body: JSON.stringify({
+          ...createReportForm,
+          evidencePhotos: reportPhotos.map((photo) => ({
+            category: 'REPORT_EVIDENCE',
+            originalName: photo.originalName,
+            mimeType: photo.mimeType,
+            base64Data: photo.base64Data,
+          })),
+        }),
       });
 
       if (!res.ok) {
@@ -199,6 +222,7 @@ export const MissionReportsTab: React.FC<MissionReportsTabProps> = ({
       }
 
       setShowCreateModal(false);
+      setReportPhotos([]);
       setCreateReportForm({
         assignmentId: '',
         summary: '',
@@ -620,6 +644,40 @@ export const MissionReportsTab: React.FC<MissionReportsTabProps> = ({
                 </div>
               </div>
 
+              <div>
+                <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                  Photos & Pièces jointes terrain (optionnel)
+                </label>
+                <input
+                  type="file"
+                  accept="image/*"
+                  multiple
+                  onChange={async (e) => {
+                    if (!e.target.files?.length) return;
+                    const encoded = await readFilesAsEncodedPhotos(e.target.files, 8);
+                    setReportPhotos((prev) => [...prev, ...encoded].slice(0, 8));
+                    e.target.value = '';
+                  }}
+                  className="w-full text-[11px] file:mr-2 file:py-1 file:px-2.5 file:rounded file:border-0 file:text-[11px] file:font-semibold file:bg-primary-50 file:text-primary-700"
+                />
+                {reportPhotos.length > 0 && (
+                  <div className="flex flex-wrap gap-2 mt-2">
+                    {reportPhotos.map((p, idx) => (
+                      <div key={idx} className="relative w-14 h-14 rounded-lg border overflow-hidden">
+                        <img src={p.previewUrl} alt={p.originalName} className="w-full h-full object-cover" />
+                        <button
+                          type="button"
+                          onClick={() => setReportPhotos((prev) => prev.filter((_, i) => i !== idx))}
+                          className="absolute top-0 right-0 bg-black/70 text-white text-[9px] px-1"
+                        >
+                          ✕
+                        </button>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+
               <div className="flex items-center justify-end gap-2 pt-4 border-t border-slate-200 dark:border-slate-800">
                 <button
                   type="button"
@@ -751,6 +809,47 @@ export const MissionReportsTab: React.FC<MissionReportsTabProps> = ({
                 </div>
               )}
 
+              {(() => {
+                const rawReportDocs = Array.isArray(selectedReport.documents) ? selectedReport.documents : [];
+                const rawEvidence = Array.isArray(selectedReport.evidencePhotos) ? selectedReport.evidencePhotos : [];
+                const combinedPhotos: Array<{ id?: string; url: string; label: string }> = [
+                  ...rawReportDocs.map((d) => ({ id: d.id, url: d.fileUrl, label: d.originalName || d.category })),
+                  ...rawEvidence
+                    .map((p: any, idx: number) => ({
+                      url: typeof p === 'string' ? p : p?.fileUrl,
+                      label: (typeof p === 'object' && p?.originalName) || `Preuve ${idx + 1}`,
+                    }))
+                    .filter((item: any) => Boolean(item.url)),
+                ];
+                if (combinedPhotos.length === 0) return null;
+                return (
+                  <div className="pt-2">
+                    <h4 className="font-bold text-slate-900 dark:text-white uppercase tracking-wider text-[11px] mb-2">
+                      Preuves photographiques jointes au rapport ({combinedPhotos.length})
+                    </h4>
+                    <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+                      {combinedPhotos.map((photo, idx) => (
+                        <div
+                          key={photo.id || idx}
+                          className="rounded-lg overflow-hidden border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800"
+                        >
+                          <AuthenticatedImage
+                            src={photo.url}
+                            alt={photo.label}
+                            className="w-full h-24 object-cover"
+                            fallback={
+                              <div className="w-full h-24 flex items-center justify-center text-[10px] text-slate-400">
+                                Aperçu indisponible
+                              </div>
+                            }
+                          />
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                );
+              })()}
+
               {/* Multi-Agent Contributions Timeline */}
               <div className="pt-2">
                 <div className="flex justify-between items-center mb-2">
@@ -783,7 +882,23 @@ export const MissionReportsTab: React.FC<MissionReportsTabProps> = ({
                               : 'Heure non précisée'}
                           </span>
                         </div>
-                        <p className="text-slate-700 dark:text-slate-300">{contrib.observation}</p>
+                        <p className="text-slate-700 dark:text-slate-300">{contrib.observation || contrib.text}</p>
+                        {Array.isArray(contrib.photos) && contrib.photos.length > 0 && (
+                          <div className="flex flex-wrap gap-2 mt-2">
+                            {contrib.photos.map((p: any, pIdx: number) => {
+                              const url = typeof p === 'string' ? p : p?.fileUrl;
+                              if (!url) return null;
+                              return (
+                                <AuthenticatedImage
+                                  key={pIdx}
+                                  src={url}
+                                  alt={`Photo observation ${pIdx + 1}`}
+                                  className="w-16 h-16 rounded object-cover border border-slate-200 dark:border-slate-700"
+                                />
+                              );
+                            })}
+                          </div>
+                        )}
                       </div>
                     ))
                   ) : (
@@ -882,6 +997,40 @@ export const MissionReportsTab: React.FC<MissionReportsTabProps> = ({
                   placeholder="Décrivez les faits constatés, le numéro de plaque concerné ou l'événement..."
                   className="w-full text-xs px-2.5 py-1.5 bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg text-slate-900 dark:text-white"
                 />
+              </div>
+
+              <div>
+                <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                  Ajouter des photos (optionnel)
+                </label>
+                <input
+                  type="file"
+                  accept="image/*"
+                  multiple
+                  onChange={async (e) => {
+                    if (!e.target.files?.length) return;
+                    const encoded = await readFilesAsEncodedPhotos(e.target.files, 6);
+                    setObservationPhotos((prev) => [...prev, ...encoded].slice(0, 6));
+                    e.target.value = '';
+                  }}
+                  className="w-full text-[11px] file:mr-2 file:py-1 file:px-2.5 file:rounded file:border-0 file:text-[11px] file:font-semibold file:bg-primary-50 file:text-primary-700"
+                />
+                {observationPhotos.length > 0 && (
+                  <div className="flex flex-wrap gap-1.5 mt-2">
+                    {observationPhotos.map((p, idx) => (
+                      <div key={idx} className="relative w-12 h-12 rounded border overflow-hidden">
+                        <img src={p.previewUrl} alt={p.originalName} className="w-full h-full object-cover" />
+                        <button
+                          type="button"
+                          onClick={() => setObservationPhotos((prev) => prev.filter((_, i) => i !== idx))}
+                          className="absolute top-0 right-0 bg-black/70 text-white text-[9px] px-1"
+                        >
+                          ✕
+                        </button>
+                      </div>
+                    ))}
+                  </div>
+                )}
               </div>
 
               <div className="flex justify-end gap-2 pt-3 border-t border-slate-200 dark:border-slate-800">

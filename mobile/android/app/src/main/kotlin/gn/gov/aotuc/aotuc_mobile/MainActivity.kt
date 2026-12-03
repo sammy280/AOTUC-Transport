@@ -71,6 +71,12 @@ class MainActivity : FlutterActivity() {
             return
         }
 
+        pendingCameraResult?.success(
+            mapOf(
+                "status" to "CANCELLED",
+                "message" to "Nouvelle demande de permission caméra."
+            )
+        )
         pendingCameraResult = result
         ActivityCompat.requestPermissions(
             this,
@@ -90,6 +96,12 @@ class MainActivity : FlutterActivity() {
         ) == PackageManager.PERMISSION_GRANTED
 
         if (!fineGranted && !coarseGranted) {
+            pendingLocationResult?.success(
+                mapOf(
+                    "status" to "CANCELLED",
+                    "message" to "Nouvelle demande de localisation."
+                )
+            )
             pendingLocationResult = result
             ActivityCompat.requestPermissions(
                 this,

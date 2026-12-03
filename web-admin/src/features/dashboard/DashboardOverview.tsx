@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useEffect, useState } from 'react';
 import {
   Users,
   Car,
@@ -17,6 +17,7 @@ import {
   Send,
 } from 'lucide-react';
 import { UserContext } from '../../types';
+import { buildApiUrl, getStoredAuthToken } from '../../utils/api';
 import ConakryMapWidget from '../mapping/ConakryMapWidget';
 import DirectorAuthoritiesWidget from './DirectorAuthoritiesWidget';
 import DualBranding from '../../components/DualBranding';
@@ -32,6 +33,52 @@ export const DashboardOverview: React.FC<DashboardOverviewProps> = ({
   onOpenValidationQueue,
   onNavigateTab,
 }) => {
+  const [liveSummary, setLiveSummary] = useState<{
+    soumisN2: number;
+    attenteN3: number;
+    valides: number;
+    retournes: number;
+    rejetes: number;
+    driversTotal: number | null;
+    vehiclesTotal: number | null;
+  }>({
+    soumisN2: 0,
+    attenteN3: 0,
+    valides: 0,
+    retournes: 0,
+    rejetes: 0,
+    driversTotal: null,
+    vehiclesTotal: null,
+  });
+
+  useEffect(() => {
+    const token = getStoredAuthToken();
+    if (!token) return;
+
+    const headers = { Authorization: `Bearer ${token}` };
+    Promise.all([
+      fetch(buildApiUrl('/api/v1/validation/requests?limit=1'), { headers })
+        .then((r) => (r.ok ? r.json() : null))
+        .catch(() => null),
+      fetch(buildApiUrl('/api/v1/registration/drivers?limit=1'), { headers })
+        .then((r) => (r.ok ? r.json() : null))
+        .catch(() => null),
+      fetch(buildApiUrl('/api/v1/registration/vehicles?limit=1'), { headers })
+        .then((r) => (r.ok ? r.json() : null))
+        .catch(() => null),
+    ]).then(([valRes, drvRes, vehRes]) => {
+      const s = valRes?.summary || {};
+      setLiveSummary({
+        soumisN2: Number(s.SOUMIS_NIVEAU2 || 0),
+        attenteN3: Number(s.EN_ATTENTE_NIVEAU3 || 0),
+        valides: Number(s.VALIDE || 0),
+        retournes: Number(s.RETOURNE_POUR_CORRECTION || 0),
+        rejetes: Number(s.REJETE || 0),
+        driversTotal: typeof drvRes?.pagination?.total === 'number' ? drvRes.pagination.total : null,
+        vehiclesTotal: typeof vehRes?.pagination?.total === 'number' ? vehRes.pagination.total : null,
+      });
+    });
+  }, [currentUser.id, currentUser.role, currentUser.communeId]);
   // Navigation helper
   const navigateTo = (tab: string) => {
     if (onNavigateTab) {
@@ -178,29 +225,30 @@ export const DashboardOverview: React.FC<DashboardOverviewProps> = ({
   }
 
   // --------------------------------------------------------------------------
-  // ROLE 3: HEAD OF SERVICE (L2 - MATOTO) DASHBOARD
+  // ROLE 3: HEAD OF SERVICE (L2 - COMMUNE SCOPED) DASHBOARD
   // --------------------------------------------------------------------------
   if (currentUser.role === 'CHEF_SERVICE') {
-    const matotoStats = [
+    const scopedCommune = currentUser.communeName || 'Ma Commune';
+    const chefStats = [
       {
-        title: 'Chauffeurs Commune Matoto',
-        value: '540',
-        subtitle: '38% du parc urbain total',
+        title: `Chauffeurs (${scopedCommune})`,
+        value: liveSummary.driversTotal !== null ? String(liveSummary.driversTotal) : '—',
+        subtitle: 'Enrôlés dans votre périmètre',
         icon: Users,
         color: 'text-blue-600',
         bgColor: 'bg-blue-50',
       },
       {
-        title: 'Véhicules Immatriculés',
-        value: '380',
-        subtitle: 'Magbanas & Taxis communaux',
+        title: `Véhicules (${scopedCommune})`,
+        value: liveSummary.vehiclesTotal !== null ? String(liveSummary.vehiclesTotal) : '—',
+        subtitle: 'Dans votre périmètre communal',
         icon: Car,
         color: 'text-emerald-600',
         bgColor: 'bg-emerald-50',
       },
       {
         title: 'En Attente Avis Niveau 2',
-        value: '32 Dossiers',
+        value: `${liveSummary.soumisN2} Dossier(s)`,
         subtitle: 'Soumis par agents de terrain',
         icon: Clock,
         color: 'text-amber-600',
@@ -208,12 +256,13 @@ export const DashboardOverview: React.FC<DashboardOverviewProps> = ({
         action: onOpenValidationQueue,
       },
       {
-        title: 'Dossiers Renvoyés pour Correction',
-        value: '5',
-        subtitle: 'Notifications SMS transmises',
+        title: 'Renvoyés pour Correction',
+        value: String(liveSummary.retournes),
+        subtitle: `Transmis au Directeur (N3) : ${liveSummary.attenteN3}`,
         icon: AlertTriangle,
         color: 'text-rose-600',
         bgColor: 'bg-rose-50',
+        action: onOpenValidationQueue,
       },
     ];
 
@@ -227,13 +276,13 @@ export const DashboardOverview: React.FC<DashboardOverviewProps> = ({
           <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-4">
             <div>
               <div className="text-[10px] uppercase font-black tracking-wider text-slate-500 dark:text-slate-400">
-                PÉRIMÈTRE TERRITORIAL NIVEAU 2 • {currentUser.communeName}
+                PÉRIMÈTRE TERRITORIAL NIVEAU 2 • {scopedCommune}
               </div>
               <h1 className="text-xl font-black text-slate-900 dark:text-white tracking-tight">
-                Tableau de Bord — Chef de Service ({currentUser.communeName})
+                Tableau de Bord — Chef de Service ({scopedCommune})
               </h1>
               <p className="text-xs text-slate-500 dark:text-slate-400">
-                Instruction hiérarchique, contrôle anti-fraude et validation des dossiers chauffeurs et véhicules.
+                Instruction hiérarchique, contrôle anti-fraude et transmission des dossiers validés au Directeur.
               </p>
             </div>
             <button
@@ -241,14 +290,14 @@ export const DashboardOverview: React.FC<DashboardOverviewProps> = ({
               className="w-full sm:w-auto justify-center flex items-center space-x-2 bg-blue-600 hover:bg-blue-700 text-white text-xs font-bold px-4 py-2.5 rounded-xl shadow-md transition cursor-pointer min-h-[44px]"
             >
               <Send className="w-4 h-4" />
-              <span>Instruire les Dossiers Matoto (N2)</span>
+              <span>Instruire les Dossiers {scopedCommune} (N2)</span>
             </button>
           </div>
         </div>
 
-        {/* 4 Matoto Stats */}
+        {/* 4 Commune Stats */}
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
-          {matotoStats.map((st, idx) => {
+          {chefStats.map((st, idx) => {
             const Icon = st.icon;
             return (
               <div
@@ -278,8 +327,8 @@ export const DashboardOverview: React.FC<DashboardOverviewProps> = ({
           currentUser={currentUser}
           height="360px"
           onOpenFullMap={() => navigateTo('mapping')}
-          initialCommune={currentUser.communeName || 'Matoto'}
-          title={`Cartographie Réseau & Arrêts Régulés — ${currentUser.communeName || 'Matoto'}`}
+          initialCommune={scopedCommune}
+          title={`Cartographie Réseau & Arrêts Régulés — ${scopedCommune}`}
           subtitle="Implantation des arrêts, couloirs urbains et circulation dans le périmètre communal."
         />
 
@@ -287,7 +336,7 @@ export const DashboardOverview: React.FC<DashboardOverviewProps> = ({
         <div className="p-4 bg-emerald-50 border border-emerald-200 rounded-xl flex items-start space-x-3 text-xs text-emerald-900">
           <CheckCircle2 className="w-4 h-4 text-emerald-600 flex-shrink-0 mt-0.5" />
           <div>
-            <span className="font-bold">Découpage Territorial Garanti :</span> Votre compte est configuré pour examiner exclusivement les dossiers émis dans la commune de Matoto. Toute tentative d examen d un dossier de Kaloum ou d une autre commune est automatiquement bloquée par le middleware de sécurité (HTTP 403).
+            <span className="font-bold">Découpage Territorial Garanti :</span> Votre compte est configuré pour examiner exclusivement les dossiers émis dans votre commune d affectation ({scopedCommune}). Tout accès à une autre commune est bloqué par le serveur (HTTP 403).
           </div>
         </div>
       </div>
@@ -509,8 +558,8 @@ export const DashboardOverview: React.FC<DashboardOverviewProps> = ({
   const directorStats = [
     {
       title: 'Chauffeurs Enrôlés (National)',
-      value: '1 428',
-      subtitle: '+34 cette semaine',
+      value: liveSummary.driversTotal !== null ? String(liveSummary.driversTotal) : '—',
+      subtitle: 'Total enregistré en base',
       icon: Users,
       color: 'text-blue-600',
       bgColor: 'bg-blue-50',
@@ -518,26 +567,26 @@ export const DashboardOverview: React.FC<DashboardOverviewProps> = ({
     },
     {
       title: 'Véhicules Régulés',
-      value: '982',
-      subtitle: 'Taxis (64%), Magbanas (36%)',
+      value: liveSummary.vehiclesTotal !== null ? String(liveSummary.vehiclesTotal) : '—',
+      subtitle: 'Flotte enregistrée',
       icon: Car,
       color: 'text-emerald-600',
       bgColor: 'bg-emerald-50',
       borderColor: 'border-emerald-100',
     },
     {
-      title: 'Badges CR80 Délivrés',
-      value: '1 210',
-      subtitle: 'Signés RFC 8032 Ed25519',
+      title: 'Dossiers Validés (N3)',
+      value: String(liveSummary.valides),
+      subtitle: 'Badges CR80 Délivrés & Titres approuvés par la Direction',
       icon: IdCard,
       color: 'text-purple-600',
       bgColor: 'bg-purple-50',
       borderColor: 'border-purple-100',
     },
     {
-      title: 'En Attente Décret L3',
-      value: '14 Dossiers',
-      subtitle: 'Validés par Chefs de Service',
+      title: 'En Attente Décision L3',
+      value: `${liveSummary.attenteN3} Dossier(s)`,
+      subtitle: `Transmis par Chefs de Service (${liveSummary.soumisN2} en attente N2)`,
       icon: Clock,
       color: 'text-amber-600',
       bgColor: 'bg-amber-50',
@@ -698,7 +747,7 @@ export const DashboardOverview: React.FC<DashboardOverviewProps> = ({
             <div className="p-3.5 bg-amber-50/50 border border-amber-200 rounded-lg">
               <div className="text-[11px] font-bold text-amber-700 uppercase tracking-wider">Niveau 2 : Commune</div>
               <div className="text-sm font-bold text-slate-900 mt-1">Chefs de Service</div>
-              <div className="text-2xl font-extrabold text-amber-600 mt-2">32 en cours</div>
+              <div className="text-2xl font-extrabold text-amber-600 mt-2">{liveSummary.soumisN2} en cours</div>
               <p className="text-[11px] text-slate-500 mt-1">
                 Examen territorial, conformité permis, contrôle anti-doublon.
               </p>
@@ -708,7 +757,9 @@ export const DashboardOverview: React.FC<DashboardOverviewProps> = ({
             <div className="p-3.5 bg-emerald-50/50 border border-emerald-200 rounded-lg">
               <div className="text-[11px] font-bold text-emerald-700 uppercase tracking-wider">Niveau 3 : Direction</div>
               <div className="text-sm font-bold text-slate-900 mt-1">Directeur Général</div>
-              <div className="text-2xl font-extrabold text-emerald-600 mt-2">1 210 validés</div>
+              <div className="text-2xl font-extrabold text-emerald-600 mt-2">
+                {liveSummary.attenteN3} à statuer / {liveSummary.valides} validés
+              </div>
               <p className="text-[11px] text-slate-500 mt-1">
                 Agrément officiel et ordonnance de signature QR cryptographique.
               </p>

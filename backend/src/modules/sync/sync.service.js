@@ -7,6 +7,15 @@ import { normalizeGuineanPhone, VIN_REGEX } from '../registration/registration.s
 import { matchTransportSector } from '../../config/sectorColors.js';
 import InspectionsService from '../field-operations/inspections.service.js';
 import MissionReportsService from '../field-operations/mission-reports.service.js';
+import {
+  createInspectionSchema,
+  submitReportSchema,
+  contributeReportSchema,
+} from '../field-operations/field-operations.schemas.js';
+import {
+  validateRegistrationDocuments,
+  normalizeDocumentStatus,
+} from '../../config/documentStatusRules.js';
 import { buildSafeRevocationFeed } from '../badges/badge.service.js';
 
 /**
@@ -54,8 +63,12 @@ const ENTITY_SYNC_PRIORITY = {
 function validateInlineDocuments(documents, actorUserId) {
   if (!Array.isArray(documents) || documents.length === 0) return;
 
+  validateRegistrationDocuments(documents, null, 'Synchronisation Terrain');
+
   for (const doc of documents) {
-    if (!doc.base64Data || !doc.category) continue;
+    if (!doc || !doc.category) continue;
+    normalizeDocumentStatus(doc.status, 'VALIDE');
+    if (!doc.base64Data || !String(doc.base64Data).trim()) continue;
     const cleanBase64 = doc.base64Data.replace(/^data:[^;]+;base64,/, '');
     const fileBuffer = Buffer.from(cleanBase64, 'base64');
     DocumentStorageService.validateFileBuffer({
@@ -69,25 +82,32 @@ function validateInlineDocuments(documents, actorUserId) {
 }
 
 /**
- * Helper to process inline base64 documents attached to an offline registration draft.
+ * Helper to process inline base64 documents (and status-only NON_VALIDE / PAS_DISPONIBLE entries)
+ * attached to an offline registration draft.
  */
 async function storeInlineDocuments(documents, { actorUserId, personId = null, vehicleId = null }) {
   if (!Array.isArray(documents) || documents.length === 0) return [];
   const savedDocs = [];
 
   for (const doc of documents) {
-    if (!doc.base64Data || !doc.category) continue;
-    const cleanBase64 = doc.base64Data.replace(/^data:[^;]+;base64,/, '');
-    const fileBuffer = Buffer.from(cleanBase64, 'base64');
-    const saved = await DocumentStorageService.storeFile({
-      fileBuffer,
-      originalName: doc.originalName || `${doc.category.toLowerCase()}.jpg`,
-      declaredMime: doc.mimeType || 'image/jpeg',
+    if (!doc || !doc.category) continue;
+    const hasPhoto = Boolean(doc.base64Data && String(doc.base64Data).trim());
+    let fileBuffer = null;
+    if (hasPhoto) {
+      const cleanBase64 = doc.base64Data.replace(/^data:[^;]+;base64,/, '');
+      fileBuffer = Buffer.from(cleanBase64, 'base64');
+    }
+    const saved = await DocumentStorageService.upsertEntityDocumentStatus({
       category: doc.category,
+      status: normalizeDocumentStatus(doc.status, 'VALIDE'),
+      statusNote: doc.statusNote !== undefined ? doc.statusNote : null,
+      fileBuffer,
+      originalName: hasPhoto ? (doc.originalName || `${doc.category.toLowerCase()}.jpg`) : null,
+      declaredMime: hasPhoto ? (doc.mimeType || 'image/jpeg') : null,
+      expectedSha256: doc.fileHashSha256 || null,
       uploadedByUserId: actorUserId,
       personId,
       vehicleId,
-      expectedSha256: doc.fileHashSha256 || null,
     });
     savedDocs.push(saved.id);
   }
@@ -99,7 +119,7 @@ export class SyncService {
   /**
    * Pulls incremental server updates for offline mobile storage.
    */
-  static async pullUpdates({ lastSyncTimestamp, communeId }) {
+  static async pullUpdates({ lastSyncTimestamp, communeId }, actorUser = null) {
     const sinceDate = lastSyncTimestamp ? new Date(lastSyncTimestamp) : new Date(0);
 
     // 1. Active Public Keys for offline Ed25519 verification
@@ -169,13 +189,28 @@ export class SyncService {
       unions = [];
     }
 
-    // 6. Active Field Assignments (Phase 6)
+    // 6. Active Field Assignments (Phase 6 — scoped by user role & commune)
     let fieldAssignments = [];
     try {
+      const roles = actorUser?.roles || [];
+      const isGlobal =
+        roles.includes('SUPER_ADMIN') || roles.includes('DIRECTOR') || roles.includes('IT');
+      const isAgent =
+        roles.includes('AGENT_TERRAIN') && !roles.includes('CHEF_SERVICE') && !isGlobal;
+      const effectiveCommuneId = !isGlobal && actorUser?.communeId ? actorUser.communeId : communeId;
+
       fieldAssignments = await prisma.fieldAssignment.findMany({
         where: {
-          status: { in: ['ASSIGNED', 'IN_PROGRESS'] },
-          ...(communeId ? { communeId } : {}),
+          status: { in: ['ASSIGNED', 'IN_PROGRESS', 'AWAITING_REPORT', 'CHANGES_REQUESTED', 'SUBMITTED'] },
+          ...(effectiveCommuneId ? { communeId: effectiveCommuneId } : {}),
+          ...(isAgent && actorUser?.id
+            ? {
+                OR: [
+                  { assignedUserId: actorUser.id },
+                  { assignedAgents: { some: { agentUserId: actorUser.id } } },
+                ],
+              }
+            : {}),
         },
         select: {
           id: true,
@@ -192,6 +227,29 @@ export class SyncService {
           targetVehicles: true,
           instructions: true,
           status: true,
+          commune: { select: { id: true, code: true, name: true } },
+          assignedAgents: {
+            select: {
+              agentUserId: true,
+              roleInMission: true,
+              agentUser: { select: { id: true, firstName: true, lastName: true, employeeNumber: true } },
+            },
+          },
+          missionReport: {
+            select: {
+              id: true,
+              reference: true,
+              status: true,
+              summary: true,
+              observations: true,
+              recommendations: true,
+              conclusions: true,
+              currentVersion: true,
+              inspectionsCount: true,
+              violationsCount: true,
+              evidencePhotos: true,
+            },
+          },
         },
         orderBy: { startDate: 'desc' },
       });
@@ -436,7 +494,19 @@ export class SyncService {
         // ====================================================================
         if (entityType === 'DRIVER') {
           const rawNin = (payload.nin || payload.nationalIdNumber || '').trim().toUpperCase();
-          const rawLicense = (payload.drivingLicenseNumber || payload.licenseNumber || '').trim().toUpperCase();
+          const hasNonValidLicense =
+            Array.isArray(payload.documents) &&
+            payload.documents.some(
+              (d) =>
+                d &&
+                ['PERMIS_CONDUIRE', 'PERMIS_CONDUIRE_RECTO', 'PERMIS_CONDUIRE_VERSO'].includes(
+                  String(d.category || '').toUpperCase()
+                ) &&
+                ['NON_VALIDE', 'PAS_DISPONIBLE'].includes(normalizeDocumentStatus(d.status, 'VALIDE'))
+            );
+          const rawLicense =
+            (payload.drivingLicenseNumber || payload.licenseNumber || '').trim().toUpperCase() ||
+            (hasNonValidLicense ? `PERM-ND-${crypto.randomBytes(4).toString('hex').toUpperCase()}` : '');
           const rawPhone = (payload.phoneNumber || '').trim();
 
           if (!payload.firstName || !payload.lastName || !rawNin || !rawPhone || !rawLicense) {
@@ -833,7 +903,17 @@ export class SyncService {
         // ====================================================================
         if (entityType === 'VEHICLE') {
           const cleanedPlate = (payload.plateNumber || '').trim().toUpperCase();
-          const cleanedCard = (payload.registrationCardNumber || payload.carteGriseNumber || '').trim().toUpperCase();
+          const hasNonValidCg =
+            Array.isArray(payload.documents) &&
+            payload.documents.some(
+              (d) =>
+                d &&
+                String(d.category || '').toUpperCase() === 'CARTE_GRISE' &&
+                ['NON_VALIDE', 'PAS_DISPONIBLE'].includes(normalizeDocumentStatus(d.status, 'VALIDE'))
+            );
+          const cleanedCard =
+            (payload.registrationCardNumber || payload.carteGriseNumber || '').trim().toUpperCase() ||
+            (hasNonValidCg ? `CG-ND-${crypto.randomBytes(4).toString('hex').toUpperCase()}` : '');
           const cleanedVin = (payload.chassisVin || payload.chassisNumber || '').trim().toUpperCase();
           const cleanedAtr = payload.atrNumber && payload.atrNumber.trim() ? payload.atrNumber.trim().toUpperCase() : null;
 
@@ -1202,10 +1282,10 @@ export class SyncService {
             targetAssignmentId = clientToServerIdMap.get(targetAssignmentId);
           }
 
-          const inspectionData = {
+          const inspectionData = createInspectionSchema.parse({
             ...payload,
             assignmentId: targetAssignmentId,
-          };
+          });
 
           const inspection = await InspectionsService.createInspection(actorUser, inspectionData);
 
@@ -1221,6 +1301,7 @@ export class SyncService {
                 serverRecordId: inspection.id,
                 reference: inspection.reference,
                 outcome: inspection.outcome,
+                photosCount: Array.isArray(inspection.documents) ? inspection.documents.length : 0,
                 createdOfflineAt,
               },
             },
@@ -1249,12 +1330,41 @@ export class SyncService {
             targetAssignmentId = clientToServerIdMap.get(targetAssignmentId);
           }
 
-          const reportData = {
-            ...payload,
-            assignmentId: targetAssignmentId,
-          };
+          const actionType = String(payload.actionType || 'SUBMIT').toUpperCase();
+          let report = null;
 
-          const report = await MissionReportsService.saveOrSubmitReport(actorUser, reportData, true);
+          if (actionType === 'CONTRIBUTE') {
+            const contribData = contributeReportSchema.parse(payload);
+            let targetReportId = payload.reportId || null;
+            if (!targetReportId && targetAssignmentId) {
+              const existingRep = await prisma.missionReport.findUnique({
+                where: { assignmentId: targetAssignmentId },
+              });
+              if (existingRep) {
+                targetReportId = existingRep.id;
+              } else {
+                const draft = await MissionReportsService.saveOrSubmitReport(
+                  actorUser,
+                  { assignmentId: targetAssignmentId, summary: 'Rapport collaboratif de mission terrain' },
+                  false
+                );
+                targetReportId = draft.id;
+              }
+            }
+            const contribRes = await MissionReportsService.contributeObservation(
+              actorUser,
+              targetReportId,
+              contribData
+            );
+            report = contribRes.report;
+          } else {
+            const isSubmit = actionType !== 'DRAFT';
+            const reportData = submitReportSchema.parse({
+              ...payload,
+              assignmentId: targetAssignmentId,
+            });
+            report = await MissionReportsService.saveOrSubmitReport(actorUser, reportData, isSubmit);
+          }
 
           await prisma.auditLog.create({
             data: {
@@ -1265,6 +1375,7 @@ export class SyncService {
               newValues: {
                 deviceId,
                 entityType: 'MISSION_REPORT',
+                actionType,
                 serverRecordId: report.id,
                 reference: report.reference,
                 version: report.currentVersion,

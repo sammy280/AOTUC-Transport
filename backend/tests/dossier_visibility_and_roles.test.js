@@ -428,12 +428,12 @@ describe('Dossier Visibility, Document Streaming, Corrections & Hierarchy RBAC',
     expect(patchVeh.body.data.model).toBe('Corolla Touring');
 
     expect(attemptApprove.statusCode).toBe(403);
-    expect(attemptApprove.body.code).toBe('FORBIDDEN_DIRECTOR_VALIDATION');
+    expect(attemptApprove.body.code).toBe('LEVEL_SKIPPING_FORBIDDEN');
     expect(attemptReject.statusCode).toBe(403);
-    expect(attemptReject.body.code).toBe('FORBIDDEN_DIRECTOR_VALIDATION');
+    expect(attemptReject.body.code).toBe('LEVEL_SKIPPING_FORBIDDEN');
   });
 
-  it('10. Allows authorized CHEF_SERVICE to return with remark then approve, persisting status & comment', async () => {
+  it('10. Allows authorized CHEF_SERVICE to return with remark then FORWARD_TO_L3, followed by DIRECTOR final APPROVE_FINAL', async () => {
     const returnRes = await request(app)
       .post(`/api/v1/validation/requests/${matotoDriverVrId}/transition`)
       .set('Authorization', `Bearer ${chefMatotoToken}`)
@@ -446,17 +446,24 @@ describe('Dossier Visibility, Document Streaming, Corrections & Hierarchy RBAC',
     expect(returnRes.body.data.currentStatus).toBe('RETOURNE_POUR_CORRECTION');
     expect(returnRes.body.data.latestComment).toBe('Merci de vérifier la date d expiration du permis.');
 
-    // Resubmit by agent then final approval by Chef Matoto
+    // Resubmit by agent -> Chef Matoto validates L2 (FORWARD_TO_L3) -> Director final APPROVE_FINAL
     const resubmitRes = await request(app)
       .post(`/api/v1/validation/requests/${matotoDriverVrId}/transition`)
       .set('Authorization', `Bearer ${agentToken}`)
       .send({ action: 'SUBMIT' });
     expect(resubmitRes.statusCode).toBe(200);
 
-    const approveRes = await request(app)
+    const forwardRes = await request(app)
       .post(`/api/v1/validation/requests/${matotoDriverVrId}/transition`)
       .set('Authorization', `Bearer ${chefMatotoToken}`)
-      .send({ action: 'APPROVE_FINAL', comment: 'Dossier conforme.' });
+      .send({ action: 'FORWARD_TO_L3', comment: 'Dossier conforme au Niveau 2.' });
+    expect(forwardRes.statusCode).toBe(200);
+    expect(forwardRes.body.data.currentStatus).toBe('EN_ATTENTE_NIVEAU3');
+
+    const approveRes = await request(app)
+      .post(`/api/v1/validation/requests/${matotoDriverVrId}/transition`)
+      .set('Authorization', `Bearer ${directorToken}`)
+      .send({ action: 'APPROVE_FINAL', comment: 'Dossier conforme au Niveau 3.' });
 
     expect(approveRes.statusCode).toBe(200);
     expect(approveRes.body.data.currentStatus).toBe('VALIDE');

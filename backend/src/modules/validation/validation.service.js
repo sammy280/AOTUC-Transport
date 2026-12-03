@@ -4,6 +4,7 @@ import logger from '../../utils/logger.js';
 import { AppError } from '../../middlewares/errorHandler.js';
 import ValidationStateMachine from './validation.machine.js';
 import { ensureVehicleAotucLicenseNumber } from '../../services/aotucLicenceGenerator.js';
+import { summarizeDocumentsByCategory } from '../../config/documentStatusRules.js';
 
 const DOCUMENT_METADATA_SELECT = {
   id: true,
@@ -13,35 +14,23 @@ const DOCUMENT_METADATA_SELECT = {
   fileSizeBytes: true,
   fileHashSha256: true,
   category: true,
+  status: true,
+  statusNote: true,
   uploadedByUserId: true,
   personId: true,
   vehicleId: true,
   createdAt: true,
+  updatedAt: true,
 };
 
 const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
-const VALIDATION_DOC_LABELS = {
-  PHOTO_PORTRAIT: 'Photo d identité 4x4',
-  CNI_RECTO: 'Carte Nationale d Identité (Recto)',
-  CNI_VERSO: 'Carte Nationale d Identité (Verso)',
-  PERMIS_CONDUIRE: 'Permis de Conduire biométrique',
-  PERMIS_CONDUIRE_RECTO: 'Permis de Conduire (Recto)',
-  PERMIS_CONDUIRE_VERSO: 'Permis de Conduire (Verso)',
-  CARTE_GRISE: 'Carte Grise officielle',
-  VISITE_TECHNIQUE: 'Certificat Contrôle Technique valide',
-  PHOTO_VEHICULE_AVANT: 'Photo Véhicule (Face avant)',
-};
-
 function formatValidationDocuments(rawDocs = []) {
-  return (rawDocs || []).map((doc) => ({
-    id: doc.id,
-    category: doc.category,
-    mimeType: doc.mimeType || 'image/jpeg',
-    originalName: doc.originalName || doc.fileName,
+  return summarizeDocumentsByCategory(rawDocs).map((doc) => ({
+    ...doc,
+    originalName: doc.originalName || doc.label,
     fileSizeBytes: doc.fileSizeBytes || 0,
-    label: VALIDATION_DOC_LABELS[doc.category] || doc.originalName || doc.fileName,
-    url: `/api/v1/documents/${doc.id}/stream`,
+    mimeType: doc.mimeType || 'image/jpeg',
   }));
 }
 
@@ -314,6 +303,30 @@ export class ValidationService {
         throw new AppError('Dossier de validation introuvable.', 404, 'REQUEST_NOT_FOUND');
       }
 
+      // 1b. Resolve effective communeId from underlying entity if missing on ValidationRequest
+      let effectiveRequestCommuneId = request.communeId || null;
+      if (!effectiveRequestCommuneId) {
+        if (request.entityType === 'DRIVER_ENROLMENT' && typeof tx.driver?.findUnique === 'function') {
+          const drv = await tx.driver.findUnique({
+            where: { id: request.targetEntityId },
+            select: { person: { select: { communeId: true } } },
+          });
+          effectiveRequestCommuneId = drv?.person?.communeId || null;
+        } else if (request.entityType === 'VEHICLE_ENROLMENT' && typeof tx.vehicle?.findUnique === 'function') {
+          const veh = await tx.vehicle.findUnique({
+            where: { id: request.targetEntityId },
+            select: { owner: { select: { person: { select: { communeId: true } } } } },
+          });
+          effectiveRequestCommuneId = veh?.owner?.person?.communeId || null;
+        } else if (request.entityType === 'OWNER_ENROLMENT' && typeof tx.owner?.findUnique === 'function') {
+          const own = await tx.owner.findUnique({
+            where: { id: request.targetEntityId },
+            select: { person: { select: { communeId: true } } },
+          });
+          effectiveRequestCommuneId = own?.person?.communeId || null;
+        }
+      }
+
       // 2. Evaluate State Machine rules (Role, Scope, Self-Approval, Comment, Entity Type)
       const { newStatus, newLevel } = ValidationStateMachine.evaluate({
         currentStatus: request.currentStatus,
@@ -321,7 +334,7 @@ export class ValidationService {
         reviewerUser: actorUser,
         submitterId: request.submitterId,
         comment: trimmedComment,
-        requestCommuneId: request.communeId,
+        requestCommuneId: effectiveRequestCommuneId,
         entityType: request.entityType,
       });
 
@@ -473,15 +486,17 @@ export class ValidationService {
     const enriched = await this.enrichRequest(request);
     const effectiveCommuneId = enriched?.communeId || request.communeId;
 
-    // Scope check: Chef de Service can only review their assigned commune
+    // Scope check: Chef de Service / Agent Terrain can only access their assigned commune (fail-closed)
     const userRoles = actorUser.roles || [];
     const isGlobal = userRoles.includes('SUPER_ADMIN') || userRoles.includes('DIRECTOR') || userRoles.includes('IT');
-    if (!isGlobal && actorUser.communeId && effectiveCommuneId && actorUser.communeId !== effectiveCommuneId) {
-      throw new AppError(
-        'Accès refusé. Ce dossier relève d une autre commune.',
-        403,
-        'FORBIDDEN_COMMUNE_SCOPE'
-      );
+    if (!isGlobal) {
+      if (!actorUser.communeId || !effectiveCommuneId || actorUser.communeId !== effectiveCommuneId) {
+        throw new AppError(
+          'Accès refusé. Ce dossier relève d une autre commune ou votre périmètre territorial est manquant.',
+          403,
+          'FORBIDDEN_COMMUNE_SCOPE'
+        );
+      }
     }
 
     return enriched;
@@ -499,6 +514,22 @@ export class ValidationService {
 
     const userRoles = actorUser?.roles || [];
     const isGlobal = userRoles.includes('SUPER_ADMIN') || userRoles.includes('DIRECTOR') || userRoles.includes('IT');
+
+    // Non-global roles (CHEF_SERVICE, AGENT_TERRAIN) require an assigned communeId (fail-closed)
+    if (!isGlobal && !actorUser?.communeId) {
+      return {
+        items: [],
+        summary: {
+          ALL: 0,
+          SOUMIS_NIVEAU2: 0,
+          EN_ATTENTE_NIVEAU3: 0,
+          VALIDE: 0,
+          RETOURNE_POUR_CORRECTION: 0,
+          REJETE: 0,
+        },
+        pagination: { page: safePage, limit: safeLimit, total: 0, totalPages: 1 },
+      };
+    }
 
     let filterCommuneId = null;
     if (!isGlobal && actorUser?.communeId) {
@@ -624,7 +655,8 @@ export class ValidationService {
     // Status summary counts computed before status filter so UI tabs show accurate counts
     const summary = {
       ALL: searchFiltered.length,
-      SOUMIS_NIVEAU2: searchFiltered.filter((i) => i.currentStatus === 'SOUMIS_NIVEAU2' || i.currentStatus === 'EN_ATTENTE_NIVEAU3').length,
+      SOUMIS_NIVEAU2: searchFiltered.filter((i) => i.currentStatus === 'SOUMIS_NIVEAU2').length,
+      EN_ATTENTE_NIVEAU3: searchFiltered.filter((i) => i.currentStatus === 'EN_ATTENTE_NIVEAU3').length,
       VALIDE: searchFiltered.filter((i) => i.currentStatus === 'VALIDE').length,
       RETOURNE_POUR_CORRECTION: searchFiltered.filter((i) => i.currentStatus === 'RETOURNE_POUR_CORRECTION').length,
       REJETE: searchFiltered.filter((i) => i.currentStatus === 'REJETE').length,

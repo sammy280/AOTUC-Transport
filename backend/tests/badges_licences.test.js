@@ -332,13 +332,24 @@ describe('Milestone 4 — Badges, Licences & Asymmetric Ed25519 Cryptography', (
       expect(valRes.body.code).toBe('DRIVER_NOT_ELIGIBLE');
     });
 
-    it('Step 3: Chef des Agents approves the chauffeur dossier, making the chauffeur eligible for badge validation', async () => {
-      const approveDossierRes = await request(app)
+    it('Step 3: Chef des Agents forwards L2 and Director approves the chauffeur dossier, making the chauffeur eligible for badge validation', async () => {
+      const forwardDossierRes = await request(app)
         .post(`/api/v1/validation/requests/${validationRequestId}/transition`)
         .set('Authorization', `Bearer ${realChefToken}`)
         .send({
+          action: 'FORWARD_TO_L3',
+          comment: 'Dossier chauffeur complet et conforme, transmis au Directeur.',
+        });
+
+      expect(forwardDossierRes.status).toBe(200);
+      expect(forwardDossierRes.body.data.currentStatus).toBe('EN_ATTENTE_NIVEAU3');
+
+      const approveDossierRes = await request(app)
+        .post(`/api/v1/validation/requests/${validationRequestId}/transition`)
+        .set('Authorization', `Bearer ${realDirectorToken}`)
+        .send({
           action: 'APPROVE_FINAL',
-          comment: 'Dossier chauffeur complet et conforme pour émission du badge.',
+          comment: 'Dossier chauffeur validé au Niveau 3 pour émission du badge.',
         });
 
       expect(approveDossierRes.status).toBe(200);

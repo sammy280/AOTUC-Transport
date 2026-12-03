@@ -1,6 +1,7 @@
 import { Router } from 'express';
 import UsersController from './users.controller.js';
 import { authenticateToken, requirePermissions } from '../../middlewares/authMiddleware.js';
+import { AppError } from '../../middlewares/errorHandler.js';
 import { PERMISSIONS } from '../../config/permissions.js';
 
 const router = Router();
@@ -23,12 +24,27 @@ router.get(
   UsersController.listUsers
 );
 
-// 3. Create user (Super Admin and Director can both register Authority accounts)
+// 3. Create user (Super Admin / IT manage all roles; Director can only register Authority accounts)
 router.post(
   '/',
   (req, res, next) => {
-    if (req.user?.roles?.includes('SUPER_ADMIN') || req.user?.roles?.includes('DIRECTOR') || req.user?.roles?.includes('IT') || req.user?.permissions?.includes(PERMISSIONS.USERS_CREATE)) {
+    const roles = req.user?.roles || [];
+    const isAdmin = roles.includes('SUPER_ADMIN') || roles.includes('IT') || req.user?.permissions?.includes(PERMISSIONS.USERS_CREATE);
+    if (isAdmin) {
       return next();
+    }
+    if (roles.includes('DIRECTOR')) {
+      const targetRole = req.body?.role ? String(req.body.role).trim().toUpperCase() : '';
+      if (targetRole === 'AUTHORITY') {
+        return next();
+      }
+      return next(
+        new AppError(
+          'Habilitation restreinte : Le Directeur Général peut uniquement enregistrer des comptes Autorités.',
+          403,
+          'FORBIDDEN_ROLE'
+        )
+      );
     }
     return requirePermissions(PERMISSIONS.USERS_CREATE)(req, res, next);
   },

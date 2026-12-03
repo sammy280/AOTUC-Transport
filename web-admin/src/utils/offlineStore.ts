@@ -12,8 +12,10 @@ export type OfflineSyncStatus = 'PENDING' | 'SYNCING' | 'SYNCED' | 'FAILED' | 'C
 
 export interface StoredDocument {
   category: string;
-  originalName: string;
-  mimeType: string;
+  status?: 'VALIDE' | 'NON_VALIDE' | 'PAS_DISPONIBLE' | string;
+  statusNote?: string | null;
+  originalName?: string;
+  mimeType?: string;
   blob?: Blob;
   arrayBuffer?: ArrayBuffer;
   base64Data?: string;

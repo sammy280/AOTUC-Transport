@@ -307,21 +307,33 @@ describe('AOTUC Management Requirements — 5 Chauffeur Categories, VIN, Auto-Li
     const vehicleId = vehRes.body.data.id;
     cleanup.vehicleIds.push(vehicleId);
 
-    // Approve both validation requests as Chef des Agents (CHEF_SERVICE)
+    // Forward L2 as Chef des Agents then Approve L3 as Director
     const [drvVal, vehVal] = await Promise.all([
       prisma.validationRequest.findFirst({ where: { entityType: 'DRIVER_ENROLMENT', targetEntityId: driverId } }),
       prisma.validationRequest.findFirst({ where: { entityType: 'VEHICLE_ENROLMENT', targetEntityId: vehicleId } }),
     ]);
 
-    const drvAppRes = await request(app)
+    const drvFwdRes = await request(app)
       .post(`/api/v1/validation/requests/${drvVal.id}/transition`)
       .set('Authorization', `Bearer ${chefToken}`)
+      .send({ action: 'FORWARD_TO_L3', comment: 'Dossier transmis L3.' });
+    expect(drvFwdRes.status).toBe(200);
+
+    const drvAppRes = await request(app)
+      .post(`/api/v1/validation/requests/${drvVal.id}/transition`)
+      .set('Authorization', `Bearer ${directorToken}`)
       .send({ action: 'APPROVE_FINAL', comment: 'Dossier approuvé.' });
     expect(drvAppRes.status).toBe(200);
 
-    const vehAppRes = await request(app)
+    const vehFwdRes = await request(app)
       .post(`/api/v1/validation/requests/${vehVal.id}/transition`)
       .set('Authorization', `Bearer ${chefToken}`)
+      .send({ action: 'FORWARD_TO_L3', comment: 'Véhicule transmis L3.' });
+    expect(vehFwdRes.status).toBe(200);
+
+    const vehAppRes = await request(app)
+      .post(`/api/v1/validation/requests/${vehVal.id}/transition`)
+      .set('Authorization', `Bearer ${directorToken}`)
       .send({ action: 'APPROVE_FINAL', comment: 'Véhicule approuvé.' });
     expect(vehAppRes.status).toBe(200);
 

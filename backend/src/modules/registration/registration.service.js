@@ -9,6 +9,11 @@ import {
   REQUIRED_NEW_VEHICLE_DOCS,
 } from './registration.schemas.js';
 import { matchTransportSector, resolveDriverTransportSector } from '../../config/sectorColors.js';
+import {
+  validateRegistrationDocuments,
+  normalizeDocumentStatus,
+  DOC_CATEGORY_LABELS,
+} from '../../config/documentStatusRules.js';
 
 const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
@@ -50,6 +55,14 @@ function isGlobalRegistrationAuthority(actorUser) {
 
 function assertRegistrationScope(actorUser, entityCommuneId, entityLabel = 'dossier') {
   if (isGlobalRegistrationAuthority(actorUser)) return;
+  const isChefService = actorUser?.roles?.includes('CHEF_SERVICE');
+  if (isChefService && (!actorUser?.communeId || !entityCommuneId || actorUser.communeId !== entityCommuneId)) {
+    throw new AppError(
+      `Accès refusé. Ce ${entityLabel} relève d une autre commune ou votre périmètre territorial est manquant.`,
+      403,
+      'FORBIDDEN_COMMUNE_SCOPE'
+    );
+  }
   if (actorUser?.communeId && entityCommuneId && actorUser.communeId !== entityCommuneId) {
     throw new AppError(
       `Accès refusé. Ce ${entityLabel} relève d une autre commune.`,
@@ -69,34 +82,8 @@ function mapEntityStatusFilter(rawStatus, isVehicle = false) {
   return s;
 }
 
-const DOC_CATEGORY_LABELS = {
-  PHOTO_PORTRAIT: 'Photo Portrait',
-  PERMIS_CONDUIRE_RECTO: 'Permis de conduire (Recto)',
-  PERMIS_CONDUIRE_VERSO: 'Permis de conduire (Verso)',
-  CNI_RECTO: 'CNI (Recto)',
-  CARTE_GRISE: 'Carte grise du véhicule',
-  PHOTO_VEHICULE_AVANT: 'Photo du véhicule (Vue avant)',
-};
-
-function validateRequiredDocuments(documents, requiredCategories, contextLabel) {
-  const providedCategories = new Set(
-    Array.isArray(documents)
-      ? documents
-          .filter((doc) => doc && doc.category && doc.base64Data)
-          .map((doc) => String(doc.category).trim().toUpperCase())
-      : []
-  );
-
-  const missing = requiredCategories.filter((cat) => !providedCategories.has(cat));
-  if (missing.length > 0) {
-    const labels = missing.map((cat) => DOC_CATEGORY_LABELS[cat] || cat);
-    throw new AppError(
-      `Pièces justificatives obligatoires manquantes (${contextLabel}) : ${labels.join(', ')}.`,
-      400,
-      'MISSING_REQUIRED_DOCUMENTS',
-      { missingCategories: missing }
-    );
-  }
+function validateRequiredDocuments(documents, requiredCategories, contextLabel, options = {}) {
+  return validateRegistrationDocuments(documents, requiredCategories, contextLabel, options);
 }
 
 /**
@@ -108,7 +95,10 @@ function validateInlineDocuments(documents, actorUserId) {
   if (!Array.isArray(documents) || documents.length === 0) return;
 
   for (const doc of documents) {
-    if (!doc.base64Data || !doc.category) continue;
+    if (!doc || !doc.category) continue;
+    // Always validate status value even if no binary is attached
+    normalizeDocumentStatus(doc.status, 'VALIDE');
+    if (!doc.base64Data || !String(doc.base64Data).trim()) continue;
     const cleanBase64 = doc.base64Data.replace(/^data:[^;]+;base64,/, '');
     const fileBuffer = Buffer.from(cleanBase64, 'base64');
     DocumentStorageService.validateFileBuffer({
@@ -121,26 +111,90 @@ function validateInlineDocuments(documents, actorUserId) {
   }
 }
 
-async function saveInlineDocuments(documents, { actorUserId, personId = null, vehicleId = null }) {
+async function saveInlineDocuments(documents, { actorUserId, personId = null, vehicleId = null, db = prisma }) {
   if (!Array.isArray(documents) || documents.length === 0) return [];
   const saved = [];
   for (const doc of documents) {
-    if (!doc.base64Data || !doc.category) continue;
-    const cleanBase64 = doc.base64Data.replace(/^data:[^;]+;base64,/, '');
-    const fileBuffer = Buffer.from(cleanBase64, 'base64');
-    const record = await DocumentStorageService.storeFile({
-      fileBuffer,
-      originalName: doc.originalName || `${doc.category.toLowerCase()}.jpg`,
-      declaredMime: doc.mimeType || 'image/jpeg',
+    if (!doc || !doc.category) continue;
+    const hasPhoto = Boolean(doc.base64Data && String(doc.base64Data).trim());
+    let fileBuffer = null;
+    if (hasPhoto) {
+      const cleanBase64 = doc.base64Data.replace(/^data:[^;]+;base64,/, '');
+      fileBuffer = Buffer.from(cleanBase64, 'base64');
+    }
+    const record = await DocumentStorageService.upsertEntityDocumentStatus({
       category: doc.category,
+      status: normalizeDocumentStatus(doc.status, 'VALIDE'),
+      statusNote: doc.statusNote !== undefined ? doc.statusNote : null,
+      fileBuffer,
+      originalName: hasPhoto ? (doc.originalName || `${doc.category.toLowerCase()}.jpg`) : null,
+      declaredMime: hasPhoto ? (doc.mimeType || 'image/jpeg') : null,
+      expectedSha256: doc.fileHashSha256 || null,
+      clearPhoto: Boolean(doc.clearPhoto),
       uploadedByUserId: actorUserId,
       personId,
       vehicleId,
-      expectedSha256: doc.fileHashSha256 || null,
+      db,
     });
     saved.push(record);
   }
   return saved;
+}
+
+/**
+ * Resubmits a returned or draft ValidationRequest back to Chef des Agents (Level 2)
+ * when an agent saves corrections and passes `resubmit: true`.
+ */
+async function resubmitValidationRequestIfRequested(
+  tx,
+  { entityType, targetEntityId, actorUserId, comment = null }
+) {
+  if (!tx.validationRequest) return null;
+  const openReq = await tx.validationRequest.findFirst({
+    where: {
+      entityType,
+      targetEntityId,
+      currentStatus: { in: ['RETOURNE_POUR_CORRECTION', 'BROUILLON'] },
+    },
+    orderBy: { updatedAt: 'desc' },
+  });
+  if (!openReq) return null;
+
+  await tx.validationStep.create({
+    data: {
+      validationRequestId: openReq.id,
+      level: 1,
+      reviewerId: actorUserId,
+      action: 'SUBMIT',
+      previousStatus: openReq.currentStatus,
+      newStatus: 'SOUMIS_NIVEAU2',
+      comment: comment ? String(comment).trim() : 'Dossier corrigé et soumis à nouveau pour instruction.',
+    },
+  });
+
+  const updatedReq = await tx.validationRequest.update({
+    where: { id: openReq.id },
+    data: {
+      currentStatus: 'SOUMIS_NIVEAU2',
+      currentLevel: 2,
+      submittedAt: new Date(),
+      finalDecisionAt: null,
+    },
+  });
+
+  if (entityType === 'DRIVER_ENROLMENT') {
+    await tx.driver.update({
+      where: { id: targetEntityId },
+      data: { status: 'EN_ATTENTE_VALIDATION' },
+    });
+  } else if (entityType === 'VEHICLE_ENROLMENT') {
+    await tx.vehicle.update({
+      where: { id: targetEntityId },
+      data: { status: 'EN_ATTENTE_VALIDATION' },
+    });
+  }
+
+  return updatedReq;
 }
 
 export class RegistrationService {
@@ -238,7 +292,14 @@ export class RegistrationService {
       ? normalizeGuineanPhone(data.emergencyContactPhone)
       : null;
     const cleanedNin = data.nin.trim().toUpperCase();
-    const cleanedLicense = data.drivingLicenseNumber.trim().toUpperCase();
+    const cleanedLicense =
+      data.drivingLicenseNumber && String(data.drivingLicenseNumber).trim()
+        ? String(data.drivingLicenseNumber).trim().toUpperCase()
+        : `PERM-ND-${crypto.randomBytes(4).toString('hex').toUpperCase()}`;
+    const resolvedLicenseExpiration =
+      data.licenseExpirationDate && String(data.licenseExpirationDate).trim()
+        ? new Date(data.licenseExpirationDate)
+        : new Date();
 
     if (normalizedEmergencyPhone && normalizedEmergencyPhone === normalizedPhone) {
       throw new AppError(
@@ -347,7 +408,7 @@ export class RegistrationService {
           drivingLicenseNumber: cleanedLicense,
           licenseCategory: data.licenseCategory || 'B',
           transportSector: matchedSector ? matchedSector.code : null,
-          licenseExpirationDate: new Date(data.licenseExpirationDate),
+          licenseExpirationDate: resolvedLicenseExpiration,
           status: 'EN_ATTENTE_VALIDATION',
           emergencyContactName: data.emergencyContactName ? data.emergencyContactName.trim() : null,
           emergencyContactPhone: normalizedEmergencyPhone,
@@ -589,7 +650,10 @@ export class RegistrationService {
    */
   static async registerVehicle(data, actorUser) {
     const cleanedPlate = data.plateNumber.trim().toUpperCase();
-    const cleanedCard = data.registrationCardNumber.trim().toUpperCase();
+    const cleanedCard =
+      data.registrationCardNumber && String(data.registrationCardNumber).trim()
+        ? String(data.registrationCardNumber).trim().toUpperCase()
+        : `CG-ND-${crypto.randomBytes(4).toString('hex').toUpperCase()}`;
     const cleanedVin = String(data.chassisVin || '').trim().toUpperCase();
     const cleanedAtr = data.atrNumber && data.atrNumber.trim() ? data.atrNumber.trim().toUpperCase() : null;
 
@@ -810,6 +874,12 @@ export class RegistrationService {
     const skip = (safePage - 1) * safeLimit;
     let filterCommuneId = undefined;
     const isGlobal = isGlobalRegistrationAuthority(actorUser);
+    if (!isGlobal && actorUser?.roles?.includes('CHEF_SERVICE') && !actorUser?.communeId) {
+      return {
+        items: [],
+        pagination: { page: safePage, limit: safeLimit, total: 0, totalPages: 1 },
+      };
+    }
     const hasExplicitFilter = Boolean(communeId && String(communeId).toUpperCase() !== 'ALL');
     if (hasExplicitFilter) {
       filterCommuneId = await resolveCommuneId(communeId);
@@ -868,10 +938,13 @@ export class RegistrationService {
                   fileSizeBytes: true,
                   fileHashSha256: true,
                   category: true,
+                  status: true,
+                  statusNote: true,
                   uploadedByUserId: true,
                   personId: true,
                   vehicleId: true,
                   createdAt: true,
+                  updatedAt: true,
                 },
               },
             },
@@ -965,12 +1038,7 @@ export class RegistrationService {
       throw new AppError('Conducteur introuvable.', 404, 'DRIVER_NOT_FOUND');
     }
 
-    if (actorUser && actorUser.communeId && driver.person?.communeId && actorUser.communeId !== driver.person.communeId) {
-      const isPrivileged = Array.isArray(actorUser.roles) && (actorUser.roles.includes('SUPER_ADMIN') || actorUser.roles.includes('DIRECTOR'));
-      if (!isPrivileged) {
-        throw new AppError('Accès refusé. Ce conducteur relève d une autre commune.', 403, 'FORBIDDEN_COMMUNE_SCOPE');
-      }
-    }
+    assertRegistrationScope(actorUser, driver.person?.communeId, 'dossier conducteur');
 
     const vr = await prisma.validationRequest.findFirst({
       where: {
@@ -1019,7 +1087,16 @@ export class RegistrationService {
    * List Owners with Pagination and Commune Scope
    */
   static async listOwners({ page = 1, limit = 20, search = '', communeId = null }, actorUser) {
-    const skip = (page - 1) * limit;
+    const safePage = Math.max(1, Number(page) || 1);
+    const safeLimit = Math.min(200, Math.max(1, Number(limit) || 20));
+    const isGlobal = isGlobalRegistrationAuthority(actorUser);
+    if (!isGlobal && actorUser?.roles?.includes('CHEF_SERVICE') && !actorUser?.communeId) {
+      return {
+        items: [],
+        pagination: { page: safePage, limit: safeLimit, total: 0, totalPages: 1 },
+      };
+    }
+    const skip = (safePage - 1) * safeLimit;
     let filterCommuneId = undefined;
     const hasExplicitFilter = Boolean(communeId);
     if (communeId) {
@@ -1092,6 +1169,12 @@ export class RegistrationService {
     const skip = (safePage - 1) * safeLimit;
     let filterCommuneId = undefined;
     const isGlobal = isGlobalRegistrationAuthority(actorUser);
+    if (!isGlobal && actorUser?.roles?.includes('CHEF_SERVICE') && !actorUser?.communeId) {
+      return {
+        items: [],
+        pagination: { page: safePage, limit: safeLimit, total: 0, totalPages: 1 },
+      };
+    }
     const hasExplicitFilter = Boolean(communeId && String(communeId).toUpperCase() !== 'ALL');
     if (hasExplicitFilter) {
       filterCommuneId = await resolveCommuneId(communeId);
@@ -1256,23 +1339,7 @@ export class RegistrationService {
       throw new AppError('Véhicule introuvable.', 404, 'VEHICLE_NOT_FOUND');
     }
 
-    if (
-      actorUser &&
-      actorUser.communeId &&
-      vehicle.owner?.person?.communeId &&
-      actorUser.communeId !== vehicle.owner.person.communeId
-    ) {
-      const isPrivileged =
-        Array.isArray(actorUser.roles) &&
-        (actorUser.roles.includes('SUPER_ADMIN') || actorUser.roles.includes('DIRECTOR'));
-      if (!isPrivileged) {
-        throw new AppError(
-          'Accès refusé. Ce véhicule relève d une autre commune.',
-          403,
-          'FORBIDDEN_COMMUNE_SCOPE'
-        );
-      }
-    }
+    assertRegistrationScope(actorUser, vehicle.owner?.person?.communeId, 'dossier véhicule');
 
     const vr = await prisma.validationRequest.findFirst({
       where: {
@@ -1324,13 +1391,23 @@ export class RegistrationService {
   static async updateDriver(id, data, actorUser) {
     const existing = await prisma.driver.findUnique({
       where: { id },
-      include: { person: { include: { commune: true } }, union: true },
+      include: { person: { include: { commune: true, documents: true } }, union: true },
     });
     if (!existing) {
       throw new AppError('Conducteur introuvable.', 404, 'DRIVER_NOT_FOUND');
     }
 
     assertRegistrationScope(actorUser, existing.person?.communeId, 'dossier conducteur');
+
+    if (Array.isArray(data.documents) && data.documents.length > 0) {
+      validateInlineDocuments(data.documents, actorUser.id);
+      const existingDocsByCategory = new Map(
+        (existing.person?.documents || []).map((doc) => [doc.category, doc])
+      );
+      validateRequiredDocuments(data.documents, null, 'Correction Chauffeur', {
+        existingDocsByCategory,
+      });
+    }
 
     if (data.unionId) {
       const unionExists = await prisma.transportUnion.findUnique({ where: { id: data.unionId } });
@@ -1460,6 +1537,23 @@ export class RegistrationService {
           data: { communeId: personUpdate.communeId },
         });
       }
+      if (Array.isArray(data.documents) && data.documents.length > 0) {
+        await saveInlineDocuments(data.documents, {
+          actorUserId: actorUser.id,
+          personId: existing.personId,
+          db: tx,
+        });
+        newValues.documentsUpdated = data.documents.map((d) => `${d.category}:${d.status || 'VALIDE'}`);
+      }
+      if (data.resubmit) {
+        await resubmitValidationRequestIfRequested(tx, {
+          entityType: 'DRIVER_ENROLMENT',
+          targetEntityId: id,
+          actorUserId: actorUser.id,
+          comment: data.correctionReason,
+        });
+        newValues.resubmitted = true;
+      }
       return tx.driver.update({
         where: { id },
         data: driverUpdate,
@@ -1476,10 +1570,13 @@ export class RegistrationService {
                   fileSizeBytes: true,
                   fileHashSha256: true,
                   category: true,
+                  status: true,
+                  statusNote: true,
                   uploadedByUserId: true,
                   personId: true,
                   vehicleId: true,
                   createdAt: true,
+                  updatedAt: true,
                 },
               },
             },
@@ -1623,6 +1720,7 @@ export class RegistrationService {
       include: {
         owner: { include: { person: { include: { commune: true } } } },
         assignments: { where: { isActive: true } },
+        documents: true,
       },
     });
     if (!existing) {
@@ -1630,6 +1728,16 @@ export class RegistrationService {
     }
 
     assertRegistrationScope(actorUser, existing.owner?.person?.communeId, 'dossier véhicule');
+
+    if (Array.isArray(data.documents) && data.documents.length > 0) {
+      validateInlineDocuments(data.documents, actorUser.id);
+      const existingDocsByCategory = new Map(
+        (existing.documents || []).map((doc) => [doc.category, doc])
+      );
+      validateRequiredDocuments(data.documents, null, 'Correction Véhicule', {
+        existingDocsByCategory,
+      });
+    }
 
     let resolvedCommuneId = undefined;
     if (data.communeId !== undefined || data.commune !== undefined) {
@@ -1738,7 +1846,7 @@ export class RegistrationService {
       if (driverChanged) {
         await tx.vehicleAssignment.updateMany({
           where: { vehicleId: id, isActive: true },
-          data: { isActive: false, unassignedAt: new Date() },
+          data: { isActive: false, endDate: new Date() },
         });
         if (data.driverId) {
           await tx.vehicleAssignment.create({
@@ -1746,11 +1854,29 @@ export class RegistrationService {
               vehicleId: id,
               driverId: data.driverId,
               transportLineId: data.transportLineId || existing.assignments?.[0]?.transportLineId || null,
-              assignedByUserId: actorUser.id,
+              assignedBy: actorUser.id,
               isActive: true,
             },
           });
         }
+      }
+
+      if (Array.isArray(data.documents) && data.documents.length > 0) {
+        await saveInlineDocuments(data.documents, {
+          actorUserId: actorUser.id,
+          vehicleId: id,
+          db: tx,
+        });
+        newValues.documentsUpdated = data.documents.map((d) => `${d.category}:${d.status || 'VALIDE'}`);
+      }
+      if (data.resubmit) {
+        await resubmitValidationRequestIfRequested(tx, {
+          entityType: 'VEHICLE_ENROLMENT',
+          targetEntityId: id,
+          actorUserId: actorUser.id,
+          comment: data.correctionReason,
+        });
+        newValues.resubmitted = true;
       }
 
       return tx.vehicle.update({
@@ -1767,10 +1893,13 @@ export class RegistrationService {
               fileSizeBytes: true,
               fileHashSha256: true,
               category: true,
+              status: true,
+              statusNote: true,
               uploadedByUserId: true,
               personId: true,
               vehicleId: true,
               createdAt: true,
+              updatedAt: true,
             },
           },
           assignments: {

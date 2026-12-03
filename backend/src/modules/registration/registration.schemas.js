@@ -34,13 +34,38 @@ const gpsFields = {
   gpsCapturedAt: z.string().optional().nullable(),
 };
 
-const inlineDocumentSchema = z.object({
+const documentStatusPreprocessor = (val) => {
+  if (val === undefined || val === null || String(val).trim() === '') return undefined;
+  const norm = String(val).trim().toUpperCase().replace(/[\s\-]+/g, '_');
+  if (norm === 'VALID') return 'VALIDE';
+  if (norm === 'INVALIDE' || norm === 'INVALID') return 'NON_VALIDE';
+  if (norm === 'INDISPONIBLE' || norm === 'NON_DISPONIBLE' || norm === 'NOT_AVAILABLE') {
+    return 'PAS_DISPONIBLE';
+  }
+  return norm;
+};
+
+export const inlineDocumentSchema = z.object({
   category: z.string(),
-  originalName: z.string().optional(),
-  mimeType: z.string().optional(),
-  base64Data: z.string(),
+  status: z.preprocess(documentStatusPreprocessor, z.enum(['VALIDE', 'NON_VALIDE', 'PAS_DISPONIBLE'])).optional(),
+  statusNote: z.string().max(500).optional().nullable(),
+  originalName: z.string().optional().nullable(),
+  mimeType: z.string().optional().nullable(),
+  base64Data: z.string().optional().nullable(),
   fileHashSha256: z.string().optional().nullable(),
+  clearPhoto: z.boolean().optional(),
 });
+
+function hasNonValidOrUnavailableCategory(documents, categories) {
+  if (!Array.isArray(documents)) return false;
+  return documents.some((doc) => {
+    if (!doc || !doc.category) return false;
+    const cat = String(doc.category).trim().toUpperCase();
+    if (!categories.includes(cat)) return false;
+    const status = documentStatusPreprocessor(doc.status) || 'VALIDE';
+    return status === 'NON_VALIDE' || status === 'PAS_DISPONIBLE';
+  });
+}
 
 export const registerDriverSchema = z
   .object({
@@ -76,25 +101,46 @@ export const registerDriverSchema = z
     communeId: z.string().optional().nullable(),
     commune: z.string().optional().nullable(),
 
-    drivingLicenseNumber: z.string().min(4, 'Le numéro de permis de conduire est obligatoire.'),
+    drivingLicenseNumber: z.string().optional().nullable(),
     licenseCategory: z.enum(['A', 'B', 'C', 'C1', 'D', 'E']).default('B'),
     transportSector: z.string().max(80).optional().nullable(),
-    licenseExpirationDate: z.string({
-      required_error: 'La date d expiration du permis est obligatoire.',
-    }),
+    licenseExpirationDate: z.string().optional().nullable(),
     unionId: z.string().uuid('Syndicat invalide.').optional().nullable(),
     documents: z.array(inlineDocumentSchema).optional(),
     ...gpsFields,
   })
-  .refine(
-    (data) =>
-      !data.emergencyContactPhone ||
-      normalizeGuineanPhone(data.emergencyContactPhone) !== normalizeGuineanPhone(data.phoneNumber),
-    {
-      message: "Le numéro d'urgence doit être différent du numéro de téléphone principal du chauffeur.",
-      path: ['emergencyContactPhone'],
+  .superRefine((data, ctx) => {
+    const licenseExempt = hasNonValidOrUnavailableCategory(data.documents, [
+      'PERMIS_CONDUIRE',
+      'PERMIS_CONDUIRE_RECTO',
+      'PERMIS_CONDUIRE_VERSO',
+    ]);
+    const cleanLicense = String(data.drivingLicenseNumber || '').trim();
+    if (!licenseExempt && cleanLicense.length < 4) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        message: 'Le numéro de permis de conduire est obligatoire.',
+        path: ['drivingLicenseNumber'],
+      });
     }
-  );
+    if (!licenseExempt && (!data.licenseExpirationDate || !String(data.licenseExpirationDate).trim())) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        message: 'La date d expiration du permis est obligatoire.',
+        path: ['licenseExpirationDate'],
+      });
+    }
+    if (
+      data.emergencyContactPhone &&
+      normalizeGuineanPhone(data.emergencyContactPhone) === normalizeGuineanPhone(data.phoneNumber)
+    ) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        message: "Le numéro d'urgence doit être différent du numéro de téléphone principal du chauffeur.",
+        path: ['emergencyContactPhone'],
+      });
+    }
+  });
 
 export const registerOwnerSchema = z.object({
   firstName: z.string().min(2, 'Le prénom doit contenir au moins 2 caractères.'),
@@ -145,6 +191,8 @@ export const updateDriverSchema = z.object({
   emergencyContactRelation: z.string().max(80).optional().nullable(),
   address: z.string().optional().nullable(),
   correctionReason: z.string().max(500).optional().nullable(),
+  documents: z.array(inlineDocumentSchema).optional(),
+  resubmit: z.boolean().optional(),
 });
 
 export const updateOwnerSchema = z.object({
@@ -164,6 +212,8 @@ export const updateOwnerSchema = z.object({
   taxNumber: z.string().optional().nullable(),
   address: z.string().optional().nullable(),
   correctionReason: z.string().max(500).optional().nullable(),
+  documents: z.array(inlineDocumentSchema).optional(),
+  resubmit: z.boolean().optional(),
 });
 
 export const updateVehicleSchema = z.object({
@@ -197,49 +247,63 @@ export const updateVehicleSchema = z.object({
   communeId: z.string().optional().nullable(),
   commune: z.string().optional().nullable(),
   correctionReason: z.string().max(500).optional().nullable(),
+  documents: z.array(inlineDocumentSchema).optional(),
+  resubmit: z.boolean().optional(),
 });
 
-export const registerVehicleSchema = z.object({
-  ownerId: z.string().uuid('Le propriétaire est obligatoire.'),
-  plateNumber: z.string().min(4, 'Le numéro d immatriculation est obligatoire.'),
-  registrationCardNumber: z.string().min(4, 'Le numéro de carte grise est obligatoire.'),
-  chassisVin: z
-    .string({ required_error: 'Le numéro de châssis (VIN) est obligatoire.' })
-    .transform((v) => String(v || '').trim().toUpperCase())
-    .refine((v) => !/\s/.test(v), 'Le numéro de châssis (VIN) ne doit pas contenir d\'espaces.')
-    .refine((v) => v.length === 17, 'Le numéro de châssis (VIN) doit contenir exactement 17 caractères.')
-    .refine((v) => !/[IOQ]/.test(v), 'Le numéro de châssis (VIN) ne peut pas contenir les lettres I, O ou Q.')
-    .refine(
-      (v) => VIN_REGEX.test(v),
-      'Le numéro de châssis (VIN) doit contenir exactement 17 caractères alphanumériques majuscules (hors I, O, Q).'
-    ),
-  atrNumber: z
-    .string({ required_error: 'Le numéro ATR est obligatoire.' })
-    .trim()
-    .min(3, 'Le numéro ATR est obligatoire (minimum 3 caractères).')
-    .max(80, 'Numéro ATR trop long.')
-    .transform((v) => v.trim().toUpperCase()),
-  aotucLicenseNumber: z
-    .string()
-    .optional()
-    .nullable()
-    .transform((v) => (v && v.trim() ? v.trim() : null))
-    .refine(
-      (v) => v === null,
-      'Le numéro de licence AOTUC est généré automatiquement après validation et ne doit pas être saisi manuellement.'
-    ),
-  vehicleType: z.enum(['TAXI_COLLECTIF', 'MAGBANA_MINIBUS', 'BUS_URBAIN', 'MOTOTAXI', 'CAMION', 'AUTRE']),
-  make: z.string().min(2, 'La marque du véhicule est obligatoire.'),
-  model: z.string().min(1, 'Le modèle du véhicule est obligatoire.'),
-  year: z.coerce.number().int().min(1970).max(2030).optional().nullable(),
-  seatingCapacity: z.coerce.number().int().min(1).max(120).optional().nullable(),
-  driverId: z.string().uuid().optional().nullable(),
-  transportLineId: z.string().uuid().optional().nullable(),
-  communeId: z.string().optional().nullable(),
-  commune: z.string().optional().nullable(),
-  inspectionCertificateNumber: z.string().optional().nullable(),
-  inspectionCenter: z.string().optional().nullable(),
-  inspectionExpirationDate: z.string().optional().nullable(),
-  documents: z.array(inlineDocumentSchema).optional(),
-  ...gpsFields,
-});
+export const registerVehicleSchema = z
+  .object({
+    ownerId: z.string().uuid('Le propriétaire est obligatoire.'),
+    plateNumber: z.string().min(4, 'Le numéro d immatriculation est obligatoire.'),
+    registrationCardNumber: z.string().optional().nullable(),
+    chassisVin: z
+      .string({ required_error: 'Le numéro de châssis (VIN) est obligatoire.' })
+      .transform((v) => String(v || '').trim().toUpperCase())
+      .refine((v) => !/\s/.test(v), 'Le numéro de châssis (VIN) ne doit pas contenir d\'espaces.')
+      .refine((v) => v.length === 17, 'Le numéro de châssis (VIN) doit contenir exactement 17 caractères.')
+      .refine((v) => !/[IOQ]/.test(v), 'Le numéro de châssis (VIN) ne peut pas contenir les lettres I, O ou Q.')
+      .refine(
+        (v) => VIN_REGEX.test(v),
+        'Le numéro de châssis (VIN) doit contenir exactement 17 caractères alphanumériques majuscules (hors I, O, Q).'
+      ),
+    atrNumber: z
+      .string({ required_error: 'Le numéro ATR est obligatoire.' })
+      .trim()
+      .min(3, 'Le numéro ATR est obligatoire (minimum 3 caractères).')
+      .max(80, 'Numéro ATR trop long.')
+      .transform((v) => v.trim().toUpperCase()),
+    aotucLicenseNumber: z
+      .string()
+      .optional()
+      .nullable()
+      .transform((v) => (v && v.trim() ? v.trim() : null))
+      .refine(
+        (v) => v === null,
+        'Le numéro de licence AOTUC est généré automatiquement après validation et ne doit pas être saisi manuellement.'
+      ),
+    vehicleType: z.enum(['TAXI_COLLECTIF', 'MAGBANA_MINIBUS', 'BUS_URBAIN', 'MOTOTAXI', 'CAMION', 'AUTRE']),
+    make: z.string().min(2, 'La marque du véhicule est obligatoire.'),
+    model: z.string().min(1, 'Le modèle du véhicule est obligatoire.'),
+    year: z.coerce.number().int().min(1970).max(2030).optional().nullable(),
+    seatingCapacity: z.coerce.number().int().min(1).max(120).optional().nullable(),
+    driverId: z.string().uuid().optional().nullable(),
+    transportLineId: z.string().uuid().optional().nullable(),
+    communeId: z.string().optional().nullable(),
+    commune: z.string().optional().nullable(),
+    inspectionCertificateNumber: z.string().optional().nullable(),
+    inspectionCenter: z.string().optional().nullable(),
+    inspectionExpirationDate: z.string().optional().nullable(),
+    documents: z.array(inlineDocumentSchema).optional(),
+    ...gpsFields,
+  })
+  .superRefine((data, ctx) => {
+    const cgExempt = hasNonValidOrUnavailableCategory(data.documents, ['CARTE_GRISE']);
+    const cleanCard = String(data.registrationCardNumber || '').trim();
+    if (!cgExempt && cleanCard.length < 4) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        message: 'Le numéro de carte grise est obligatoire.',
+        path: ['registrationCardNumber'],
+      });
+    }
+  });

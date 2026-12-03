@@ -2,25 +2,22 @@ import { AppError } from '../../middlewares/errorHandler.js';
 
 /**
  * Multi-Level Validation State Machine Definition (Module 4)
- * Strict, deterministic transition table enforcing Guinea AOTUC administrative hierarchy
- * and rigorous separation of duties.
- * 
- * Revised Workflow:
- * - Level 1 (Agent de Terrain): Registers and SUBMITs draft applications to Level 2.
- * - Level 2 (Chef des Agents / Chef de Service Territorial):
- *   Responsible for reviewing, approving (APPROVE_FINAL), returning (RETURN_FOR_CORRECTION),
- *   or rejecting (REJECT) chauffeur and vehicle dossiers.
- *   Strictly scoped to assigned commune. Self-approval is forbidden.
- * - Directeur Général (L3):
- *   Under the revised workflow, the Director is no longer the validation level for chauffeur
- *   and vehicle dossiers. Director cannot perform chauffeur/vehicle validations.
- * - Super Administrateur (DSI) & IT:
- *   Excluded from all business validation transitions.
- * - Anti-Fraud: Self-approval is strictly forbidden (cannot approve own submission).
+ * Strict, deterministic transition table enforcing Guinea AOTUC administrative hierarchy:
+ *   AGENT_TERRAIN (L1) -> CHEF_SERVICE (L2) -> DIRECTOR (L3)
+ *
+ * - Level 1 (Agent de Terrain): Registers and SUBMITs draft/corrected dossiers to Level 2.
+ * - Level 2 (Chef des Agents / Chef de Service Territorial, scoped to commune):
+ *   Reviews dossiers submitted by AGENT_TERRAIN (or returned), validates and forwards to DIRECTOR
+ *   (FORWARD_TO_L3 -> EN_ATTENTE_NIVEAU3), returns for correction (RETURN_FOR_CORRECTION),
+ *   or rejects with mandatory reason (REJECT). Self-review is strictly forbidden.
+ * - Level 3 (Directeur Général):
+ *   Receives dossiers forwarded by CHEF_SERVICE (EN_ATTENTE_NIVEAU3), executes final approval
+ *   (APPROVE_FINAL -> VALIDE, activating Driver/Vehicle), returns for correction, or rejects
+ *   with mandatory reason. Cannot bypass CHEF_SERVICE (cannot act directly on SOUMIS_NIVEAU2).
  */
 
 export const VALID_TRANSITIONS = [
-  // 1. Level 1: Agent Submits Draft or Corrected File to Chef des Agents (Level 2)
+  // 1. Level 1 / Correction Resubmission: Agent Submits Draft or Corrected File to Chef des Agents (Level 2)
   {
     action: 'SUBMIT',
     from: ['BROUILLON', 'RETOURNE_POUR_CORRECTION'],
@@ -30,37 +27,7 @@ export const VALID_TRANSITIONS = [
     requireComment: false,
     disallowSelfReview: false,
   },
-  // 2. Chef des Agents (Level 2): Final Approval for Chauffeurs & Véhicules
-  {
-    action: 'APPROVE_FINAL',
-    from: ['SOUMIS_NIVEAU2', 'EN_ATTENTE_NIVEAU3'],
-    to: 'VALIDE',
-    targetLevel: 2,
-    allowedRoles: ['CHEF_SERVICE'],
-    requireComment: false,
-    disallowSelfReview: true,
-  },
-  // 3. Chef des Agents (Level 2): Rejection with Mandatory Reason
-  {
-    action: 'REJECT',
-    from: ['SOUMIS_NIVEAU2', 'EN_ATTENTE_NIVEAU3'],
-    to: 'REJETE',
-    targetLevel: 2,
-    allowedRoles: ['CHEF_SERVICE'],
-    requireComment: true,
-    disallowSelfReview: true,
-  },
-  // 4. Chef des Agents (Level 2): Return to Agent for Document/Data Correction
-  {
-    action: 'RETURN_FOR_CORRECTION',
-    from: ['SOUMIS_NIVEAU2', 'EN_ATTENTE_NIVEAU3'],
-    to: 'RETOURNE_POUR_CORRECTION',
-    targetLevel: 1,
-    allowedRoles: ['CHEF_SERVICE'],
-    requireComment: true,
-    disallowSelfReview: true,
-  },
-  // 5. Legacy/Optional: Forward to L3 (Only for non-driver/vehicle or special escalation)
+  // 2. Level 2 (Chef des Agents): Validate L2 and Forward to Directeur Général (Level 3)
   {
     action: 'FORWARD_TO_L3',
     from: ['SOUMIS_NIVEAU2'],
@@ -68,6 +35,56 @@ export const VALID_TRANSITIONS = [
     targetLevel: 3,
     allowedRoles: ['CHEF_SERVICE'],
     requireComment: false,
+    disallowSelfReview: true,
+  },
+  // 3. Level 3 (Directeur Général): Final Approval of L2-Validated Dossier
+  {
+    action: 'APPROVE_FINAL',
+    from: ['EN_ATTENTE_NIVEAU3'],
+    to: 'VALIDE',
+    targetLevel: 3,
+    allowedRoles: ['DIRECTOR'],
+    requireComment: false,
+    disallowSelfReview: true,
+  },
+  // 4a. Level 2 (Chef des Agents): Reject with Mandatory Reason
+  {
+    action: 'REJECT',
+    from: ['SOUMIS_NIVEAU2'],
+    to: 'REJETE',
+    targetLevel: 2,
+    allowedRoles: ['CHEF_SERVICE'],
+    requireComment: true,
+    disallowSelfReview: true,
+  },
+  // 4b. Level 3 (Directeur Général): Final Reject with Mandatory Reason
+  {
+    action: 'REJECT',
+    from: ['EN_ATTENTE_NIVEAU3'],
+    to: 'REJETE',
+    targetLevel: 3,
+    allowedRoles: ['DIRECTOR'],
+    requireComment: true,
+    disallowSelfReview: true,
+  },
+  // 5a. Level 2 (Chef des Agents): Return to Agent for Document/Data Correction
+  {
+    action: 'RETURN_FOR_CORRECTION',
+    from: ['SOUMIS_NIVEAU2'],
+    to: 'RETOURNE_POUR_CORRECTION',
+    targetLevel: 1,
+    allowedRoles: ['CHEF_SERVICE'],
+    requireComment: true,
+    disallowSelfReview: true,
+  },
+  // 5b. Level 3 (Directeur Général): Return to Agent for Correction
+  {
+    action: 'RETURN_FOR_CORRECTION',
+    from: ['EN_ATTENTE_NIVEAU3'],
+    to: 'RETOURNE_POUR_CORRECTION',
+    targetLevel: 1,
+    allowedRoles: ['DIRECTOR'],
+    requireComment: true,
     disallowSelfReview: true,
   },
 ];
@@ -85,27 +102,35 @@ export class ValidationStateMachine {
     requestCommuneId,
     entityType = 'DRIVER_ENROLMENT',
   }) {
-    const isChauffeurOrVehicle =
-      entityType === 'DRIVER_ENROLMENT' || entityType === 'VEHICLE_ENROLMENT';
+    const userRoles = reviewerUser?.roles || [];
 
-    // 1. Explicitly check if Director attempts chauffeur/vehicle validation
-    const userRoles = reviewerUser.roles || [];
-    const isDirector = userRoles.includes('DIRECTOR');
-
-    if (isDirector && isChauffeurOrVehicle && ['APPROVE_FINAL', 'REJECT', 'RETURN_FOR_CORRECTION', 'FORWARD_TO_L3'].includes(action)) {
-      throw new AppError(
-        'La validation des dossiers chauffeurs et véhicules est attribuée exclusivement au Chef des Agents. Le Directeur Général n est plus habilité à valider ces dossiers.',
-        403,
-        'FORBIDDEN_DIRECTOR_VALIDATION'
-      );
+    if (currentStatus === 'SOUMIS_NIVEAU2') {
+      if (action === 'APPROVE_FINAL' && userRoles.includes('CHEF_SERVICE') && !userRoles.includes('DIRECTOR')) {
+        throw new AppError(
+          'Habilitation Niveau 2 : le Chef des Agents doit utiliser FORWARD_TO_L3 pour transmettre le dossier validé au Directeur Général (Niveau 3).',
+          403,
+          'FORBIDDEN_L3_FINAL_APPROVAL'
+        );
+      }
+      if (
+        ['APPROVE_FINAL', 'REJECT', 'RETURN_FOR_CORRECTION'].includes(action) &&
+        userRoles.includes('DIRECTOR') &&
+        !userRoles.includes('CHEF_SERVICE')
+      ) {
+        throw new AppError(
+          'Circuit hiérarchique requis : ce dossier doit d abord être examiné et transmis au Niveau 3 par le Chef des Agents (CHEF_SERVICE).',
+          403,
+          'LEVEL_SKIPPING_FORBIDDEN'
+        );
+      }
     }
 
-    // 2. Find matching transition rule
-    const rule = VALID_TRANSITIONS.find(
+    // 1. Find candidate transition rule matching action + currentStatus
+    const matchingRules = VALID_TRANSITIONS.filter(
       (t) => t.action === action && t.from.includes(currentStatus)
     );
 
-    if (!rule) {
+    if (matchingRules.length === 0) {
       throw new AppError(
         `Transition impossible : l action "${action}" n est pas autorisée depuis l état actuel "${currentStatus}".`,
         400,
@@ -113,17 +138,21 @@ export class ValidationStateMachine {
       );
     }
 
-    // 3. Enforce Strict Role Authority (Must be in allowedRoles)
-    const hasRole = userRoles.some((r) => rule.allowedRoles.includes(r));
-    if (!hasRole) {
+    // 2. Enforce Strict Role Authority (Must match role authorized at that level)
+    const rule = matchingRules.find((candidate) =>
+      userRoles.some((r) => candidate.allowedRoles.includes(r))
+    );
+
+    if (!rule) {
+      const expectedRoles = [...new Set(matchingRules.flatMap((r) => r.allowedRoles))];
       throw new AppError(
-        `Permissions insuffisantes : votre rôle (${userRoles.join(', ')}) ne vous permet pas d exécuter l action "${action}". Seul le Chef des Agents peut valider ce dossier.`,
+        `Permissions insuffisantes : votre rôle (${userRoles.join(', ')}) ne vous permet pas d exécuter l action "${action}" à l étape "${currentStatus}" (rôle requis : ${expectedRoles.join(' ou ')}).`,
         403,
         'FORBIDDEN_VALIDATION_ROLE'
       );
     }
 
-    // 4. Enforce Self-Approval Prohibition
+    // 3. Enforce Self-Approval Prohibition
     if (rule.disallowSelfReview && reviewerUser.id === submitterId) {
       throw new AppError(
         'Conflit d intérêt : vous ne pouvez pas approuver, rejeter ou traiter un dossier que vous avez vous-même soumis.',
@@ -132,7 +161,7 @@ export class ValidationStateMachine {
       );
     }
 
-    // 5. Enforce Mandatory Comment for Rejection / Return
+    // 4. Enforce Mandatory Comment for Rejection / Return
     if (rule.requireComment) {
       if (!comment || comment.trim().length < 5) {
         throw new AppError(
@@ -143,9 +172,18 @@ export class ValidationStateMachine {
       }
     }
 
-    // 6. Enforce Territorial Scope for Chef des Agents (CHEF_SERVICE)
-    if (userRoles.includes('CHEF_SERVICE')) {
-      if (reviewerUser.communeId && requestCommuneId && reviewerUser.communeId !== requestCommuneId) {
+    // 5. Enforce Strict Territorial Scope for Chef des Agents (CHEF_SERVICE) — Fail Closed
+    const isGlobalAuthority =
+      userRoles.includes('DIRECTOR') || userRoles.includes('SUPER_ADMIN');
+    if (userRoles.includes('CHEF_SERVICE') && !isGlobalAuthority) {
+      if (!reviewerUser.communeId) {
+        throw new AppError(
+          'Accès refusé. Votre compte Chef des Agents doit être rattaché à une commune pour valider des dossiers.',
+          403,
+          'FORBIDDEN_COMMUNE_SCOPE'
+        );
+      }
+      if (!requestCommuneId || reviewerUser.communeId !== requestCommuneId) {
         throw new AppError(
           'Accès refusé. Vous ne pouvez valider que les dossiers rattachés à votre commune.',
           403,

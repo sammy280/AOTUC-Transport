@@ -79,6 +79,7 @@ export const FieldOperationsView: React.FC<FieldOperationsViewProps> = ({ curren
     latitude: '' as string | number,
     longitude: '' as string | number,
     assignedUserId: '',
+    contributorUserIds: [] as string[],
     startDate: new Date().toISOString().slice(0, 10),
     endDate: new Date(Date.now() + 7 * 86400000).toISOString().slice(0, 10),
     targetPeople: 50,
@@ -217,6 +218,16 @@ export const FieldOperationsView: React.FC<FieldOperationsViewProps> = ({ curren
     e.preventDefault();
     try {
       const token = getStoredAuthToken();
+      const teamMembers: Array<{ userId: string; roleInMission: 'LEAD' | 'CONTRIBUTOR' }> = [];
+      if (createForm.assignedUserId) {
+        teamMembers.push({ userId: createForm.assignedUserId, roleInMission: 'LEAD' });
+      }
+      for (const uid of createForm.contributorUserIds) {
+        if (uid && uid !== createForm.assignedUserId) {
+          teamMembers.push({ userId: uid, roleInMission: 'CONTRIBUTOR' });
+        }
+      }
+
       const payload = {
         ...createForm,
         latitude: createForm.latitude ? Number(createForm.latitude) : undefined,
@@ -224,7 +235,9 @@ export const FieldOperationsView: React.FC<FieldOperationsViewProps> = ({ curren
         targetPeople: Number(createForm.targetPeople),
         targetVehicles: Number(createForm.targetVehicles),
         assignedUserId: createForm.assignedUserId || undefined,
+        assignedAgents: teamMembers.length > 0 ? teamMembers : undefined,
       };
+      delete (payload as any).contributorUserIds;
 
       const res = await fetch(buildApiUrl('/api/v1/field-operations/assignments'), {
         method: 'POST',
@@ -248,6 +261,7 @@ export const FieldOperationsView: React.FC<FieldOperationsViewProps> = ({ curren
         latitude: '',
         longitude: '',
         assignedUserId: '',
+        contributorUserIds: [],
         startDate: new Date().toISOString().slice(0, 10),
         endDate: new Date(Date.now() + 7 * 86400000).toISOString().slice(0, 10),
         targetPeople: 50,
@@ -364,6 +378,12 @@ export const FieldOperationsView: React.FC<FieldOperationsViewProps> = ({ curren
 
   const getStatusBadge = (status: FieldAssignmentStatus) => {
     switch (status) {
+      case 'DRAFT':
+        return (
+          <span className="inline-flex items-center px-2 py-0.5 rounded-full text-[11px] font-semibold bg-slate-100 text-slate-600 dark:bg-slate-800 dark:text-slate-300 border border-slate-300 dark:border-slate-700">
+            <Clock className="w-3 h-3 mr-1 text-slate-400" /> Brouillon
+          </span>
+        );
       case 'PLANNED':
         return (
           <span className="inline-flex items-center px-2 py-0.5 rounded-full text-[11px] font-semibold bg-slate-100 text-slate-700 dark:bg-slate-800 dark:text-slate-300 border border-slate-300 dark:border-slate-700">
@@ -382,16 +402,42 @@ export const FieldOperationsView: React.FC<FieldOperationsViewProps> = ({ curren
             <Compass className="w-3 h-3 mr-1 text-amber-600 animate-spin" /> En cours
           </span>
         );
+      case 'AWAITING_REPORT':
+        return (
+          <span className="inline-flex items-center px-2 py-0.5 rounded-full text-[11px] font-semibold bg-purple-50 text-purple-700 dark:bg-purple-950/60 dark:text-purple-300 border border-purple-200 dark:border-purple-800">
+            <FileText className="w-3 h-3 mr-1 text-purple-600" /> En attente de rapport
+          </span>
+        );
+      case 'SUBMITTED':
+        return (
+          <span className="inline-flex items-center px-2 py-0.5 rounded-full text-[11px] font-semibold bg-indigo-50 text-indigo-700 dark:bg-indigo-950/60 dark:text-indigo-300 border border-indigo-200 dark:border-indigo-800">
+            <FileText className="w-3 h-3 mr-1 text-indigo-600" /> Rapport soumis
+          </span>
+        );
+      case 'CHANGES_REQUESTED':
+        return (
+          <span className="inline-flex items-center px-2 py-0.5 rounded-full text-[11px] font-semibold bg-orange-50 text-orange-700 dark:bg-orange-950/60 dark:text-orange-300 border border-orange-200 dark:border-orange-800">
+            <AlertTriangle className="w-3 h-3 mr-1 text-orange-600" /> Corrections requises
+          </span>
+        );
+      case 'APPROVED':
       case 'COMPLETED':
         return (
           <span className="inline-flex items-center px-2 py-0.5 rounded-full text-[11px] font-semibold bg-emerald-50 text-emerald-700 dark:bg-emerald-950/60 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800">
-            <CheckCircle2 className="w-3 h-3 mr-1 text-emerald-600" /> Terminée
+            <CheckCircle2 className="w-3 h-3 mr-1 text-emerald-600" /> {status === 'APPROVED' ? 'Approuvée' : 'Terminée'}
           </span>
         );
+      case 'REJECTED':
       case 'CANCELLED':
         return (
           <span className="inline-flex items-center px-2 py-0.5 rounded-full text-[11px] font-semibold bg-rose-50 text-rose-700 dark:bg-rose-950/60 dark:text-rose-300 border border-rose-200 dark:border-rose-800">
-            <AlertTriangle className="w-3 h-3 mr-1 text-rose-600" /> Annulée
+            <AlertTriangle className="w-3 h-3 mr-1 text-rose-600" /> {status === 'REJECTED' ? 'Rejetée' : 'Annulée'}
+          </span>
+        );
+      default:
+        return (
+          <span className="inline-flex items-center px-2 py-0.5 rounded-full text-[11px] font-semibold bg-slate-100 text-slate-700 border border-slate-300">
+            {status}
           </span>
         );
     }
@@ -710,10 +756,16 @@ export const FieldOperationsView: React.FC<FieldOperationsViewProps> = ({ curren
             className="px-2.5 py-1.5 text-xs rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-800 dark:text-slate-200"
           >
             <option value="ALL">Tous les statuts</option>
+            <option value="DRAFT">Brouillon</option>
             <option value="PLANNED">Planifiée</option>
             <option value="ASSIGNED">Assignée</option>
             <option value="IN_PROGRESS">En cours</option>
+            <option value="AWAITING_REPORT">En attente de rapport</option>
+            <option value="SUBMITTED">Rapport soumis</option>
+            <option value="CHANGES_REQUESTED">Corrections requises</option>
+            <option value="APPROVED">Approuvée</option>
             <option value="COMPLETED">Terminée</option>
+            <option value="REJECTED">Rejetée</option>
             <option value="CANCELLED">Annulée</option>
           </select>
         </div>
@@ -1090,7 +1142,7 @@ export const FieldOperationsView: React.FC<FieldOperationsViewProps> = ({ curren
               {/* Searchable Field Agent Selection */}
               <div>
                 <AgentSearchSelect
-                  label="Agent de terrain désigné"
+                  label="Agent Principal (Chef d'équipe / Lead)"
                   value={createForm.assignedUserId}
                   onChange={(agentId) => setCreateForm({ ...createForm, assignedUserId: agentId })}
                   agents={fieldAgents}
@@ -1101,9 +1153,51 @@ export const FieldOperationsView: React.FC<FieldOperationsViewProps> = ({ curren
                   allowEmpty={true}
                   emptyLabel="Assigner plus tard (Mission Planifiée)"
                   placeholder="Rechercher par nom, matricule, commune..."
-                  helperText="Sélectionnez l'agent de terrain accrédité parmi les comptes AGENT_TERRAIN actifs."
+                  helperText="Sélectionnez le chef de mission parmi les comptes AGENT_TERRAIN actifs."
                 />
               </div>
+
+              {/* Additional Contributors (Multi-agent brigade) */}
+              {fieldAgents.length > 0 && (
+                <div>
+                  <label className="block font-medium text-slate-700 dark:text-slate-300 mb-1">
+                    Agents contributeurs supplémentaires (optionnel)
+                  </label>
+                  <div className="max-h-28 overflow-y-auto rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800/50 p-2 grid grid-cols-1 sm:grid-cols-2 gap-1.5">
+                    {fieldAgents
+                      .filter(
+                        (a) =>
+                          a.id !== createForm.assignedUserId &&
+                          (!createForm.communeId || !a.communeId || a.communeId === createForm.communeId)
+                      )
+                      .map((agent) => {
+                        const checked = createForm.contributorUserIds.includes(agent.id);
+                        return (
+                          <label
+                            key={agent.id}
+                            className="flex items-center space-x-2 text-[11px] text-slate-700 dark:text-slate-200 cursor-pointer hover:bg-white dark:hover:bg-slate-800 px-1.5 py-1 rounded"
+                          >
+                            <input
+                              type="checkbox"
+                              checked={checked}
+                              onChange={(e) => {
+                                const next = e.target.checked
+                                  ? [...createForm.contributorUserIds, agent.id]
+                                  : createForm.contributorUserIds.filter((id) => id !== agent.id);
+                                setCreateForm({ ...createForm, contributorUserIds: next });
+                              }}
+                              className="rounded border-slate-300 text-emerald-600 focus:ring-emerald-500"
+                            />
+                            <span className="truncate">
+                              {agent.firstName} {agent.lastName}
+                              {agent.commune?.name ? ` (${agent.commune.name})` : ''}
+                            </span>
+                          </label>
+                        );
+                      })}
+                  </div>
+                </div>
+              )}
 
               {/* Dates */}
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
@@ -1325,10 +1419,16 @@ export const FieldOperationsView: React.FC<FieldOperationsViewProps> = ({ curren
                   onChange={(e) => setStatusForm({ ...statusForm, status: e.target.value as FieldAssignmentStatus })}
                   className="w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-900 dark:text-slate-100"
                 >
+                  <option value="DRAFT">Brouillon</option>
                   <option value="PLANNED">Planifiée</option>
                   <option value="ASSIGNED">Assignée</option>
                   <option value="IN_PROGRESS">En cours</option>
+                  <option value="AWAITING_REPORT">En attente de rapport</option>
+                  <option value="SUBMITTED">Rapport soumis</option>
+                  <option value="CHANGES_REQUESTED">Corrections requises</option>
+                  <option value="APPROVED">Approuvée</option>
                   <option value="COMPLETED">Terminée</option>
+                  <option value="REJECTED">Rejetée</option>
                   <option value="CANCELLED">Annulée</option>
                 </select>
               </div>

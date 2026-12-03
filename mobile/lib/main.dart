@@ -5,6 +5,7 @@ import 'core/auth/auth_service.dart';
 import 'features/auth/views/login_view.dart';
 import 'features/enrolment/views/enrolment_form_view.dart';
 import 'features/inspector/views/qr_scanner_view.dart';
+import 'features/missions/views/missions_view.dart';
 import 'features/sync/views/sync_management_view.dart';
 
 void main() {
@@ -87,9 +88,11 @@ class _MainNavigationScreenState extends State<MainNavigationScreen> {
   Widget build(BuildContext context) {
     final user = widget.authService.currentUser!;
     final canEnrol = user.canRegisterFieldRecords;
+    final canMissions = user.canAccessFieldMissions;
 
     final screens = <Widget>[
       QrScannerView(authService: widget.authService),
+      if (canMissions) MissionsView(authService: widget.authService),
       if (canEnrol) EnrolmentFormView(authService: widget.authService),
       if (canEnrol) SyncManagementView(authService: widget.authService),
       _AgentProfileView(authService: widget.authService),
@@ -100,6 +103,11 @@ class _MainNavigationScreenState extends State<MainNavigationScreen> {
         icon: Icon(Icons.qr_code_scanner),
         label: 'Contrôle Routier',
       ),
+      if (canMissions)
+        const NavigationDestination(
+          icon: Icon(Icons.assignment_turned_in_outlined),
+          label: 'Missions',
+        ),
       if (canEnrol)
         const NavigationDestination(
           icon: Icon(Icons.person_add_alt_1),

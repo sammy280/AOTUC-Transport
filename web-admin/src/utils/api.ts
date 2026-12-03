@@ -374,3 +374,43 @@ export async function fetchAuthenticatedMediaUrl(
     revoke: () => URL.revokeObjectURL(objectUrl),
   };
 }
+
+export interface EncodedPhotoPayload {
+  originalName: string;
+  mimeType: string;
+  base64Data: string;
+  previewUrl: string;
+  sizeBytes: number;
+}
+
+/**
+ * Encodes selected browser image files to base64 payloads compatible with backend field/document APIs.
+ */
+export async function readFilesAsEncodedPhotos(
+  files: FileList | File[],
+  maxFiles = 8
+): Promise<EncodedPhotoPayload[]> {
+  const list = Array.from(files || []).slice(0, maxFiles);
+  const results: EncodedPhotoPayload[] = [];
+
+  for (const file of list) {
+    if (!file.type.startsWith('image/')) continue;
+    const dataUrl = await new Promise<string>((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onload = () => resolve(String(reader.result || ''));
+      reader.onerror = () => reject(new Error(`Impossible de lire ${file.name}`));
+      reader.readAsDataURL(file);
+    });
+    const parts = dataUrl.split(',');
+    if (parts.length < 2 || !parts[1]) continue;
+    results.push({
+      originalName: file.name || 'photo_terrain.jpg',
+      mimeType: file.type || 'image/jpeg',
+      base64Data: parts[1],
+      previewUrl: dataUrl,
+      sizeBytes: file.size,
+    });
+  }
+
+  return results;
+}

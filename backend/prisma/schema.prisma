@@ -525,15 +525,23 @@ enum DocumentCategory {
   AUTRE
 }
 
+enum DocumentStatus {
+  VALIDE
+  NON_VALIDE
+  PAS_DISPONIBLE
+}
+
 model Document {
   id             String           @id @default(uuid())
-  fileName       String           @map("file_name") // Safe server filename (UUID based)
-  originalName   String           @map("original_name")
-  mimeType       String           @map("mime_type")
-  fileSizeBytes  Int              @map("file_size_bytes")
-  storagePath    String           @map("storage_path") // Path outside public web root
-  fileHashSha256 String           @map("file_hash_sha256") // Integrity hash
+  fileName       String?          @map("file_name") // Safe server filename (UUID based) — nullable when status is NON_VALIDE / PAS_DISPONIBLE without photo
+  originalName   String?          @map("original_name")
+  mimeType       String?          @map("mime_type")
+  fileSizeBytes  Int?             @map("file_size_bytes")
+  storagePath    String?          @map("storage_path") // Persistent data URI / path — nullable when photo omitted for NON_VALIDE / PAS_DISPONIBLE
+  fileHashSha256 String?          @map("file_hash_sha256") // Integrity hash
   category       DocumentCategory
+  status         DocumentStatus   @default(VALIDE)
+  statusNote     String?          @map("status_note")
 
   uploadedByUserId String @map("uploaded_by_user_id")
   uploadedByUser   User   @relation("UploadedByUser", fields: [uploadedByUserId], references: [id], onDelete: Restrict)
@@ -551,6 +559,7 @@ model Document {
   authority   Authority? @relation("AuthorityDocuments", fields: [authorityId], references: [id], onDelete: SetNull)
 
   createdAt DateTime @default(now()) @map("created_at")
+  updatedAt DateTime @default(now()) @updatedAt @map("updated_at")
 
   @@index([uploadedByUserId])
   @@index([personId])
@@ -558,6 +567,7 @@ model Document {
   @@index([unionId])
   @@index([authorityId])
   @@index([category])
+  @@index([status])
   @@map("documents")
 }
 
@@ -1208,17 +1218,24 @@ model FieldInspection {
 }
 
 model InspectionDocument {
-  id           String          @id @default(uuid())
-  inspectionId String          @map("inspection_id")
-  category     String          // "VEHICLE_PHOTO", "VIOLATION_EVIDENCE", "DOCUMENT_SCAN"
-  fileUrl      String          @map("file_url")
-  fileHash     String?         @map("file_hash")
-  mimeType     String          @map("mime_type")
-  createdAt    DateTime        @default(now()) @map("created_at")
+  id               String           @id @default(uuid())
+  inspectionId     String?          @map("inspection_id")
+  missionReportId  String?          @map("mission_report_id")
+  category         String           // "VEHICLE_PHOTO", "VIOLATION_EVIDENCE", "DOCUMENT_SCAN", "REPORT_EVIDENCE"
+  fileUrl          String?          @map("file_url")
+  storagePath      String?          @map("storage_path")
+  originalName     String?          @map("original_name")
+  fileSizeBytes    Int?             @map("file_size_bytes")
+  uploadedByUserId String?          @map("uploaded_by_user_id")
+  fileHash         String?          @map("file_hash")
+  mimeType         String           @default("image/jpeg") @map("mime_type")
+  createdAt        DateTime         @default(now()) @map("created_at")
 
-  inspection   FieldInspection @relation(fields: [inspectionId], references: [id], onDelete: Cascade)
+  inspection       FieldInspection? @relation(fields: [inspectionId], references: [id], onDelete: Cascade)
+  missionReport    MissionReport?   @relation(fields: [missionReportId], references: [id], onDelete: Cascade)
 
   @@index([inspectionId])
+  @@index([missionReportId])
   @@map("inspection_documents")
 }
 
@@ -1254,6 +1271,7 @@ model MissionReport {
   leadAuthor          User                @relation("LeadAuthorMissionReports", fields: [leadAuthorId], references: [id], onDelete: Restrict)
   reviewedByUser      User?               @relation("ReviewedMissionReports", fields: [reviewedByUserId], references: [id], onDelete: SetNull)
   versions            MissionReportVersion[]
+  documents           InspectionDocument[]
 
   @@index([assignmentId])
   @@index([leadAuthorId])

@@ -11,6 +11,8 @@ class CapturedDocument {
   final String base64Data;
   final int sizeBytes;
   final String? fileHashSha256;
+  final String? status;
+  final String? statusNote;
 
   const CapturedDocument({
     required this.category,
@@ -20,16 +22,55 @@ class CapturedDocument {
     required this.base64Data,
     required this.sizeBytes,
     this.fileHashSha256,
+    this.status,
+    this.statusNote,
   });
 
-  Map<String, dynamic> toJson() => {
-        'category': category,
-        'originalName': originalName,
-        'mimeType': mimeType,
-        'base64Data': base64Data,
+  CapturedDocument copyWith({
+    String? category,
+    String? label,
+    String? originalName,
+    String? mimeType,
+    String? base64Data,
+    int? sizeBytes,
+    String? fileHashSha256,
+    String? status,
+    String? statusNote,
+  }) {
+    return CapturedDocument(
+      category: category ?? this.category,
+      label: label ?? this.label,
+      originalName: originalName ?? this.originalName,
+      mimeType: mimeType ?? this.mimeType,
+      base64Data: base64Data ?? this.base64Data,
+      sizeBytes: sizeBytes ?? this.sizeBytes,
+      fileHashSha256: fileHashSha256 ?? this.fileHashSha256,
+      status: status ?? this.status,
+      statusNote: statusNote ?? this.statusNote,
+    );
+  }
+
+  Map<String, dynamic> toJson({String? overrideCategory, String? overrideStatus, String? overrideStatusNote}) => {
+        'category': overrideCategory ?? category,
+        if ((overrideStatus ?? status) != null) 'status': overrideStatus ?? status,
+        if ((overrideStatusNote ?? statusNote) != null)
+          'statusNote': overrideStatusNote ?? statusNote,
+        if (originalName.isNotEmpty) 'originalName': originalName,
+        if (mimeType.isNotEmpty) 'mimeType': mimeType,
+        if (base64Data.isNotEmpty) 'base64Data': base64Data,
         'sizeBytes': sizeBytes,
         if (fileHashSha256 != null) 'fileHashSha256': fileHashSha256,
       };
+}
+
+class MediaPickerException implements Exception {
+  final String code;
+  final String message;
+
+  const MediaPickerException(this.code, this.message);
+
+  @override
+  String toString() => message;
 }
 
 class GpsLocationResult {
@@ -136,11 +177,40 @@ class MediaAndGpsService {
     return hash.bytes.map((b) => b.toRadixString(16).padLeft(2, '0')).join();
   }
 
-  /// Verifies that a document map has valid non-empty base64 data and matches its SHA-256 hash if present.
+  /// Detects real MIME type & file extension from binary magic bytes (JPEG, PNG, PDF).
+  static String detectMimeTypeFromBytes(List<int> bytes, {String fallbackName = ''}) {
+    if (bytes.length >= 3 && bytes[0] == 0xFF && bytes[1] == 0xD8 && bytes[2] == 0xFF) {
+      return 'image/jpeg';
+    }
+    if (bytes.length >= 4 &&
+        bytes[0] == 0x89 &&
+        bytes[1] == 0x50 &&
+        bytes[2] == 0x4E &&
+        bytes[3] == 0x47) {
+      return 'image/png';
+    }
+    if (bytes.length >= 4 &&
+        bytes[0] == 0x25 &&
+        bytes[1] == 0x50 &&
+        bytes[2] == 0x44 &&
+        bytes[3] == 0x46) {
+      return 'application/pdf';
+    }
+    if (fallbackName.toLowerCase().endsWith('.png')) {
+      return 'image/png';
+    }
+    return 'image/jpeg';
+  }
+
+  /// Verifies that a document map has valid non-empty base64 data (unless NON_VALIDE / PAS_DISPONIBLE metadata-only)
+  /// and matches its SHA-256 hash if present.
   static Future<bool> verifyDocumentIntegrity(Map<String, dynamic> doc) async {
     try {
       final rawB64 = (doc['base64Data'] ?? '').toString().trim();
-      if (rawB64.isEmpty) return false;
+      final status = (doc['status'] ?? '').toString().toUpperCase();
+      if (rawB64.isEmpty) {
+        return status == 'NON_VALIDE' || status == 'PAS_DISPONIBLE';
+      }
       final cleanB64 = rawB64.replaceFirst(RegExp(r'^data:[^;]+;base64,'), '');
       final bytes = base64Decode(cleanB64);
       if (bytes.isEmpty) return false;
@@ -156,7 +226,8 @@ class MediaAndGpsService {
     }
   }
 
-  /// Captures an image from the device camera or selects from storage using `image_picker`.
+  /// Captures an image from the device camera or selects from storage using `image_picker`,
+  /// handling runtime camera permission, PlatformException errors, and Android LostData recovery.
   static Future<CapturedDocument?> pickDocumentImage({
     required String category,
     required String label,
@@ -168,35 +239,51 @@ class MediaAndGpsService {
         label: label,
         source: source,
       );
-      if (doc != null && doc.fileHashSha256 == null) {
+      if (doc != null && doc.fileHashSha256 == null && doc.base64Data.isNotEmpty) {
         final bytes = base64Decode(doc.base64Data);
         final sha = await computeSha256Hex(bytes);
-        return CapturedDocument(
-          category: doc.category,
-          label: doc.label,
-          originalName: doc.originalName,
-          mimeType: doc.mimeType,
-          base64Data: doc.base64Data,
-          sizeBytes: doc.sizeBytes,
-          fileHashSha256: sha,
-        );
+        return doc.copyWith(fileHashSha256: sha);
       }
       return doc;
     }
 
-    final XFile? file = await _picker.pickImage(
-      source: source,
-      imageQuality: 80,
-      maxWidth: 1600,
-      maxHeight: 1600,
-    );
+    if (source == ImageSource.camera) {
+      final camPerm = await requestCameraPermission();
+      if (!camPerm.isGranted) {
+        throw MediaPickerException('CAMERA_DENIED', camPerm.message);
+      }
+    }
+
+    XFile? file;
+    try {
+      file = await _picker.pickImage(
+        source: source,
+        imageQuality: 80,
+        maxWidth: 1600,
+        maxHeight: 1600,
+      );
+      if (file == null) {
+        final lost = await _picker.retrieveLostData();
+        if (!lost.isEmpty && lost.file != null) {
+          file = lost.file;
+        }
+      }
+    } on PlatformException catch (e) {
+      final msg = e.code == 'camera_access_denied'
+          ? 'Accès à la caméra refusé dans les paramètres Android.'
+          : e.code == 'photo_access_denied'
+              ? 'Accès à la galerie photos refusé dans les paramètres Android.'
+              : 'Impossible d ouvrir ${source == ImageSource.camera ? "l appareil photo" : "la galerie"} (${e.message ?? e.code}).';
+      throw MediaPickerException(e.code, msg);
+    }
 
     if (file == null) return null;
 
     final bytes = await file.readAsBytes();
+    if (bytes.isEmpty) return null;
     final sha256 = await computeSha256Hex(bytes);
-    final ext = file.name.toLowerCase().endsWith('.png') ? 'png' : 'jpg';
-    final mime = ext == 'png' ? 'image/png' : 'image/jpeg';
+    final mime = detectMimeTypeFromBytes(bytes, fallbackName: file.name);
+    final ext = mime == 'image/png' ? 'png' : 'jpg';
 
     return CapturedDocument(
       category: category,

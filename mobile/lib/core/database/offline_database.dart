@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:convert';
 import 'package:path/path.dart';
 import 'package:sqflite/sqflite.dart';
 import '../security/local_crypto_service.dart';
@@ -51,6 +52,10 @@ class OfflineDatabase {
         return 3;
       case 'DOCUMENT':
         return 4;
+      case 'FIELD_INSPECTION':
+        return 5;
+      case 'MISSION_REPORT':
+        return 6;
       default:
         return 99;
     }
@@ -74,7 +79,7 @@ class OfflineDatabase {
 
     return await openDatabase(
       path,
-      version: 5,
+      version: 6,
       onCreate: _createDB,
       onUpgrade: _upgradeDB,
     );
@@ -161,7 +166,8 @@ class OfflineDatabase {
         target_people INTEGER NOT NULL DEFAULT 0,
         target_vehicles INTEGER NOT NULL DEFAULT 0,
         instructions TEXT,
-        status TEXT NOT NULL DEFAULT 'ASSIGNED'
+        status TEXT NOT NULL DEFAULT 'ASSIGNED',
+        assigned_agents_json TEXT
       )
     ''');
 
@@ -246,6 +252,13 @@ class OfflineDatabase {
           cached_at TEXT NOT NULL
         )
       ''');
+    }
+    if (oldVersion < 6) {
+      try {
+        await db.execute(
+          'ALTER TABLE field_assignments ADD COLUMN assigned_agents_json TEXT',
+        );
+      } catch (_) {}
     }
   }
 
@@ -1011,6 +1024,9 @@ class OfflineDatabase {
               'target_vehicles': (raw['targetVehicles'] ?? raw['target_vehicles'] ?? 0) is int ? (raw['targetVehicles'] ?? raw['target_vehicles']) : 0,
               'instructions': (raw['instructions'])?.toString(),
               'status': (raw['status'] ?? 'ASSIGNED').toString(),
+              'assigned_agents_json': raw['assignedAgents'] != null
+                  ? jsonEncode(raw['assignedAgents'])
+                  : (raw['assigned_agents_json']?.toString()),
             };
           }
         }
@@ -1041,6 +1057,9 @@ class OfflineDatabase {
               'target_vehicles': (raw['targetVehicles'] ?? raw['target_vehicles'] ?? 0) is int ? (raw['targetVehicles'] ?? raw['target_vehicles']) : 0,
               'instructions': (raw['instructions'])?.toString(),
               'status': (raw['status'] ?? 'ASSIGNED').toString(),
+              'assigned_agents_json': raw['assignedAgents'] != null
+                  ? jsonEncode(raw['assignedAgents'])
+                  : (raw['assigned_agents_json']?.toString()),
             },
             conflictAlgorithm: ConflictAlgorithm.replace,
           );
@@ -1050,11 +1069,29 @@ class OfflineDatabase {
     await batch.commit(noResult: true);
   }
 
-  /// Returns cached field assignments assigned to [agentUserId].
+  bool _isAgentAssignedToRow(Map<String, dynamic> row, String agentUserId) {
+    if (row['assigned_user_id'] == agentUserId) return true;
+    final rawJson = row['assigned_agents_json']?.toString();
+    if (rawJson != null && rawJson.isNotEmpty) {
+      try {
+        final decoded = jsonDecode(rawJson);
+        if (decoded is List) {
+          for (final item in decoded) {
+            if (item is Map && item['agentUserId']?.toString() == agentUserId) {
+              return true;
+            }
+          }
+        }
+      } catch (_) {}
+    }
+    return false;
+  }
+
+  /// Returns cached field assignments assigned to [agentUserId] (as lead or contributor).
   Future<List<Map<String, dynamic>>> getFieldAssignmentsForAgent(String agentUserId) async {
     if (_useInMemoryTestStore) {
       return _memoryFieldAssignments.values
-          .where((a) => a['assigned_user_id'] == agentUserId)
+          .where((a) => _isAgentAssignedToRow(a, agentUserId))
           .map((e) => Map<String, dynamic>.from(e))
           .toList();
     }
@@ -1062,11 +1099,12 @@ class OfflineDatabase {
     final db = await instance.database;
     final rows = await db.query(
       'field_assignments',
-      where: 'assigned_user_id = ?',
-      whereArgs: [agentUserId],
       orderBy: 'start_date DESC',
     );
-    return rows.map((e) => Map<String, dynamic>.from(e)).toList();
+    return rows
+        .where((r) => _isAgentAssignedToRow(r, agentUserId))
+        .map((e) => Map<String, dynamic>.from(e))
+        .toList();
   }
 
   /// Returns all cached field assignments.

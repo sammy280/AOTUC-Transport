@@ -225,6 +225,14 @@ export class FieldOperationsService {
         { assignedAgents: { some: { agentUserId: user.id } } },
       ];
     } else if (isChef) {
+      if (!user.communeId) {
+        return {
+          total: 0,
+          page: query.page || 1,
+          limit: query.limit || 50,
+          assignments: [],
+        };
+      }
       where.communeId = user.communeId;
     } else if (query.communeId) {
       const resolved = await this.resolveCommune(query.communeId);
@@ -1122,6 +1130,28 @@ export class FieldOperationsService {
    */
   static async getDashboardSummary(user, query = {}) {
     const isChef = user.roles?.includes('CHEF_SERVICE') && !user.roles?.includes('SUPER_ADMIN') && !user.roles?.includes('DIRECTOR');
+    if (isChef && !user.communeId) {
+      return {
+        totalAssignments: 0,
+        activeAssignments: 0,
+        completedAssignments: 0,
+        assignedAgentsCount: 0,
+        registrationsToday: 0,
+        todayBreakdown: { peopleToday: 0, vehiclesToday: 0 },
+        targetsSummary: {
+          targetPeople: 0,
+          actualPeople: 0,
+          peoplePercent: 0,
+          targetVehicles: 0,
+          actualVehicles: 0,
+          vehiclesPercent: 0,
+          overallPercent: 0,
+        },
+        totalReceiptsIssued: 0,
+        communeBreakdown: [],
+        timestamp: new Date().toISOString(),
+      };
+    }
     const scopedCommuneId = isChef ? user.communeId : (query.communeId ? (await this.resolveCommune(query.communeId))?.id : null);
 
     const assignmentWhere = scopedCommuneId ? { communeId: scopedCommuneId } : {};
@@ -1361,6 +1391,14 @@ export class FieldOperationsService {
     if (isAgent) {
       where.agentUserId = user.id;
     } else if (isChef) {
+      if (!user.communeId) {
+        return {
+          total: 0,
+          page: query.page || 1,
+          limit: query.limit || 50,
+          assignments: [],
+        };
+      }
       where.communeId = user.communeId;
     } else if (query.communeId) {
       const resolved = await this.resolveCommune(query.communeId);

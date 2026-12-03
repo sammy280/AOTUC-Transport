@@ -3,6 +3,7 @@ import PdfMissionReportService from '../../services/pdfMissionReportService.js';
 import {
   submitReportSchema,
   reviewReportSchema,
+  contributeReportSchema,
 } from './field-operations.schemas.js';
 
 export class MissionReportsController {
@@ -63,12 +64,42 @@ export class MissionReportsController {
 
   static async contributeObservation(req, res, next) {
     try {
-      const result = await MissionReportsService.contributeObservation(req.user, req.params.id, req.body);
+      const validatedBody = contributeReportSchema.parse(req.body || {});
+      const reqFiles = Array.isArray(req.files) ? req.files : (req.file ? [req.file] : []);
+      const result = await MissionReportsService.contributeObservation(
+        req.user,
+        req.params.id,
+        validatedBody,
+        reqFiles
+      );
       return res.status(200).json({
         success: true,
         message: 'Observation ajoutée avec succès au rapport partagé.',
         data: result.report,
         ...result,
+      });
+    } catch (err) {
+      next(err);
+    }
+  }
+
+  static async attachPhotos(req, res, next) {
+    try {
+      const reqFiles = Array.isArray(req.files) ? req.files : (req.file ? [req.file] : []);
+      const jsonPhotos = req.body?.photos || req.body?.evidencePhotos || (req.body?.base64Data ? [req.body] : []);
+      const result = await MissionReportsService.attachPhotosToReport(
+        req.user,
+        {
+          reportId: req.params.id || null,
+          assignmentId: req.params.assignmentId || null,
+        },
+        reqFiles,
+        Array.isArray(jsonPhotos) ? jsonPhotos : [jsonPhotos]
+      );
+      return res.status(201).json({
+        success: true,
+        message: 'Photos ajoutées avec succès au rapport de mission.',
+        data: result,
       });
     } catch (err) {
       next(err);

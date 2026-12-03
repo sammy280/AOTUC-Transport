@@ -66,11 +66,11 @@ describe('Milestone 3 — Multi-Level Validation Workflow & Integrity Gates', ()
       expect(evaluation.newLevel).toBe(3);
     });
 
-    it('should permit Chef des Agents (Level 2) to grant final validation (VALIDE)', () => {
+    it('should permit Director (Level 3) to grant final validation (VALIDE) after Level 2 forwarding', () => {
       const evaluation = ValidationStateMachine.evaluate({
-        currentStatus: 'SOUMIS_NIVEAU2',
+        currentStatus: 'EN_ATTENTE_NIVEAU3',
         action: 'APPROVE_FINAL',
-        reviewerUser: { id: 'chef-matoto-01', roles: ['CHEF_SERVICE'], communeId: 'commune-matoto' },
+        reviewerUser: { id: 'director-01', roles: ['DIRECTOR'], communeId: null },
         submitterId: 'agent-matoto-01',
         comment: null,
         requestCommuneId: 'commune-matoto',
@@ -78,7 +78,7 @@ describe('Milestone 3 — Multi-Level Validation Workflow & Integrity Gates', ()
       });
 
       expect(evaluation.newStatus).toBe('VALIDE');
-      expect(evaluation.newLevel).toBe(2);
+      expect(evaluation.newLevel).toBe(3);
     });
   });
 
@@ -99,7 +99,7 @@ describe('Milestone 3 — Multi-Level Validation Workflow & Integrity Gates', ()
   });
 
   describe('3. Level Skipping & Illegal Transitions', () => {
-    it('PROHIBITS Director from attempting to approve chauffeur dossiers (transferred to Chef des Agents)', () => {
+    it('PROHIBITS Director from skipping Level 2 directly from SOUMIS_NIVEAU2', () => {
       expect(() => {
         ValidationStateMachine.evaluate({
           currentStatus: 'SOUMIS_NIVEAU2', // Still awaiting Level 2!
@@ -110,7 +110,7 @@ describe('Milestone 3 — Multi-Level Validation Workflow & Integrity Gates', ()
           requestCommuneId: 'commune-matoto',
           entityType: 'DRIVER_ENROLMENT',
         });
-      }).toThrow('La validation des dossiers chauffeurs et véhicules est attribuée exclusivement au Chef des Agents');
+      }).toThrow(/Chef des Agents/i);
     });
 
     it('PROHIBITS returning a file for correction without a mandatory comment', () => {

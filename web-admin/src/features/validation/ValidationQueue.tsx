@@ -20,7 +20,7 @@ import {
   ChevronRight,
   X,
 } from 'lucide-react';
-import { buildApiUrl, getStoredAuthToken } from '../../utils/api';
+import { buildApiUrl, getStoredAuthToken, readFilesAsEncodedPhotos } from '../../utils/api';
 import { CONAKRY_COMMUNES } from '../../config/communes';
 import { AOTUC_CHAUFFEUR_CATEGORIES } from '../../utils/sectorColors';
 import { hasRolePermission, PERMISSIONS } from '../../utils/permissions';
@@ -75,6 +75,17 @@ export const ValidationQueue: React.FC<ValidationQueueProps> = ({ currentUser })
   const [isEditModalOpen, setIsEditModalOpen] = useState<boolean>(false);
   const [editError, setEditError] = useState<string | null>(null);
   const [editForm, setEditForm] = useState<Record<string, string>>({});
+  const [editResubmit, setEditResubmit] = useState<boolean>(true);
+  const [editDocEdits, setEditDocEdits] = useState<
+    Record<
+      string,
+      {
+        status: 'VALIDE' | 'NON_VALIDE' | 'PAS_DISPONIBLE';
+        statusNote: string;
+        file?: { originalName: string; mimeType: string; base64Data: string } | null;
+      }
+    >
+  >({});
 
   // Helper to reliably extract status regardless of status vs currentStatus property
   const getItemStatus = (item: ValidationItem | null | undefined): ValidationStatus => {
@@ -245,6 +256,28 @@ export const ValidationQueue: React.FC<ValidationQueueProps> = ({ currentUser })
     if (!selectedItem || !(selectedItem as any).targetEntity) return;
     const entity = (selectedItem as any).targetEntity;
     setEditError(null);
+    setEditResubmit(getItemStatus(selectedItem) === 'RETOURNE_POUR_CORRECTION');
+
+    const nextDocEdits: Record<
+      string,
+      {
+        status: 'VALIDE' | 'NON_VALIDE' | 'PAS_DISPONIBLE';
+        statusNote: string;
+        file?: { originalName: string; mimeType: string; base64Data: string } | null;
+      }
+    > = {};
+    for (const d of selectedItem.documents || []) {
+      const cat = String(d.category || '').toUpperCase();
+      if (!cat) continue;
+      const normalizedStatus =
+        d.status === 'NON_VALIDE' || d.status === 'PAS_DISPONIBLE' ? d.status : 'VALIDE';
+      nextDocEdits[cat] = {
+        status: normalizedStatus,
+        statusNote: d.statusNote || '',
+        file: null,
+      };
+    }
+    setEditDocEdits(nextDocEdits);
 
     if (selectedItem.entityType === 'DRIVER_ENROLMENT') {
       setEditForm({
@@ -302,7 +335,7 @@ export const ValidationQueue: React.FC<ValidationQueueProps> = ({ currentUser })
             firstName: editForm.firstName.trim(),
             lastName: editForm.lastName.trim(),
             phoneNumber: editForm.phoneNumber.trim(),
-            drivingLicenseNumber: editForm.drivingLicenseNumber.trim(),
+            drivingLicenseNumber: editForm.drivingLicenseNumber?.trim() || '',
             licenseCategory: editForm.licenseCategory,
             transportSector: editForm.transportSector || null,
             licenseExpirationDate: editForm.licenseExpirationDate || undefined,
@@ -314,7 +347,7 @@ export const ValidationQueue: React.FC<ValidationQueueProps> = ({ currentUser })
           }
         : {
             plateNumber: editForm.plateNumber.trim(),
-            registrationCardNumber: editForm.registrationCardNumber.trim(),
+            registrationCardNumber: editForm.registrationCardNumber?.trim() || '',
             atrNumber: editForm.atrNumber.trim(),
             vehicleType: editForm.vehicleType,
             make: editForm.make.trim(),
@@ -323,6 +356,25 @@ export const ValidationQueue: React.FC<ValidationQueueProps> = ({ currentUser })
             seatingCapacity: editForm.seatingCapacity ? Number(editForm.seatingCapacity) : null,
             correctionReason: editForm.correctionReason.trim() || null,
           };
+
+      const docPayload = Object.entries(editDocEdits).map(([category, info]) => ({
+        category,
+        status: info.status,
+        statusNote: info.statusNote.trim() || null,
+        ...(info.file
+          ? {
+              originalName: info.file.originalName,
+              mimeType: info.file.mimeType,
+              base64Data: info.file.base64Data,
+            }
+          : {}),
+      }));
+      if (docPayload.length > 0) {
+        payload.documents = docPayload;
+      }
+      if (editResubmit && getItemStatus(selectedItem) === 'RETOURNE_POUR_CORRECTION') {
+        payload.resubmit = true;
+      }
 
       if (!isDriver && editForm.chassisVin && editForm.chassisVin.trim() !== (entity.chassisVin || '').trim()) {
         payload.chassisVin = editForm.chassisVin.trim().toUpperCase();
@@ -411,11 +463,11 @@ export const ValidationQueue: React.FC<ValidationQueueProps> = ({ currentUser })
       setReturnError(null);
 
       const actionLabels: Record<ValidationAction, string> = {
-        APPROVE_FINAL: 'Dossier validé avec succès. Titre opérationnel activé.',
+        APPROVE_FINAL: 'Dossier validé définitivement par la Direction. Titre opérationnel activé.',
         REJECT: 'Dossier rejeté avec motif enregistré.',
         RETURN_FOR_CORRECTION: 'Dossier renvoyé à l agent avec remarques.',
-        SUBMIT: 'Dossier soumis.',
-        FORWARD_TO_L3: 'Dossier transmis.',
+        SUBMIT: 'Dossier corrigé et soumis à nouveau au Chef des Agents (N2).',
+        FORWARD_TO_L3: 'Dossier validé au Niveau 2 et transmis au Directeur Général (N3).',
       };
 
       setFeedbackMessage({
@@ -571,7 +623,8 @@ export const ValidationQueue: React.FC<ValidationQueueProps> = ({ currentUser })
         <div className="flex flex-wrap gap-2 text-xs">
           {[
             { id: 'ALL', label: 'Tous les dossiers' },
-            { id: 'SOUMIS_NIVEAU2', label: 'En attente Chef des Agents' },
+            { id: 'SOUMIS_NIVEAU2', label: 'En attente Chef des Agents (N2)' },
+            { id: 'EN_ATTENTE_NIVEAU3', label: 'En attente Directeur (N3)' },
             { id: 'VALIDE', label: 'Validés' },
             { id: 'REJETE', label: 'Rejetés' },
             { id: 'RETOURNE_POUR_CORRECTION', label: 'À corriger' },
@@ -773,11 +826,115 @@ export const ValidationQueue: React.FC<ValidationQueueProps> = ({ currentUser })
                   <div className="text-[10px] uppercase font-bold text-slate-400 dark:text-slate-500">
                     Palier d Instruction
                   </div>
-                  <div className="text-xs font-black text-blue-600 dark:text-blue-400 bg-blue-50 dark:bg-blue-950/60 px-2.5 py-1 rounded-lg border border-blue-200 dark:border-blue-800 inline-block mt-0.5">
-                    Chef des Agents (N2)
-                  </div>
+                  {(() => {
+                    const st = getItemStatus(selectedItem);
+                    const palierLabel =
+                      st === 'EN_ATTENTE_NIVEAU3'
+                        ? 'Directeur Général (N3)'
+                        : st === 'VALIDE'
+                        ? 'Validé Définitivement (N3)'
+                        : st === 'REJETE'
+                        ? 'Dossier Rejeté'
+                        : st === 'RETOURNE_POUR_CORRECTION'
+                        ? 'Agent Enrôleur (N1 — À corriger)'
+                        : 'Chef des Agents (N2)';
+                    return (
+                      <div className="text-xs font-black text-blue-600 dark:text-blue-400 bg-blue-50 dark:bg-blue-950/60 px-2.5 py-1 rounded-lg border border-blue-200 dark:border-blue-800 inline-block mt-0.5">
+                        {palierLabel}
+                      </div>
+                    );
+                  })()}
                 </div>
               </div>
+
+              {/* Target Entity Detailed Inspection Card */}
+              {(selectedItem as any).targetEntity && (
+                <div className="p-3.5 bg-slate-50 dark:bg-slate-900/50 border border-slate-200 dark:border-slate-700 rounded-xl grid grid-cols-2 sm:grid-cols-3 gap-2.5 text-xs">
+                  {selectedItem.entityType === 'DRIVER_ENROLMENT' ? (
+                    <>
+                      <div>
+                        <span className="text-[10px] text-slate-400 uppercase block">NIN</span>
+                        <span className="font-mono font-semibold text-slate-800 dark:text-slate-200">
+                          {(selectedItem as any).targetEntity?.person?.nin || '—'}
+                        </span>
+                      </div>
+                      <div>
+                        <span className="text-[10px] text-slate-400 uppercase block">N° Permis</span>
+                        <span className="font-mono font-semibold text-slate-800 dark:text-slate-200">
+                          {(selectedItem as any).targetEntity?.drivingLicenseNumber || 'Non renseigné'}
+                        </span>
+                      </div>
+                      <div>
+                        <span className="text-[10px] text-slate-400 uppercase block">Catégorie / Secteur</span>
+                        <span className="font-semibold text-slate-800 dark:text-slate-200">
+                          {(selectedItem as any).targetEntity?.licenseCategory || 'B'} •{' '}
+                          {(selectedItem as any).targetEntity?.transportSector || 'Standard'}
+                        </span>
+                      </div>
+                      <div>
+                        <span className="text-[10px] text-slate-400 uppercase block">Expiration Permis</span>
+                        <span className="font-semibold text-slate-800 dark:text-slate-200">
+                          {(selectedItem as any).targetEntity?.licenseExpirationDate
+                            ? new Date((selectedItem as any).targetEntity.licenseExpirationDate).toLocaleDateString('fr-FR')
+                            : '—'}
+                        </span>
+                      </div>
+                      <div>
+                        <span className="text-[10px] text-slate-400 uppercase block">Commune</span>
+                        <span className="font-semibold text-slate-800 dark:text-slate-200">
+                          {selectedItem.communeName || '—'}
+                        </span>
+                      </div>
+                      <div>
+                        <span className="text-[10px] text-slate-400 uppercase block">Urgence</span>
+                        <span className="font-mono text-slate-700 dark:text-slate-300">
+                          {(selectedItem as any).targetEntity?.emergencyContactPhone || '—'}
+                        </span>
+                      </div>
+                    </>
+                  ) : selectedItem.entityType === 'VEHICLE_ENROLMENT' ? (
+                    <>
+                      <div>
+                        <span className="text-[10px] text-slate-400 uppercase block">Plaque</span>
+                        <span className="font-mono font-bold text-slate-900 dark:text-white">
+                          {(selectedItem as any).targetEntity?.plateNumber || '—'}
+                        </span>
+                      </div>
+                      <div>
+                        <span className="text-[10px] text-slate-400 uppercase block">N° Carte Grise</span>
+                        <span className="font-mono font-semibold text-slate-800 dark:text-slate-200">
+                          {(selectedItem as any).targetEntity?.registrationCardNumber || 'Non renseigné'}
+                        </span>
+                      </div>
+                      <div>
+                        <span className="text-[10px] text-slate-400 uppercase block">VIN / Châssis</span>
+                        <span className="font-mono text-slate-800 dark:text-slate-200">
+                          {(selectedItem as any).targetEntity?.chassisVin || '—'}
+                        </span>
+                      </div>
+                      <div>
+                        <span className="text-[10px] text-slate-400 uppercase block">ATR / Type</span>
+                        <span className="font-semibold text-slate-800 dark:text-slate-200">
+                          {(selectedItem as any).targetEntity?.atrNumber || '—'} •{' '}
+                          {(selectedItem as any).targetEntity?.vehicleType || '—'}
+                        </span>
+                      </div>
+                      <div>
+                        <span className="text-[10px] text-slate-400 uppercase block">Marque / Modèle</span>
+                        <span className="font-semibold text-slate-800 dark:text-slate-200">
+                          {(selectedItem as any).targetEntity?.make || ''} {(selectedItem as any).targetEntity?.model || ''}
+                        </span>
+                      </div>
+                      <div>
+                        <span className="text-[10px] text-slate-400 uppercase block">Commune</span>
+                        <span className="font-semibold text-slate-800 dark:text-slate-200">
+                          {selectedItem.communeName || '—'}
+                        </span>
+                      </div>
+                    </>
+                  ) : null}
+                </div>
+              )}
 
               {/* Prominent Rejection Banner if Rejected or Returned */}
               {(() => {
@@ -829,32 +986,62 @@ export const ValidationQueue: React.FC<ValidationQueueProps> = ({ currentUser })
 
                 {selectedItem.documents && selectedItem.documents.length > 0 ? (
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-                    {selectedItem.documents.map((doc, idx) => (
-                      <div
-                        key={idx}
-                        className="p-2.5 bg-slate-50 dark:bg-slate-900/60 border border-slate-200 dark:border-slate-700 rounded-xl flex items-center justify-between text-xs"
-                      >
-                        <div className="flex items-center space-x-2 truncate min-w-0">
-                          <FileText className="w-4 h-4 text-blue-600 dark:text-blue-400 shrink-0" />
-                          <span className="truncate text-slate-800 dark:text-slate-200 font-medium">
-                            {doc.label}
-                          </span>
+                    {selectedItem.documents.map((doc, idx) => {
+                      const docStatus = String(doc.status || (doc.url ? 'VALIDE' : 'PAS_DISPONIBLE')).toUpperCase();
+                      const statusBadgeClass =
+                        docStatus === 'VALIDE'
+                          ? 'bg-emerald-50 text-emerald-700 border-emerald-200 dark:bg-emerald-950/50 dark:text-emerald-300 dark:border-emerald-800'
+                          : docStatus === 'NON_VALIDE'
+                          ? 'bg-amber-50 text-amber-700 border-amber-200 dark:bg-amber-950/50 dark:text-amber-300 dark:border-amber-800'
+                          : 'bg-slate-100 text-slate-600 border-slate-300 dark:bg-slate-800 dark:text-slate-300 dark:border-slate-700';
+                      const statusText =
+                        docStatus === 'VALIDE'
+                          ? 'VALIDE'
+                          : docStatus === 'NON_VALIDE'
+                          ? 'NON VALIDE'
+                          : 'PAS DISPONIBLE';
+
+                      return (
+                        <div
+                          key={idx}
+                          className="p-2.5 bg-slate-50 dark:bg-slate-900/60 border border-slate-200 dark:border-slate-700 rounded-xl flex flex-col gap-1.5 text-xs"
+                        >
+                          <div className="flex items-center justify-between gap-2">
+                            <div className="flex items-center space-x-2 truncate min-w-0">
+                              <FileText className="w-4 h-4 text-blue-600 dark:text-blue-400 shrink-0" />
+                              <span className="truncate text-slate-800 dark:text-slate-200 font-medium">
+                                {doc.label}
+                              </span>
+                            </div>
+                            {doc.url && doc.url !== '#' ? (
+                              <button
+                                type="button"
+                                onClick={() => handleOpenDocument({ label: doc.label, url: doc.url! })}
+                                className="inline-flex items-center space-x-1 text-blue-600 hover:text-blue-800 dark:text-blue-400 dark:hover:text-blue-300 px-2 py-1 rounded-lg hover:bg-blue-50 dark:hover:bg-blue-950/40 font-bold shrink-0 cursor-pointer"
+                                title="Prévisualiser / Ouvrir la pièce justificative"
+                              >
+                                <Eye className="w-3.5 h-3.5" />
+                                <span className="text-[11px]">Ouvrir</span>
+                              </button>
+                            ) : (
+                              <span className="text-[10px] text-slate-500 shrink-0">
+                                {docStatus === 'VALIDE' ? 'Photo manquante' : 'Sans photo (non bloquant)'}
+                              </span>
+                            )}
+                          </div>
+                          <div className="flex items-center justify-between gap-2">
+                            <span className={`px-2 py-0.5 text-[10px] font-bold rounded border ${statusBadgeClass}`}>
+                              {statusText}
+                            </span>
+                            {doc.statusNote && (
+                              <span className="text-[10px] text-slate-500 truncate italic">
+                                {doc.statusNote}
+                              </span>
+                            )}
+                          </div>
                         </div>
-                        {doc.url && doc.url !== '#' ? (
-                          <button
-                            type="button"
-                            onClick={() => handleOpenDocument(doc)}
-                            className="inline-flex items-center space-x-1 text-blue-600 hover:text-blue-800 dark:text-blue-400 dark:hover:text-blue-300 px-2 py-1 rounded-lg hover:bg-blue-50 dark:hover:bg-blue-950/40 font-bold shrink-0 cursor-pointer"
-                            title="Prévisualiser / Ouvrir la pièce justificative"
-                          >
-                            <Eye className="w-3.5 h-3.5" />
-                            <span className="text-[11px]">Ouvrir</span>
-                          </button>
-                        ) : (
-                          <span className="text-[10px] text-slate-400">Non téléversé</span>
-                        )}
-                      </div>
-                    ))}
+                      );
+                    })}
                   </div>
                 ) : (
                   <div className="p-3 bg-slate-50 dark:bg-slate-900/60 border border-slate-200 dark:border-slate-700 rounded-xl text-xs text-slate-400 text-center">
@@ -931,7 +1118,6 @@ export const ValidationQueue: React.FC<ValidationQueueProps> = ({ currentUser })
 
                 {(() => {
                   const selectedStatus = getItemStatus(selectedItem);
-                  const isPendingChef = selectedStatus === 'SOUMIS_NIVEAU2' || selectedStatus === 'EN_ATTENTE_NIVEAU3';
                   const isOwnSubmission = Boolean(
                     selectedItem.submitterId &&
                       currentUser?.id &&
@@ -943,57 +1129,80 @@ export const ValidationQueue: React.FC<ValidationQueueProps> = ({ currentUser })
                       selectedItem?.communeId &&
                       currentUser.communeId !== selectedItem.communeId
                   );
-                  const canChefValidate = isChefAgents && isPendingChef && !isOwnSubmission && !isForeignCommune;
+                  const canChefValidateL2 =
+                    isChefAgents &&
+                    selectedStatus === 'SOUMIS_NIVEAU2' &&
+                    !isOwnSubmission &&
+                    !isForeignCommune;
+                  const canDirectorValidateL3 =
+                    (isDirector || isSuperAdmin) &&
+                    selectedStatus === 'EN_ATTENTE_NIVEAU3' &&
+                    !isOwnSubmission;
 
                   if (isChefAgents) {
-                    if (canChefValidate) {
+                    if (canChefValidateL2) {
                       return (
-                        <div className="flex flex-col sm:flex-row flex-wrap gap-2.5">
-                          {/* Approve Button */}
-                          <button
-                            type="button"
-                            onClick={() => handleExecuteTransition('APPROVE_FINAL')}
-                            disabled={isSubmitting}
-                            className="flex-1 min-h-[44px] justify-center flex items-center space-x-1.5 bg-[#009460] hover:bg-emerald-700 text-white text-xs font-bold px-4 py-2.5 rounded-xl transition shadow-xs disabled:opacity-50 cursor-pointer"
-                          >
-                            <CheckCircle className="w-4 h-4" />
-                            <span>Valider Définitivement (Activer Titre)</span>
-                          </button>
+                        <div className="space-y-2.5">
+                          <div className="flex flex-col sm:flex-row flex-wrap gap-2.5">
+                            {/* Validate Level 2 & Forward to Director */}
+                            <button
+                              type="button"
+                              onClick={() => handleExecuteTransition('FORWARD_TO_L3')}
+                              disabled={isSubmitting}
+                              className="flex-1 min-h-[44px] justify-center flex items-center space-x-1.5 bg-[#009460] hover:bg-emerald-700 text-white text-xs font-bold px-4 py-2.5 rounded-xl transition shadow-xs disabled:opacity-50 cursor-pointer"
+                            >
+                              <CheckCircle className="w-4 h-4" />
+                              <span>Valider Niv. 2 &amp; Transmettre au Directeur</span>
+                            </button>
 
-                          {/* Return for Correction Button */}
-                          <button
-                            type="button"
-                            onClick={() => {
-                              setReturnError(null);
-                              setReturnComment('');
-                              setIsReturnModalOpen(true);
-                            }}
-                            disabled={isSubmitting}
-                            className="w-full sm:w-auto min-h-[44px] justify-center flex items-center space-x-1.5 bg-amber-500 hover:bg-amber-600 text-white text-xs font-bold px-4 py-2.5 rounded-xl transition shadow-xs disabled:opacity-50 cursor-pointer"
-                          >
-                            <RotateCcw className="w-4 h-4" />
-                            <span>Renvoyer pour Correction</span>
-                          </button>
+                            {/* Return for Correction Button */}
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setReturnError(null);
+                                setReturnComment('');
+                                setIsReturnModalOpen(true);
+                              }}
+                              disabled={isSubmitting}
+                              className="w-full sm:w-auto min-h-[44px] justify-center flex items-center space-x-1.5 bg-amber-500 hover:bg-amber-600 text-white text-xs font-bold px-4 py-2.5 rounded-xl transition shadow-xs disabled:opacity-50 cursor-pointer"
+                            >
+                              <RotateCcw className="w-4 h-4" />
+                              <span>Renvoyer pour Correction</span>
+                            </button>
 
-                          {/* Reject Button */}
-                          <button
-                            type="button"
-                            onClick={() => {
-                              setRejectionError(null);
-                              setRejectionComment('');
-                              setIsRejectModalOpen(true);
-                            }}
-                            disabled={isSubmitting}
-                            className="w-full sm:w-auto min-h-[44px] justify-center flex items-center space-x-1.5 bg-[#CE1126] hover:bg-red-700 text-white text-xs font-bold px-4 py-2.5 rounded-xl transition shadow-xs disabled:opacity-50 cursor-pointer"
-                          >
-                            <XCircle className="w-4 h-4" />
-                            <span>Rejeter avec Remarque</span>
-                          </button>
+                            {/* Reject Button */}
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setRejectionError(null);
+                                setRejectionComment('');
+                                setIsRejectModalOpen(true);
+                              }}
+                              disabled={isSubmitting}
+                              className="w-full sm:w-auto min-h-[44px] justify-center flex items-center space-x-1.5 bg-[#CE1126] hover:bg-red-700 text-white text-xs font-bold px-4 py-2.5 rounded-xl transition shadow-xs disabled:opacity-50 cursor-pointer"
+                            >
+                              <XCircle className="w-4 h-4" />
+                              <span>Rejeter avec Remarque</span>
+                            </button>
+                          </div>
+                          {canCorrectDossier &&
+                            (selectedItem.entityType === 'DRIVER_ENROLMENT' ||
+                              selectedItem.entityType === 'VEHICLE_ENROLMENT') &&
+                            (selectedItem as any).targetEntity && (
+                              <button
+                                type="button"
+                                onClick={handleOpenEditModal}
+                                className="inline-flex items-center space-x-1.5 px-4 py-2 bg-slate-900 hover:bg-slate-800 text-white rounded-xl text-xs font-bold transition cursor-pointer"
+                              >
+                                <Edit3 className="w-3.5 h-3.5" />
+                                <span>Corriger les informations ou documents du dossier</span>
+                              </button>
+                            )}
                         </div>
                       );
                     }
 
-                    if (isOwnSubmission) {
+                    if (isOwnSubmission && selectedStatus === 'SOUMIS_NIVEAU2') {
                       return (
                         <div className="space-y-2.5">
                           <div className="p-3.5 bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800 rounded-xl flex items-start space-x-2.5 text-xs text-amber-900 dark:text-amber-200">
@@ -1033,33 +1242,91 @@ export const ValidationQueue: React.FC<ValidationQueueProps> = ({ currentUser })
                       );
                     }
 
+                    if (selectedStatus === 'EN_ATTENTE_NIVEAU3') {
+                      return (
+                        <div className="p-3 bg-indigo-50 dark:bg-indigo-950/40 border border-indigo-200 dark:border-indigo-800 rounded-xl text-xs text-indigo-900 dark:text-indigo-200">
+                          <strong>Transmis au Directeur Général (Niveau 3) :</strong> Ce dossier a déjà reçu l avis favorable du Chef des Agents et attend la validation finale de la Direction.
+                        </div>
+                      );
+                    }
+
                     return (
                       <div className="space-y-2.5">
                         <div className="p-3 bg-slate-100 dark:bg-slate-900 rounded-xl text-xs text-slate-600 dark:text-slate-400">
-                          Ce dossier a déjà été statué (Statut actuel : <strong>{selectedStatus}</strong>).
+                          Statut actuel du dossier : <strong>{selectedStatus}</strong>.
                         </div>
                         {canCorrectDossier &&
                           (selectedItem.entityType === 'DRIVER_ENROLMENT' ||
                             selectedItem.entityType === 'VEHICLE_ENROLMENT') &&
                           (selectedItem as any).targetEntity && (
-                            <button
-                              type="button"
-                              onClick={handleOpenEditModal}
-                              className="inline-flex items-center space-x-1.5 px-4 py-2 bg-slate-900 hover:bg-slate-800 text-white rounded-xl text-xs font-bold transition cursor-pointer"
-                            >
-                              <Edit3 className="w-3.5 h-3.5" />
-                              <span>Corriger les informations du dossier</span>
-                            </button>
+                            <div className="flex flex-wrap gap-2">
+                              <button
+                                type="button"
+                                onClick={handleOpenEditModal}
+                                className="inline-flex items-center space-x-1.5 px-4 py-2 bg-slate-900 hover:bg-slate-800 text-white rounded-xl text-xs font-bold transition cursor-pointer"
+                              >
+                                <Edit3 className="w-3.5 h-3.5" />
+                                <span>Corriger les informations du dossier</span>
+                              </button>
+                              {selectedStatus === 'RETOURNE_POUR_CORRECTION' && (
+                                <button
+                                  type="button"
+                                  onClick={() => handleExecuteTransition('SUBMIT')}
+                                  disabled={isSubmitting}
+                                  className="inline-flex items-center space-x-1.5 px-4 py-2 bg-blue-600 hover:bg-blue-700 text-white rounded-xl text-xs font-bold transition cursor-pointer disabled:opacity-50"
+                                >
+                                  <CheckCircle className="w-3.5 h-3.5" />
+                                  <span>Soumettre à nouveau (Niv. 2)</span>
+                                </button>
+                              )}
+                            </div>
                           )}
                       </div>
                     );
                   }
 
-                    if (isDirector) {
+                  if (isDirector || isSuperAdmin) {
+                    if (canDirectorValidateL3) {
                       return (
                         <div className="space-y-2.5">
-                          <div className="p-3 bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-900 rounded-xl text-xs text-amber-900 dark:text-amber-200">
-                            <span className="font-bold">Information Direction Générale :</span> Les boutons de validation et rejet des dossiers chauffeurs/véhicules sont désactivés pour le Directeur Général conformément au transfert de responsabilité vers le Chef des Agents.
+                          <div className="flex flex-col sm:flex-row flex-wrap gap-2.5">
+                            <button
+                              type="button"
+                              onClick={() => handleExecuteTransition('APPROVE_FINAL')}
+                              disabled={isSubmitting}
+                              className="flex-1 min-h-[44px] justify-center flex items-center space-x-1.5 bg-[#009460] hover:bg-emerald-700 text-white text-xs font-bold px-4 py-2.5 rounded-xl transition shadow-xs disabled:opacity-50 cursor-pointer"
+                            >
+                              <CheckCircle className="w-4 h-4" />
+                              <span>Valider Définitivement (Activer Titre)</span>
+                            </button>
+
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setReturnError(null);
+                                setReturnComment('');
+                                setIsReturnModalOpen(true);
+                              }}
+                              disabled={isSubmitting}
+                              className="w-full sm:w-auto min-h-[44px] justify-center flex items-center space-x-1.5 bg-amber-500 hover:bg-amber-600 text-white text-xs font-bold px-4 py-2.5 rounded-xl transition shadow-xs disabled:opacity-50 cursor-pointer"
+                            >
+                              <RotateCcw className="w-4 h-4" />
+                              <span>Renvoyer pour Correction</span>
+                            </button>
+
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setRejectionError(null);
+                                setRejectionComment('');
+                                setIsRejectModalOpen(true);
+                              }}
+                              disabled={isSubmitting}
+                              className="w-full sm:w-auto min-h-[44px] justify-center flex items-center space-x-1.5 bg-[#CE1126] hover:bg-red-700 text-white text-xs font-bold px-4 py-2.5 rounded-xl transition shadow-xs disabled:opacity-50 cursor-pointer"
+                            >
+                              <XCircle className="w-4 h-4" />
+                              <span>Rejeter Définitivement</span>
+                            </button>
                           </div>
                           {canCorrectDossier &&
                             (selectedItem.entityType === 'DRIVER_ENROLMENT' ||
@@ -1080,12 +1347,45 @@ export const ValidationQueue: React.FC<ValidationQueueProps> = ({ currentUser })
 
                     return (
                       <div className="space-y-2.5">
-                        <div className="flex items-center space-x-2 p-3 bg-slate-100 dark:bg-slate-900 text-slate-600 dark:text-slate-400 rounded-xl text-xs">
-                          <Lock className="w-4 h-4 text-slate-400 shrink-0" />
-                          <span>
-                            Mode Consultation : Votre rôle ({currentUser.roleLabel}) ne dispose pas des pouvoirs de validation sur ce dossier.
-                          </span>
+                        <div className="p-3 bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-900 rounded-xl text-xs text-amber-900 dark:text-amber-200">
+                          {selectedStatus === 'SOUMIS_NIVEAU2' ? (
+                            <>
+                              <span className="font-bold">Circuit Hiérarchique (N1 → N2 → N3) :</span> Ce dossier est en cours d instruction au <strong>Niveau 2 (Chef des Agents)</strong>. La Direction Générale pourra rendre la décision finale dès qu il aura été transmis au Niveau 3.
+                            </>
+                          ) : (
+                            <>
+                              <span className="font-bold">Direction Générale :</span> Statut actuel du dossier : <strong>{selectedStatus}</strong>.
+                            </>
+                          )}
                         </div>
+                        {canCorrectDossier &&
+                          (selectedItem.entityType === 'DRIVER_ENROLMENT' ||
+                            selectedItem.entityType === 'VEHICLE_ENROLMENT') &&
+                          (selectedItem as any).targetEntity && (
+                            <button
+                              type="button"
+                              onClick={handleOpenEditModal}
+                              className="inline-flex items-center space-x-1.5 px-4 py-2 bg-slate-900 hover:bg-slate-800 dark:bg-slate-100 dark:hover:bg-white text-white dark:text-slate-900 rounded-xl text-xs font-bold transition cursor-pointer"
+                            >
+                              <Edit3 className="w-3.5 h-3.5" />
+                              <span>Corriger les informations du dossier</span>
+                            </button>
+                          )}
+                      </div>
+                    );
+                  }
+
+                  return (
+                    <div className="space-y-2.5">
+                      <div className="flex items-center space-x-2 p-3 bg-slate-100 dark:bg-slate-900 text-slate-600 dark:text-slate-400 rounded-xl text-xs">
+                        <Lock className="w-4 h-4 text-slate-400 shrink-0" />
+                        <span>
+                          {selectedStatus === 'RETOURNE_POUR_CORRECTION'
+                            ? 'Dossier retourné pour correction : modifiez les données ou documents puis soumettez à nouveau au Chef des Agents.'
+                            : `Mode Consultation : Votre rôle (${currentUser.roleLabel}) ne dispose pas des pouvoirs de validation sur ce dossier.`}
+                        </span>
+                      </div>
+                      <div className="flex flex-wrap gap-2">
                         {canCorrectDossier &&
                           (selectedItem.entityType === 'DRIVER_ENROLMENT' ||
                             selectedItem.entityType === 'VEHICLE_ENROLMENT') &&
@@ -1096,11 +1396,23 @@ export const ValidationQueue: React.FC<ValidationQueueProps> = ({ currentUser })
                               className="inline-flex items-center space-x-1.5 px-4 py-2 bg-indigo-600 hover:bg-indigo-700 text-white rounded-xl text-xs font-bold transition cursor-pointer"
                             >
                               <Edit3 className="w-3.5 h-3.5" />
-                              <span>Corriger les données techniques / administratives</span>
+                              <span>Corriger les informations / pièces</span>
                             </button>
                           )}
+                        {isAgentTerrain && selectedStatus === 'RETOURNE_POUR_CORRECTION' && (
+                          <button
+                            type="button"
+                            onClick={() => handleExecuteTransition('SUBMIT')}
+                            disabled={isSubmitting}
+                            className="inline-flex items-center space-x-1.5 px-4 py-2 bg-blue-600 hover:bg-blue-700 text-white rounded-xl text-xs font-bold transition cursor-pointer disabled:opacity-50"
+                          >
+                            <CheckCircle className="w-3.5 h-3.5" />
+                            <span>Soumettre à nouveau au Chef des Agents</span>
+                          </button>
+                        )}
                       </div>
-                    );
+                    </div>
+                  );
                 })()}
               </div>
             </div>
@@ -1424,7 +1736,7 @@ export const ValidationQueue: React.FC<ValidationQueueProps> = ({ currentUser })
                     <label className="font-bold text-slate-700 dark:text-slate-300 block mb-1">N° Permis</label>
                     <input
                       type="text"
-                      required
+                      required={editDocEdits['PERMIS_CONDUIRE_RECTO']?.status === 'VALIDE'}
                       value={editForm.drivingLicenseNumber || ''}
                       onChange={(e) => setEditForm((f) => ({ ...f, drivingLicenseNumber: e.target.value }))}
                       className="w-full px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-900 text-slate-900 dark:text-white font-mono"
@@ -1513,7 +1825,7 @@ export const ValidationQueue: React.FC<ValidationQueueProps> = ({ currentUser })
                     <label className="font-bold text-slate-700 dark:text-slate-300 block mb-1">Carte Grise</label>
                     <input
                       type="text"
-                      required
+                      required={editDocEdits['CARTE_GRISE']?.status === 'VALIDE'}
                       value={editForm.registrationCardNumber || ''}
                       onChange={(e) => setEditForm((f) => ({ ...f, registrationCardNumber: e.target.value }))}
                       className="w-full px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-900 text-slate-900 dark:text-white font-mono"
@@ -1573,6 +1885,89 @@ export const ValidationQueue: React.FC<ValidationQueueProps> = ({ currentUser })
                     </div>
                   )}
                 </div>
+              )}
+
+              {/* Document Statuses & Replacement Photo Uploads */}
+              {Object.keys(editDocEdits).length > 0 && (
+                <div className="space-y-2 pt-2 border-t border-slate-200 dark:border-slate-700">
+                  <div className="font-bold text-slate-700 dark:text-slate-300">
+                    Statut &amp; Pièces Justificatives
+                  </div>
+                  {Object.entries(editDocEdits).map(([cat, info]) => (
+                    <div
+                      key={cat}
+                      className="p-2.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900/50 space-y-2"
+                    >
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <span className="font-semibold text-slate-800 dark:text-slate-200">{cat}</span>
+                        <select
+                          value={info.status}
+                          onChange={(e) =>
+                            setEditDocEdits((prev) => ({
+                              ...prev,
+                              [cat]: { ...prev[cat], status: e.target.value as any },
+                            }))
+                          }
+                          className="px-2 py-1 rounded border border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-900 text-slate-900 dark:text-white text-[11px] font-bold"
+                        >
+                          <option value="VALIDE">VALIDE (Photo obligatoire)</option>
+                          <option value="NON_VALIDE">NON VALIDE (Photo optionnelle)</option>
+                          <option value="PAS_DISPONIBLE">PAS DISPONIBLE (Photo optionnelle)</option>
+                        </select>
+                      </div>
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                        <input
+                          type="text"
+                          placeholder="Note / commentaire document (optionnel)"
+                          value={info.statusNote}
+                          onChange={(e) =>
+                            setEditDocEdits((prev) => ({
+                              ...prev,
+                              [cat]: { ...prev[cat], statusNote: e.target.value },
+                            }))
+                          }
+                          className="px-2.5 py-1 rounded border border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-900 text-slate-900 dark:text-white text-[11px]"
+                        />
+                        <input
+                          type="file"
+                          accept="image/*"
+                          onChange={async (e) => {
+                            if (!e.target.files?.length) return;
+                            const encoded = await readFilesAsEncodedPhotos(e.target.files, 1);
+                            if (encoded[0]) {
+                              setEditDocEdits((prev) => ({
+                                ...prev,
+                                [cat]: {
+                                  ...prev[cat],
+                                  file: {
+                                    originalName: encoded[0].originalName,
+                                    mimeType: encoded[0].mimeType,
+                                    base64Data: encoded[0].base64Data,
+                                  },
+                                },
+                              }));
+                            }
+                          }}
+                          className="text-[10px] file:mr-2 file:py-1 file:px-2 file:rounded file:border-0 file:bg-blue-50 file:text-blue-700"
+                        />
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              )}
+
+              {getItemStatus(selectedItem) === 'RETOURNE_POUR_CORRECTION' && (
+                <label className="flex items-center space-x-2 p-2.5 rounded-lg bg-blue-50 dark:bg-blue-950/30 border border-blue-200 dark:border-blue-800 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={editResubmit}
+                    onChange={(e) => setEditResubmit(e.target.checked)}
+                    className="rounded border-slate-300 text-blue-600"
+                  />
+                  <span className="font-bold text-blue-900 dark:text-blue-200">
+                    Soumettre automatiquement à nouveau au Chef des Agents après sauvegarde
+                  </span>
+                </label>
               )}
 
               <div>

@@ -123,6 +123,19 @@ class MobileUser {
     return roles.contains('AGENT_TERRAIN') || roles.contains('CHEF_SERVICE');
   }
 
+  /// Whether this user can consult/execute field missions, inspections, and mission reports.
+  bool get canAccessFieldMissions {
+    if (permissions.isNotEmpty) {
+      return permissions.contains('field_assignments.read') ||
+          permissions.contains('field_inspections.create') ||
+          permissions.contains('drivers.create');
+    }
+    return roles.contains('AGENT_TERRAIN') ||
+        roles.contains('CHEF_SERVICE') ||
+        roles.contains('DIRECTOR') ||
+        roles.contains('SUPER_ADMIN');
+  }
+
   /// Whether this user can inspect and verify QR badges and transport licences.
   bool get canVerifyCredentials {
     if (permissions.isNotEmpty) {

@@ -55,7 +55,10 @@ interface DocumentItem {
   category: string;
   fileName?: string;
   mimeType?: string;
-  fileSizeBytes?: number;
+  fileSizeBytes?: number | null;
+  status?: 'VALIDE' | 'NON_VALIDE' | 'PAS_DISPONIBLE' | string;
+  statusNote?: string | null;
+  hasPhoto?: boolean;
   verificationStatus?: string;
 }
 
@@ -233,6 +236,8 @@ export const RegistrationDesk: React.FC<RegistrationDeskProps> = ({ currentUser 
     setDriverEmergencyName('');
     setDriverEmergencyRelation('Famille');
     setDriverLicense('');
+    setLicenceStatus('VALIDE');
+    setLicenceStatusNote('');
     setDriverAddress('');
     setDriverPhotoBase64(null);
     setLicenceRectoBase64(null);
@@ -246,6 +251,8 @@ export const RegistrationDesk: React.FC<RegistrationDeskProps> = ({ currentUser 
   const resetVehicleFormState = () => {
     setVehiclePlate('');
     setVehicleRegistrationCard('');
+    setCarteGriseStatus('VALIDE');
+    setCarteGriseStatusNote('');
     setVehicleVin('');
     setVehicleAtrNumber('');
     setVehicleMake('');
@@ -322,6 +329,8 @@ export const RegistrationDesk: React.FC<RegistrationDeskProps> = ({ currentUser 
   const [licenceVersoBase64, setLicenceVersoBase64] = useState<string | null>(null);
   const [licenceVersoName, setLicenceVersoName] = useState<string>('permis_verso.jpg');
   const [licenceVersoMime, setLicenceVersoMime] = useState<string>('image/jpeg');
+  const [licenceStatus, setLicenceStatus] = useState<'VALIDE' | 'NON_VALIDE' | 'PAS_DISPONIBLE'>('VALIDE');
+  const [licenceStatusNote, setLicenceStatusNote] = useState<string>('');
 
   // CNI / Identity Document
   const [cniDocBase64, setCniDocBase64] = useState<string | null>(null);
@@ -332,6 +341,8 @@ export const RegistrationDesk: React.FC<RegistrationDeskProps> = ({ currentUser 
   const [carteGriseBase64, setCarteGriseBase64] = useState<string | null>(null);
   const [carteGriseName, setCarteGriseName] = useState<string>('carte_grise.jpg');
   const [carteGriseMime, setCarteGriseMime] = useState<string>('image/jpeg');
+  const [carteGriseStatus, setCarteGriseStatus] = useState<'VALIDE' | 'NON_VALIDE' | 'PAS_DISPONIBLE'>('VALIDE');
+  const [carteGriseStatusNote, setCarteGriseStatusNote] = useState<string>('');
 
   const [photoVehiculeBase64, setPhotoVehiculeBase64] = useState<string | null>(null);
   const [photoVehiculeName, setPhotoVehiculeName] = useState<string>('photo_vehicule.jpg');
@@ -706,6 +717,14 @@ export const RegistrationDesk: React.FC<RegistrationDeskProps> = ({ currentUser 
         mobileCameraLicenceVersoRef.current.click();
         return;
       }
+      if (target === 'carte_grise' && mobileCameraCarteGriseRef.current) {
+        mobileCameraCarteGriseRef.current.click();
+        return;
+      }
+      if (target === 'photo_vehicule' && mobileCameraPhotoVehiculeRef.current) {
+        mobileCameraPhotoVehiculeRef.current.click();
+        return;
+      }
       setCameraError(
         "La capture caméra directe n'est pas disponible sur ce navigateur. Veuillez sélectionner une photo."
       );
@@ -963,14 +982,14 @@ export const RegistrationDesk: React.FC<RegistrationDeskProps> = ({ currentUser 
     };
 
     const cgDoc = allDocs.find((d) => d.category === 'CARTE_GRISE');
-    if (cgDoc) {
+    if (cgDoc && (cgDoc.hasPhoto !== false && cgDoc.fileSizeBytes !== 0)) {
       fetchDocBlobUrl(cgDoc.id).then((res) => {
         if (res?.url) setSelectedVehicleCarteGriseUrl(res.url);
       });
     }
 
     const photoDoc = allDocs.find((d) => d.category === 'PHOTO_VEHICULE_AVANT' || d.category === 'AUTRE');
-    if (photoDoc) {
+    if (photoDoc && (photoDoc.hasPhoto !== false && photoDoc.fileSizeBytes !== 0)) {
       fetchDocBlobUrl(photoDoc.id).then((res) => {
         if (res?.url && !res.mimeType.includes('pdf')) setSelectedVehiclePhotoUrl(res.url);
       });
@@ -1075,9 +1094,11 @@ export const RegistrationDesk: React.FC<RegistrationDeskProps> = ({ currentUser 
     const trimmedEmergencyPhone = driverEmergencyPhone.trim();
     const trimmedLicense = driverLicense.trim().toUpperCase();
 
-    if (!trimmedFirst || !trimmedLast || !trimmedNin || !trimmedPhone || !trimmedLicense) {
+    if (!trimmedFirst || !trimmedLast || !trimmedNin || !trimmedPhone || (licenceStatus === 'VALIDE' && !trimmedLicense)) {
       setErrorMessage(
-        'Veuillez renseigner le prénom, le nom, le NIN, le téléphone principal et le numéro de permis.'
+        licenceStatus === 'VALIDE'
+          ? 'Veuillez renseigner le prénom, le nom, le NIN, le téléphone principal et le numéro de permis.'
+          : 'Veuillez renseigner le prénom, le nom, le NIN et le téléphone principal.'
       );
       return;
     }
@@ -1103,12 +1124,12 @@ export const RegistrationDesk: React.FC<RegistrationDeskProps> = ({ currentUser 
       setErrorMessage('La photographie portrait du chauffeur est obligatoire pour tout nouvel enrôlement.');
       return;
     }
-    if (!licenceRectoBase64) {
-      setErrorMessage('La numérisation du permis de conduire (Face Avant / Recto) est obligatoire.');
+    if (licenceStatus === 'VALIDE' && !licenceRectoBase64) {
+      setErrorMessage('La numérisation du permis de conduire (Face Avant / Recto) est obligatoire lorsque le permis est VALIDE.');
       return;
     }
-    if (!licenceVersoBase64) {
-      setErrorMessage('La numérisation du permis de conduire (Face Arrière / Verso) est obligatoire.');
+    if (licenceStatus === 'VALIDE' && !licenceVersoBase64) {
+      setErrorMessage('La numérisation du permis de conduire (Face Arrière / Verso) est obligatoire lorsque le permis est VALIDE.');
       return;
     }
     if (!cniDocBase64) {
@@ -1124,41 +1145,53 @@ export const RegistrationDesk: React.FC<RegistrationDeskProps> = ({ currentUser 
 
     const inlineDocuments: Array<{
       category: string;
-      originalName: string;
-      mimeType: string;
-      base64Data: string;
+      status?: 'VALIDE' | 'NON_VALIDE' | 'PAS_DISPONIBLE';
+      statusNote?: string | null;
+      originalName?: string;
+      mimeType?: string;
+      base64Data?: string;
     }> = [];
 
     if (driverPhotoBase64) {
       inlineDocuments.push({
         category: 'PHOTO_PORTRAIT',
+        status: 'VALIDE',
         originalName: driverPhotoName || 'portrait_chauffeur.jpg',
         mimeType: driverPhotoMime || 'image/jpeg',
         base64Data: driverPhotoBase64,
       });
     }
 
-    if (licenceRectoBase64) {
-      inlineDocuments.push({
-        category: 'PERMIS_CONDUIRE_RECTO',
-        originalName: licenceRectoName || 'permis_conduire_recto.jpg',
-        mimeType: licenceRectoMime || 'image/jpeg',
-        base64Data: licenceRectoBase64,
-      });
-    }
+    inlineDocuments.push({
+      category: 'PERMIS_CONDUIRE_RECTO',
+      status: licenceStatus,
+      statusNote: licenceStatusNote.trim() || null,
+      ...(licenceRectoBase64
+        ? {
+            originalName: licenceRectoName || 'permis_conduire_recto.jpg',
+            mimeType: licenceRectoMime || 'image/jpeg',
+            base64Data: licenceRectoBase64,
+          }
+        : {}),
+    });
 
-    if (licenceVersoBase64) {
-      inlineDocuments.push({
-        category: 'PERMIS_CONDUIRE_VERSO',
-        originalName: licenceVersoName || 'permis_conduire_verso.jpg',
-        mimeType: licenceVersoMime || 'image/jpeg',
-        base64Data: licenceVersoBase64,
-      });
-    }
+    inlineDocuments.push({
+      category: 'PERMIS_CONDUIRE_VERSO',
+      status: licenceStatus,
+      statusNote: licenceStatusNote.trim() || null,
+      ...(licenceVersoBase64
+        ? {
+            originalName: licenceVersoName || 'permis_conduire_verso.jpg',
+            mimeType: licenceVersoMime || 'image/jpeg',
+            base64Data: licenceVersoBase64,
+          }
+        : {}),
+    });
 
     if (cniDocBase64) {
       inlineDocuments.push({
         category: 'CNI_RECTO',
+        status: 'VALIDE',
         originalName: cniDocName || 'cni_piece_identite.jpg',
         mimeType: cniDocMime || 'image/jpeg',
         base64Data: cniDocBase64,
@@ -1173,7 +1206,7 @@ export const RegistrationDesk: React.FC<RegistrationDeskProps> = ({ currentUser 
       emergencyContactPhone: trimmedEmergencyPhone,
       emergencyContactName: driverEmergencyName.trim() || null,
       emergencyContactRelation: driverEmergencyRelation || null,
-      drivingLicenseNumber: trimmedLicense,
+      drivingLicenseNumber: trimmedLicense || undefined,
       licenseCategory: driverLicenseCat,
       transportSector: driverTransportSector,
       licenseExpirationDate: driverLicenseExp,
@@ -1307,9 +1340,18 @@ export const RegistrationDesk: React.FC<RegistrationDeskProps> = ({ currentUser 
     const cleanedMake = vehicleMake.trim();
     const cleanedModel = vehicleModel.trim();
 
-    if (!cleanedPlate || !cleanedCard || !cleanedVin || !cleanedAtr || !cleanedMake || !cleanedModel) {
+    if (
+      !cleanedPlate ||
+      (carteGriseStatus === 'VALIDE' && !cleanedCard) ||
+      !cleanedVin ||
+      !cleanedAtr ||
+      !cleanedMake ||
+      !cleanedModel
+    ) {
       setErrorMessage(
-        "Veuillez renseigner la plaque d'immatriculation, le N° de carte grise, le châssis (VIN), le numéro ATR, la marque et le modèle."
+        carteGriseStatus === 'VALIDE'
+          ? "Veuillez renseigner la plaque d'immatriculation, le N° de carte grise, le châssis (VIN), le numéro ATR, la marque et le modèle."
+          : "Veuillez renseigner la plaque d'immatriculation, le châssis (VIN), le numéro ATR, la marque et le modèle."
       );
       return;
     }
@@ -1333,8 +1375,8 @@ export const RegistrationDesk: React.FC<RegistrationDeskProps> = ({ currentUser 
       return;
     }
 
-    if (!carteGriseBase64) {
-      setErrorMessage('La numérisation de la Carte Grise du véhicule est obligatoire.');
+    if (carteGriseStatus === 'VALIDE' && !carteGriseBase64) {
+      setErrorMessage('La numérisation de la Carte Grise du véhicule est obligatoire lorsque son statut est VALIDE.');
       return;
     }
 
@@ -1351,23 +1393,30 @@ export const RegistrationDesk: React.FC<RegistrationDeskProps> = ({ currentUser 
 
     const vehicleDocs: Array<{
       category: string;
-      originalName: string;
-      mimeType: string;
-      base64Data: string;
+      status?: 'VALIDE' | 'NON_VALIDE' | 'PAS_DISPONIBLE';
+      statusNote?: string | null;
+      originalName?: string;
+      mimeType?: string;
+      base64Data?: string;
     }> = [];
 
-    if (carteGriseBase64) {
-      vehicleDocs.push({
-        category: 'CARTE_GRISE',
-        originalName: carteGriseName || 'carte_grise.jpg',
-        mimeType: carteGriseMime || 'image/jpeg',
-        base64Data: carteGriseBase64,
-      });
-    }
+    vehicleDocs.push({
+      category: 'CARTE_GRISE',
+      status: carteGriseStatus,
+      statusNote: carteGriseStatusNote.trim() || null,
+      ...(carteGriseBase64
+        ? {
+            originalName: carteGriseName || 'carte_grise.jpg',
+            mimeType: carteGriseMime || 'image/jpeg',
+            base64Data: carteGriseBase64,
+          }
+        : {}),
+    });
 
     if (photoVehiculeBase64) {
       vehicleDocs.push({
         category: 'PHOTO_VEHICULE_AVANT',
+        status: 'VALIDE',
         originalName: photoVehiculeName || 'photo_vehicule.jpg',
         mimeType: photoVehiculeMime || 'image/jpeg',
         base64Data: photoVehiculeBase64,
@@ -1526,7 +1575,7 @@ export const RegistrationDesk: React.FC<RegistrationDeskProps> = ({ currentUser 
           ownerId: targetOwnerId,
           driverId: vehicleDriverId || null,
           plateNumber: cleanedPlate,
-          registrationCardNumber: cleanedCard,
+          registrationCardNumber: cleanedCard || undefined,
           chassisVin: cleanedVin,
           atrNumber: cleanedAtr,
           aotucLicenseNumber: null,
@@ -1640,6 +1689,41 @@ export const RegistrationDesk: React.FC<RegistrationDeskProps> = ({ currentUser 
 
     return matchesSearch && matchesCommune;
   });
+
+  const renderDocStatusBadge = (
+    docs: DocumentItem[] | undefined,
+    categories: string[],
+    fallbackHasUrl: boolean
+  ) => {
+    const doc = (docs || []).find((d) => categories.includes(d.category));
+    const st = String(doc?.status || (fallbackHasUrl ? 'VALIDE' : 'PAS_DISPONIBLE')).toUpperCase();
+    if (st === 'NON_VALIDE') {
+      return (
+        <span className="px-1.5 py-0.5 bg-amber-100 text-amber-800 text-[10px] font-bold rounded">
+          NON VALIDE
+        </span>
+      );
+    }
+    if (st === 'PAS_DISPONIBLE') {
+      return (
+        <span className="px-1.5 py-0.5 bg-slate-200 text-slate-700 text-[10px] font-bold rounded">
+          PAS DISPONIBLE
+        </span>
+      );
+    }
+    if (!fallbackHasUrl) {
+      return (
+        <span className="px-1.5 py-0.5 bg-slate-100 text-slate-600 text-[10px] font-bold rounded">
+          VALIDE (Sans scan)
+        </span>
+      );
+    }
+    return (
+      <span className="px-1.5 py-0.5 bg-emerald-100 text-emerald-800 text-[10px] font-bold rounded">
+        ✓ VALIDE
+      </span>
+    );
+  };
 
   const renderStatusBadge = (status: string, rejectionReason?: string | null) => {
     switch (status) {
@@ -2008,11 +2092,11 @@ export const RegistrationDesk: React.FC<RegistrationDeskProps> = ({ currentUser 
               <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
                 <div className="sm:col-span-2">
                   <label className="block text-xs font-bold text-slate-700 uppercase mb-1">
-                    N° Permis de Conduire *
+                    N° Permis de Conduire {licenceStatus === 'VALIDE' ? '*' : '(Optionnel si non valide / indisponible)'}
                   </label>
                   <input
                     type="text"
-                    required
+                    required={licenceStatus === 'VALIDE'}
                     value={driverLicense}
                     onChange={(e) => setDriverLicense(e.target.value)}
                     placeholder="PC-GN-2026-XXXXX"
@@ -2273,17 +2357,60 @@ export const RegistrationDesk: React.FC<RegistrationDeskProps> = ({ currentUser 
 
               {/* Dedicated Driving Licence Document Section */}
               <div className="p-3.5 rounded-xl bg-slate-50 border border-slate-200 space-y-3">
-                <div className="flex items-center justify-between">
+                <div className="flex flex-wrap items-center justify-between gap-2">
                   <span className="text-xs font-extrabold text-slate-800 uppercase tracking-wider flex items-center">
                     <FileText className="w-4 h-4 mr-1.5 text-emerald-700" />
-                    Numérisation du Permis de Conduire (Obligatoire)
+                    Permis de Conduire — Statut &amp; Numérisation
                   </span>
-                  <span className="px-2 py-0.5 bg-emerald-100 text-emerald-800 text-[10px] font-bold rounded">
-                    Pièces Officielles
+                  <span
+                    className={`px-2 py-0.5 text-[10px] font-bold rounded ${
+                      licenceStatus === 'VALIDE'
+                        ? 'bg-emerald-100 text-emerald-800'
+                        : licenceStatus === 'NON_VALIDE'
+                        ? 'bg-amber-100 text-amber-800'
+                        : 'bg-slate-200 text-slate-700'
+                    }`}
+                  >
+                    {licenceStatus === 'VALIDE'
+                      ? 'Photo obligatoire (VALIDE)'
+                      : 'Photo optionnelle (non bloquant)'}
                   </span>
                 </div>
+
+                {/* Separate Status Selection: VALIDE / NON VALIDE / PAS DISPONIBLE */}
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 bg-white p-2.5 rounded-xl border border-slate-200">
+                  <div>
+                    <label className="block text-[11px] font-bold text-slate-700 mb-1">
+                      Statut du Permis de Conduire *
+                    </label>
+                    <select
+                      value={licenceStatus}
+                      onChange={(e) => setLicenceStatus(e.target.value as any)}
+                      className="w-full px-2.5 py-1.5 rounded-lg border border-slate-300 text-xs font-bold bg-white"
+                    >
+                      <option value="VALIDE">VALIDE (Photo obligatoire)</option>
+                      <option value="NON_VALIDE">NON VALIDE (Photo optionnelle)</option>
+                      <option value="PAS_DISPONIBLE">PAS DISPONIBLE (Photo optionnelle)</option>
+                    </select>
+                  </div>
+                  <div>
+                    <label className="block text-[11px] font-bold text-slate-700 mb-1">
+                      Observation document (optionnel)
+                    </label>
+                    <input
+                      type="text"
+                      value={licenceStatusNote}
+                      onChange={(e) => setLicenceStatusNote(e.target.value)}
+                      placeholder="Ex: Permis expiré, en renouvellement..."
+                      className="w-full px-2.5 py-1.5 rounded-lg border border-slate-300 text-xs"
+                    />
+                  </div>
+                </div>
+
                 <p className="text-[11px] text-slate-500">
-                  Prenez en photo ou joignez les deux faces du permis de conduire physique du chauffeur.
+                  {licenceStatus === 'VALIDE'
+                    ? 'Prenez en photo ou joignez les deux faces du permis de conduire physique du chauffeur.'
+                    : 'Document signalé NON VALIDE ou PAS DISPONIBLE : la photo est facultative et ne bloque pas le dossier.'}
                 </p>
 
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
@@ -2553,11 +2680,11 @@ export const RegistrationDesk: React.FC<RegistrationDeskProps> = ({ currentUser 
                 </div>
                 <div>
                   <label className="block text-xs font-bold text-slate-700 uppercase mb-1">
-                    N° Carte Grise *
+                    N° Carte Grise {carteGriseStatus === 'VALIDE' ? '*' : '(Optionnel si non valide / indisponible)'}
                   </label>
                   <input
                     type="text"
-                    required
+                    required={carteGriseStatus === 'VALIDE'}
                     value={vehicleRegistrationCard}
                     onChange={(e) => setVehicleRegistrationCard(e.target.value)}
                     placeholder="CG-2026-XXXXX"
@@ -2846,21 +2973,54 @@ export const RegistrationDesk: React.FC<RegistrationDeskProps> = ({ currentUser 
 
               {/* Photographies & Documents Numérisés du Véhicule */}
               <div className="p-3.5 rounded-xl bg-slate-50 border border-slate-200 space-y-3">
-                <div className="flex items-center justify-between">
+                <div className="flex flex-wrap items-center justify-between gap-2">
                   <span className="text-xs font-extrabold text-slate-800 uppercase tracking-wider flex items-center">
                     <Camera className="w-4 h-4 mr-1.5 text-emerald-700" />
-                    Numérisation Documents Véhicule (Obligatoires)
+                    Documents &amp; Carte Grise Véhicule
                   </span>
-                  <span className="text-[10px] text-rose-700 bg-rose-50 px-2 py-0.5 rounded font-bold">
-                    2 pièces obligatoires • Caméra ou Fichier
+                  <span className="text-[10px] text-emerald-800 bg-emerald-100 px-2 py-0.5 rounded font-bold">
+                    {carteGriseStatus === 'VALIDE'
+                      ? 'Carte Grise VALIDE (Photo obligatoire)'
+                      : 'Carte Grise : Photo optionnelle (non bloquant)'}
                   </span>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 bg-white p-2.5 rounded-xl border border-slate-200">
+                  <div>
+                    <label className="block text-[11px] font-bold text-slate-700 mb-1">
+                      Statut de la Carte Grise *
+                    </label>
+                    <select
+                      value={carteGriseStatus}
+                      onChange={(e) => setCarteGriseStatus(e.target.value as any)}
+                      className="w-full px-2.5 py-1.5 rounded-lg border border-slate-300 text-xs font-bold bg-white"
+                    >
+                      <option value="VALIDE">VALIDE (Photo obligatoire)</option>
+                      <option value="NON_VALIDE">NON VALIDE (Photo optionnelle)</option>
+                      <option value="PAS_DISPONIBLE">PAS DISPONIBLE (Photo optionnelle)</option>
+                    </select>
+                  </div>
+                  <div>
+                    <label className="block text-[11px] font-bold text-slate-700 mb-1">
+                      Observation Carte Grise (optionnel)
+                    </label>
+                    <input
+                      type="text"
+                      value={carteGriseStatusNote}
+                      onChange={(e) => setCarteGriseStatusNote(e.target.value)}
+                      placeholder="Ex: Dossier en cours de mutation..."
+                      className="w-full px-2.5 py-1.5 rounded-lg border border-slate-300 text-xs"
+                    />
+                  </div>
                 </div>
 
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                   {/* Carte Grise */}
                   <div className="bg-white p-3 rounded-xl border border-slate-200 space-y-2">
                     <div className="flex items-center justify-between">
-                      <span className="text-xs font-bold text-slate-700">Carte Grise *</span>
+                      <span className="text-xs font-bold text-slate-700">
+                        Carte Grise {carteGriseStatus === 'VALIDE' ? '*' : '(Optionnel)'}
+                      </span>
                       {carteGriseBase64 && (
                         <span className="text-[10px] font-bold text-emerald-700 bg-emerald-50 px-1.5 py-0.5 rounded">
                           ✓ Capturé
@@ -3699,10 +3859,10 @@ export const RegistrationDesk: React.FC<RegistrationDeskProps> = ({ currentUser 
                   <div className="bg-white p-2.5 rounded-lg border border-slate-200">
                     <div className="flex items-center justify-between mb-1.5">
                       <span className="text-[11px] font-bold text-slate-700">Face Avant (Recto)</span>
-                      {selectedDriverLicenceRectoUrl && (
-                        <span className="px-1.5 py-0.5 bg-emerald-100 text-emerald-800 text-[10px] font-bold rounded">
-                          ✓ Vérifié
-                        </span>
+                      {renderDocStatusBadge(
+                        selectedDriver.person?.documents || selectedDriver.documents,
+                        ['PERMIS_CONDUIRE_RECTO', 'PERMIS_CONDUIRE'],
+                        Boolean(selectedDriverLicenceRectoUrl)
                       )}
                     </div>
                     {selectedDriverLicenceRectoUrl ? (
@@ -3735,10 +3895,10 @@ export const RegistrationDesk: React.FC<RegistrationDeskProps> = ({ currentUser 
                   <div className="bg-white p-2.5 rounded-lg border border-slate-200">
                     <div className="flex items-center justify-between mb-1.5">
                       <span className="text-[11px] font-bold text-slate-700">Face Arrière (Verso)</span>
-                      {selectedDriverLicenceVersoUrl && (
-                        <span className="px-1.5 py-0.5 bg-emerald-100 text-emerald-800 text-[10px] font-bold rounded">
-                          ✓ Vérifié
-                        </span>
+                      {renderDocStatusBadge(
+                        selectedDriver.person?.documents || selectedDriver.documents,
+                        ['PERMIS_CONDUIRE_VERSO'],
+                        Boolean(selectedDriverLicenceVersoUrl)
                       )}
                     </div>
                     {selectedDriverLicenceVersoUrl ? (
@@ -3990,10 +4150,10 @@ export const RegistrationDesk: React.FC<RegistrationDeskProps> = ({ currentUser 
                   <div className="bg-white p-2.5 rounded-lg border border-slate-200">
                     <div className="flex items-center justify-between mb-1.5">
                       <span className="text-[11px] font-bold text-slate-700">Carte Grise</span>
-                      {selectedVehicleCarteGriseUrl && (
-                        <span className="px-1.5 py-0.5 bg-emerald-100 text-emerald-800 text-[10px] font-bold rounded">
-                          ✓ Vérifié
-                        </span>
+                      {renderDocStatusBadge(
+                        selectedVehicle.documents,
+                        ['CARTE_GRISE'],
+                        Boolean(selectedVehicleCarteGriseUrl)
                       )}
                     </div>
                     {selectedVehicleCarteGriseUrl ? (
@@ -4026,10 +4186,10 @@ export const RegistrationDesk: React.FC<RegistrationDeskProps> = ({ currentUser 
                   <div className="bg-white p-2.5 rounded-lg border border-slate-200">
                     <div className="flex items-center justify-between mb-1.5">
                       <span className="text-[11px] font-bold text-slate-700">Photo du Véhicule</span>
-                      {selectedVehiclePhotoUrl && (
-                        <span className="px-1.5 py-0.5 bg-emerald-100 text-emerald-800 text-[10px] font-bold rounded">
-                          ✓ Vérifié
-                        </span>
+                      {renderDocStatusBadge(
+                        selectedVehicle.documents,
+                        ['PHOTO_VEHICULE_AVANT', 'AUTRE'],
+                        Boolean(selectedVehiclePhotoUrl)
                       )}
                     </div>
                     {selectedVehiclePhotoUrl ? (
@@ -4167,7 +4327,6 @@ export const RegistrationDesk: React.FC<RegistrationDeskProps> = ({ currentUser 
                     <label className="font-bold text-slate-700 block mb-1">N° Permis</label>
                     <input
                       type="text"
-                      required
                       value={editModal.form.drivingLicenseNumber || ''}
                       onChange={(e) =>
                         setEditModal((p) =>
@@ -4286,7 +4445,6 @@ export const RegistrationDesk: React.FC<RegistrationDeskProps> = ({ currentUser 
                     <label className="font-bold text-slate-700 block mb-1">Carte Grise</label>
                     <input
                       type="text"
-                      required
                       value={editModal.form.registrationCardNumber || ''}
                       onChange={(e) =>
                         setEditModal((p) =>

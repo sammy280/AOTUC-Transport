@@ -60,7 +60,16 @@ export interface ValidationItem {
   targetEntityId?: string;
   submittedAt: string;
   submitterName: string;
-  documents: { category: string; label: string; url: string }[];
+  documents: {
+    id?: string;
+    category: string;
+    label: string;
+    url: string | null;
+    status?: 'VALIDE' | 'NON_VALIDE' | 'PAS_DISPONIBLE' | string;
+    statusLabel?: string;
+    statusNote?: string | null;
+    hasPhoto?: boolean;
+  }[];
   history: {
     reviewerName: string;
     role: string;
@@ -196,7 +205,10 @@ export interface FieldInspectionItem {
     id: string;
     category: string;
     fileUrl: string;
+    originalName?: string | null;
     mimeType: string;
+    fileSizeBytes?: number | null;
+    createdAt?: string;
   }>;
 }
 
@@ -274,6 +286,15 @@ export interface MissionReportItem {
   conclusions?: string | null;
   contributors?: any;
   evidencePhotos?: any;
+  documents?: Array<{
+    id: string;
+    category: string;
+    fileUrl: string;
+    originalName?: string | null;
+    mimeType: string;
+    fileSizeBytes?: number | null;
+    createdAt?: string;
+  }>;
   supervisorNotes?: string | null;
   reviewedByUserId?: string | null;
   reviewedByUser?: {

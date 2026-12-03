@@ -3,6 +3,21 @@ import prisma from '../../utils/prisma.js';
 import logger from '../../utils/logger.js';
 import { AppError } from '../../middlewares/errorHandler.js';
 import SocketService from '../../services/socketService.js';
+import FieldMediaService from './field-media.service.js';
+
+const INSPECTION_DOCUMENT_SAFE_SELECT = {
+  id: true,
+  inspectionId: true,
+  missionReportId: true,
+  category: true,
+  fileUrl: true,
+  originalName: true,
+  fileSizeBytes: true,
+  uploadedByUserId: true,
+  fileHash: true,
+  mimeType: true,
+  createdAt: true,
+};
 
 export class InspectionsService {
   /**
@@ -146,7 +161,7 @@ export class InspectionsService {
               locationName: true,
             },
           },
-          documents: true,
+          documents: { select: INSPECTION_DOCUMENT_SAFE_SELECT },
         },
         orderBy: { inspectedAt: 'desc' },
       }),
@@ -293,14 +308,9 @@ export class InspectionsService {
     const observations = data.notes || data.observations || null;
     const violations = data.infractions || data.violations || [];
 
-    const documentsToCreate = Array.isArray(data.documents)
-      ? data.documents.map((d) => ({
-          category: d.documentType || d.category || 'VIOLATION_EVIDENCE',
-          fileUrl: d.fileUrl,
-          mimeType: d.mimeType || 'image/jpeg',
-          fileHash: d.fileHash || null,
-        }))
-      : [];
+    const rawDocs = Array.isArray(data.documents) ? data.documents : [];
+    const normalizedPhotos = FieldMediaService.normalizePhotoInputs([], rawDocs);
+    FieldMediaService.prevalidatePhotoInputs(normalizedPhotos, user.id);
 
     const result = await prisma.$transaction(async (tx) => {
       const inspection = await tx.fieldInspection.create({
@@ -328,11 +338,6 @@ export class InspectionsService {
           latitude: data.latitude || null,
           longitude: data.longitude || null,
           locationName: data.locationName || assignment.locationName || null,
-          documents: documentsToCreate.length > 0
-            ? {
-                create: documentsToCreate,
-              }
-            : undefined,
         },
         include: {
           commune: { select: { id: true, code: true, name: true } },
@@ -344,9 +349,20 @@ export class InspectionsService {
               employeeNumber: true,
             },
           },
-          documents: true,
+          documents: { select: INSPECTION_DOCUMENT_SAFE_SELECT },
         },
       });
+
+      const persistedDocs = [];
+      for (const photo of normalizedPhotos) {
+        const savedDoc = await FieldMediaService.persistPhotoRecord(photo, {
+          inspectionId: inspection.id,
+          uploadedByUserId: user.id,
+          db: tx,
+        });
+        persistedDocs.push(savedDoc);
+      }
+      inspection.documents = persistedDocs;
 
       // If assignment was ASSIGNED, transition to IN_PROGRESS upon first active inspection
       if (assignment.status === 'ASSIGNED') {
@@ -368,6 +384,7 @@ export class InspectionsService {
             outcome: inspection.outcome,
             plateNumber: inspection.plateNumber,
             licenseNumber: inspection.licenseNumber,
+            photosCount: persistedDocs.length,
           },
         },
       });
@@ -395,6 +412,62 @@ export class InspectionsService {
     });
 
     return result;
+  }
+
+  /**
+   * Attaches additional camera/gallery photos to an existing field inspection.
+   */
+  static async attachPhotosToInspection(user, inspectionId, reqFiles = [], jsonPhotos = []) {
+    const inspection = await this.getInspectionById(user, inspectionId);
+    if (
+      inspection.assignment?.status === 'COMPLETED' ||
+      inspection.assignment?.status === 'CANCELLED'
+    ) {
+      throw new AppError(
+        'Impossible d ajouter des photos : la mission rattachée est clôturée ou annulée.',
+        400,
+        'MISSION_TERMINATED'
+      );
+    }
+
+    const normalizedPhotos = FieldMediaService.normalizePhotoInputs(reqFiles, jsonPhotos);
+    if (normalizedPhotos.length === 0) {
+      throw new AppError('Aucune photo valide fournie.', 400, 'NO_PHOTOS_PROVIDED');
+    }
+    FieldMediaService.prevalidatePhotoInputs(normalizedPhotos, user.id);
+
+    const savedDocs = await prisma.$transaction(async (tx) => {
+      const created = [];
+      for (const photo of normalizedPhotos) {
+        created.push(
+          await FieldMediaService.persistPhotoRecord(photo, {
+            inspectionId: inspection.id,
+            uploadedByUserId: user.id,
+            db: tx,
+          })
+        );
+      }
+
+      await tx.auditLog.create({
+        data: {
+          actor: user?.id ? { connect: { id: user.id } } : undefined,
+          action: 'FIELD_INSPECTION_PHOTOS_ATTACHED',
+          targetModule: 'FIELD_OPERATIONS',
+          targetRecordId: inspection.id,
+          newValues: {
+            addedCount: created.length,
+            documentIds: created.map((d) => d.id),
+          },
+        },
+      });
+
+      return created;
+    });
+
+    return {
+      inspectionId: inspection.id,
+      added: savedDocs,
+    };
   }
 }
 

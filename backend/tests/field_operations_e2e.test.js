@@ -64,6 +64,7 @@ describe('AOTUC Field Operations — Consolidated End-to-End Test Suite', () => 
 
     const agents = await prisma.user.findMany({
       where: {
+        communeId: kaloumCommune.id,
         roles: { some: { role: { name: 'AGENT_TERRAIN' } } },
       },
       include: { roles: { include: { role: true } } },
