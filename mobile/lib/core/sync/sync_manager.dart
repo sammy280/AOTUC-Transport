@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:convert';
 import 'package:flutter/foundation.dart';
 import 'package:http/http.dart' as http;
+import '../auth/auth_service.dart';
 import '../database/offline_database.dart';
 import '../services/media_and_gps_service.dart';
 
@@ -13,6 +14,7 @@ class SyncBatchSummary {
   final int failed;
   final bool wasSkippedDuplicateCall;
   final bool networkFailed;
+  final bool maintenanceBlocked;
   final String message;
   final DateTime timestamp;
 
@@ -24,6 +26,7 @@ class SyncBatchSummary {
     required this.failed,
     this.wasSkippedDuplicateCall = false,
     this.networkFailed = false,
+    this.maintenanceBlocked = false,
     required this.message,
     required this.timestamp,
   });
@@ -35,6 +38,7 @@ class SyncManager extends ChangeNotifier {
   final String agentUserId;
   final String? deviceId;
   final http.Client _httpClient;
+  final AuthService? authService;
 
   // Mutex / In-flight lock to prevent simultaneous duplicate synchronization
   static final Map<String, Future<SyncBatchSummary>> _activeSyncByAgent = {};
@@ -54,6 +58,7 @@ class SyncManager extends ChangeNotifier {
     required this.agentUserId,
     this.deviceId,
     http.Client? httpClient,
+    this.authService,
   }) : _httpClient = httpClient ?? http.Client();
 
   bool get isSyncing => _isSyncing || _activeSyncByAgent.containsKey(agentUserId);
@@ -137,6 +142,11 @@ class SyncManager extends ChangeNotifier {
       final response = await _httpClient
           .get(uri, headers: headers)
           .timeout(const Duration(seconds: 8));
+
+      if (response.statusCode == 503) {
+        await authService?.handleMaintenanceResponse(response);
+        return false;
+      }
 
       if (response.statusCode == 200) {
         _isOnline = true;
@@ -590,7 +600,32 @@ class SyncManager extends ChangeNotifier {
           message: summaryMsg,
           timestamp: DateTime.now(),
         );
+      } else if (response.statusCode == 503) {
+        await authService?.handleMaintenanceResponse(response);
+        const maintMsg =
+            'Maintenance système en cours : vos dossiers et photos restent en file locale (PENDING) et synchroniseront après rétablissement.';
+        for (final item in validItemsToPush) {
+          await OfflineDatabase.instance.resetDraftForRetry(
+            clientId: item['clientGeneratedId'] as String,
+            agentUserId: agentUserId,
+          );
+        }
+        _lastSyncHadError = true;
+        _lastSummaryMessage = maintMsg;
+        return SyncBatchSummary(
+          totalItems: pending.length,
+          accepted: 0,
+          duplicates: 0,
+          conflicts: 0,
+          failed: 0,
+          maintenanceBlocked: true,
+          message: maintMsg,
+          timestamp: DateTime.now(),
+        );
       } else {
+        if (response.statusCode == 401 || response.statusCode == 403) {
+          await authService?.handleHttpStatusRejection(response);
+        }
         // Non-200 HTTP response -> preserve all items safely as FAILED for retry
         final serverMsg =
             'Le serveur AOTUC a répondu avec le code ${response.statusCode}. Vos dossiers restent protégés hors-ligne.';

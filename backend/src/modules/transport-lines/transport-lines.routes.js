@@ -14,19 +14,19 @@ router.use(authenticateToken);
 
 router.post(
   '/',
-  requireRoles('DIRECTOR', 'SUPER_ADMIN'),
+  requireRoles('DIRECTOR', 'SUPER_ADMIN', 'IT'),
   TransportLinesController.createLine
 );
 
 router.post(
   '/stops',
-  requireRoles('DIRECTOR', 'CHEF_SERVICE', 'SUPER_ADMIN'),
+  requireRoles('DIRECTOR', 'CHEF_SERVICE', 'SUPER_ADMIN', 'IT'),
   TransportLinesController.createStop
 );
 
 router.post(
   '/assign-stops',
-  requireRoles('DIRECTOR', 'CHEF_SERVICE', 'SUPER_ADMIN'),
+  requireRoles('DIRECTOR', 'CHEF_SERVICE', 'SUPER_ADMIN', 'IT'),
   TransportLinesController.assignStops
 );
 

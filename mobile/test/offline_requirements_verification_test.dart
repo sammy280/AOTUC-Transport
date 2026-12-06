@@ -259,7 +259,7 @@ void main() {
 
       await tester.enterText(find.byKey(const Key('vehicle_plate_input')), 'RC-OFFLINE-01');
       await tester.enterText(find.byKey(const Key('vehicle_card_input')), 'CG-OFFLINE-01');
-      await tester.enterText(find.byKey(const Key('vehicle_vin_input')), 'VIN-OFFLINE-01');
+      await tester.enterText(find.byKey(const Key('vehicle_vin_input')), '1HGCM82633A000001');
       await tester.enterText(find.byKey(const Key('vehicle_atr_input')), 'ATR-GN-2026-999');
       await tester.enterText(find.byKey(const Key('vehicle_aotuc_lic_input')), 'AOTUC-LIC-0088');
       await tester.enterText(find.byKey(const Key('vehicle_make_input')), 'Toyota');

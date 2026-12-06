@@ -183,9 +183,10 @@ export class BadgeService {
   static enforceBadgeValidationScope(actorUser, driver) {
     const userRoles = actorUser?.roles || [];
     const isDirector = userRoles.includes('DIRECTOR');
+    const isIT = userRoles.includes('IT');
     const isChef = userRoles.includes('CHEF_SERVICE');
 
-    if (!isDirector && !isChef) {
+    if (!isDirector && !isChef && !isIT) {
       throw new AppError(
         'Permissions insuffisantes : votre rôle ne vous autorise pas à valider ou rejeter un badge chauffeur.',
         403,
@@ -193,7 +194,7 @@ export class BadgeService {
       );
     }
 
-    if (isChef && !isDirector) {
+    if (isChef && !isDirector && !isIT) {
       const driverCommuneId = driver?.person?.communeId || null;
       if (actorUser.communeId && driverCommuneId && actorUser.communeId !== driverCommuneId) {
         throw new AppError(
@@ -382,7 +383,7 @@ export class BadgeService {
         ? latestBadge.badgeNumber
         : latestBadge && (latestBadge.status === 'REVOQUE' || latestBadge.status === 'SUSPENDU')
         ? latestBadge.badgeNumber
-        : driver.officialBadgeNumber || `EN-ATTENTE (${driver.drivingLicenseNumber})`;
+        : driver.officialBadgeNumber || `EN-ATTENTE (${driver.drivingLicenseNumber || 'Sans N° permis'})`;
 
     const sector = resolveDriverTransportSector(driver);
     const {
@@ -395,7 +396,7 @@ export class BadgeService {
     } = resolveDriverVehicleAndUnion(driver);
     const rawQrPayload =
       activeBadge?.qrPayload ||
-      `APERÇU_NON_SIGNÉ.ed25519_2026_01.DRV_${driver.id.slice(0, 8)}.${driver.drivingLicenseNumber}`;
+      `APERÇU_NON_SIGNÉ.ed25519_2026_01.DRV_${driver.id.slice(0, 8)}.${driver.drivingLicenseNumber || 'ND'}`;
     const verificationUrl = activeBadge
       ? CryptoSignatureService.buildVerificationUrl(activeBadge.qrPayload)
       : null;
@@ -405,7 +406,7 @@ export class BadgeService {
       badgeId: latestBadge?.id || null,
       driverId: driver.id,
       badgeNumber: badgeNumberDisplay,
-      registrationNumber: latestBadge?.badgeNumber || driver.drivingLicenseNumber,
+      registrationNumber: latestBadge?.badgeNumber || driver.drivingLicenseNumber || 'Non renseigné',
       hasIssuedBadge: Boolean(activeBadge),
       driverName: `${driver.person?.firstName || ''} ${driver.person?.lastName || ''}`.trim(),
       firstName: driver.person?.firstName || '',
@@ -415,7 +416,7 @@ export class BadgeService {
         : 'Non renseignée',
       phoneNumber: driver.person?.phoneNumber || 'N/A',
       nin: driver.person?.nin || 'N/A',
-      licenseNumber: driver.drivingLicenseNumber,
+      licenseNumber: driver.drivingLicenseNumber || 'Non renseigné',
       categories: driver.licenseCategory || 'B',
       licenseExpirationDate: driver.licenseExpirationDate
         ? new Date(driver.licenseExpirationDate).toISOString().slice(0, 10)
@@ -1558,7 +1559,7 @@ export class BadgeService {
       unionName,
       atrNumber,
       aotucLicenseNumber,
-      licenseNumber: badge.driver.drivingLicenseNumber,
+      licenseNumber: badge.driver.drivingLicenseNumber || 'Non renseigné',
       category: badge.driver.licenseCategory,
       sectorCode: sector.code,
       sectorLabel: sector.label,

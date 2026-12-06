@@ -30,10 +30,22 @@ router.get('/migrations', ITController.getMigrations);
 // 6. Diagnostics & System Health
 router.get('/diagnostics', ITController.getDiagnostics);
 
-// 7. Safe User Deletion with Attribution Preservation
+// 7. Global Persistent Maintenance Mode Control
+router.get('/maintenance', ITController.getMaintenanceState);
+router.post('/maintenance/enable', ITController.enableMaintenance);
+router.post('/maintenance/extend', ITController.extendMaintenance);
+router.post('/maintenance/disable', ITController.disableMaintenance);
+
+// 8. User Lifecycle Management (Dependencies, Archive, Restore, Permanent Delete)
+router.get('/users/:id/dependencies', ITController.getUserDependencies);
+router.post('/users/:id/archive', ITController.archiveUser);
+router.post('/users/:id/restore', ITController.restoreUser);
 router.delete('/users/:id', ITController.deleteUser);
 
-// 8. Safe Operational Record Deletion with Audit Trail
+// 9. Operational Record Lifecycle (Dependencies, Archive, Restore, Permanent Delete)
+router.get('/records/:entityType/:id/dependencies', ITController.getRecordDependencies);
+router.post('/records/:entityType/:id/archive', ITController.archiveRecord);
+router.post('/records/:entityType/:id/restore', ITController.restoreRecord);
 router.delete('/records/:entityType/:id', ITController.deleteRecord);
 
 export default router;

@@ -604,6 +604,7 @@ export class MissionReportsService {
     const isAssigned = report.assignment.assignedUserId === user.id ||
       report.assignment.assignedAgents?.some((a) => a.agentUserId === user.id) ||
       user.roles?.includes('SUPER_ADMIN') ||
+      user.roles?.includes('IT') ||
       user.roles?.includes('CHEF_SERVICE');
 
     if (!isAssigned) {
@@ -730,6 +731,7 @@ export class MissionReportsService {
           assignment.assignedAgents?.some((a) => a.agentUserId === user.id) ||
           user.roles?.includes('SUPER_ADMIN') ||
           user.roles?.includes('DIRECTOR') ||
+          user.roles?.includes('IT') ||
           user.roles?.includes('CHEF_SERVICE');
         if (!isAssigned) {
           throw new AppError('Accès refusé : vous devez être assigné à cette mission.', 403, 'FORBIDDEN');
@@ -829,7 +831,7 @@ export class MissionReportsService {
    * Strictly enforces mandatory review notes and records version snapshot decision.
    */
   static async reviewReport(user, reportId, data) {
-    const isSuperOrDirector = user.roles?.includes('SUPER_ADMIN') || user.roles?.includes('DIRECTOR');
+    const isSuperOrDirector = user.roles?.includes('SUPER_ADMIN') || user.roles?.includes('DIRECTOR') || user.roles?.includes('IT');
     const isChef = user.roles?.includes('CHEF_SERVICE');
 
     if (!isSuperOrDirector && !isChef) {

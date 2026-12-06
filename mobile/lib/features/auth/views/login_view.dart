@@ -201,7 +201,18 @@ class _LoginViewState extends State<LoginView> {
                           const SizedBox(height: 20),
 
                           // Status & Error Banners
-                          if (status == AuthStatus.accountDeactivated)
+                          if (widget.authService.isMaintenanceActive)
+                            _buildStatusBanner(
+                              key: const Key('login_maintenance_banner'),
+                              icon: Icons.build_rounded,
+                              title: 'MAINTENANCE EN COURS (ACCÈS RÉSERVÉ IT)',
+                              message: widget.authService.maintenanceInfo?.message ??
+                                  'La plateforme est en maintenance. Seuls les administrateurs IT peuvent se connecter.',
+                              backgroundColor: const Color(0xFFFFFBEB),
+                              borderColor: const Color(0xFFD97706),
+                              textColor: const Color(0xFF92400E),
+                            )
+                          else if (status == AuthStatus.accountDeactivated)
                             _buildStatusBanner(
                               key: const Key('deactivated_banner'),
                               icon: Icons.block,

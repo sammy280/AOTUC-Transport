@@ -17,73 +17,73 @@ import { AppError } from '../../middlewares/errorHandler.js';
  */
 
 export const VALID_TRANSITIONS = [
-  // 1. Level 1 / Correction Resubmission: Agent Submits Draft or Corrected File to Chef des Agents (Level 2)
+  // 1. Level 1 / Correction Resubmission: Agent (or IT Admin) Submits Draft or Corrected File to Level 2
   {
     action: 'SUBMIT',
     from: ['BROUILLON', 'RETOURNE_POUR_CORRECTION'],
     to: 'SOUMIS_NIVEAU2',
     targetLevel: 2,
-    allowedRoles: ['AGENT_TERRAIN', 'CHEF_SERVICE'],
+    allowedRoles: ['AGENT_TERRAIN', 'CHEF_SERVICE', 'IT'],
     requireComment: false,
     disallowSelfReview: false,
   },
-  // 2. Level 2 (Chef des Agents): Validate L2 and Forward to Directeur Général (Level 3)
+  // 2. Level 2 (Chef des Agents or IT Admin): Validate L2 and Forward to Directeur Général (Level 3)
   {
     action: 'FORWARD_TO_L3',
     from: ['SOUMIS_NIVEAU2'],
     to: 'EN_ATTENTE_NIVEAU3',
     targetLevel: 3,
-    allowedRoles: ['CHEF_SERVICE'],
+    allowedRoles: ['CHEF_SERVICE', 'IT'],
     requireComment: false,
     disallowSelfReview: true,
   },
-  // 3. Level 3 (Directeur Général): Final Approval of L2-Validated Dossier
+  // 3. Level 3 (Directeur Général or IT Admin): Final Approval of L2-Validated Dossier
   {
     action: 'APPROVE_FINAL',
     from: ['EN_ATTENTE_NIVEAU3'],
     to: 'VALIDE',
     targetLevel: 3,
-    allowedRoles: ['DIRECTOR'],
+    allowedRoles: ['DIRECTOR', 'IT'],
     requireComment: false,
     disallowSelfReview: true,
   },
-  // 4a. Level 2 (Chef des Agents): Reject with Mandatory Reason
+  // 4a. Level 2 (Chef des Agents or IT Admin): Reject with Mandatory Reason
   {
     action: 'REJECT',
     from: ['SOUMIS_NIVEAU2'],
     to: 'REJETE',
     targetLevel: 2,
-    allowedRoles: ['CHEF_SERVICE'],
+    allowedRoles: ['CHEF_SERVICE', 'IT'],
     requireComment: true,
     disallowSelfReview: true,
   },
-  // 4b. Level 3 (Directeur Général): Final Reject with Mandatory Reason
+  // 4b. Level 3 (Directeur Général or IT Admin): Final Reject with Mandatory Reason
   {
     action: 'REJECT',
     from: ['EN_ATTENTE_NIVEAU3'],
     to: 'REJETE',
     targetLevel: 3,
-    allowedRoles: ['DIRECTOR'],
+    allowedRoles: ['DIRECTOR', 'IT'],
     requireComment: true,
     disallowSelfReview: true,
   },
-  // 5a. Level 2 (Chef des Agents): Return to Agent for Document/Data Correction
+  // 5a. Level 2 (Chef des Agents or IT Admin): Return to Agent for Document/Data Correction
   {
     action: 'RETURN_FOR_CORRECTION',
     from: ['SOUMIS_NIVEAU2'],
     to: 'RETOURNE_POUR_CORRECTION',
     targetLevel: 1,
-    allowedRoles: ['CHEF_SERVICE'],
+    allowedRoles: ['CHEF_SERVICE', 'IT'],
     requireComment: true,
     disallowSelfReview: true,
   },
-  // 5b. Level 3 (Directeur Général): Return to Agent for Correction
+  // 5b. Level 3 (Directeur Général or IT Admin): Return to Agent for Correction
   {
     action: 'RETURN_FOR_CORRECTION',
     from: ['EN_ATTENTE_NIVEAU3'],
     to: 'RETOURNE_POUR_CORRECTION',
     targetLevel: 1,
-    allowedRoles: ['DIRECTOR'],
+    allowedRoles: ['DIRECTOR', 'IT'],
     requireComment: true,
     disallowSelfReview: true,
   },
@@ -105,7 +105,7 @@ export class ValidationStateMachine {
     const userRoles = reviewerUser?.roles || [];
 
     if (currentStatus === 'SOUMIS_NIVEAU2') {
-      if (action === 'APPROVE_FINAL' && userRoles.includes('CHEF_SERVICE') && !userRoles.includes('DIRECTOR')) {
+      if (action === 'APPROVE_FINAL' && userRoles.includes('CHEF_SERVICE') && !userRoles.includes('DIRECTOR') && !userRoles.includes('IT')) {
         throw new AppError(
           'Habilitation Niveau 2 : le Chef des Agents doit utiliser FORWARD_TO_L3 pour transmettre le dossier validé au Directeur Général (Niveau 3).',
           403,
@@ -115,7 +115,8 @@ export class ValidationStateMachine {
       if (
         ['APPROVE_FINAL', 'REJECT', 'RETURN_FOR_CORRECTION'].includes(action) &&
         userRoles.includes('DIRECTOR') &&
-        !userRoles.includes('CHEF_SERVICE')
+        !userRoles.includes('CHEF_SERVICE') &&
+        !userRoles.includes('IT')
       ) {
         throw new AppError(
           'Circuit hiérarchique requis : ce dossier doit d abord être examiné et transmis au Niveau 3 par le Chef des Agents (CHEF_SERVICE).',
@@ -174,7 +175,7 @@ export class ValidationStateMachine {
 
     // 5. Enforce Strict Territorial Scope for Chef des Agents (CHEF_SERVICE) — Fail Closed
     const isGlobalAuthority =
-      userRoles.includes('DIRECTOR') || userRoles.includes('SUPER_ADMIN');
+      userRoles.includes('DIRECTOR') || userRoles.includes('SUPER_ADMIN') || userRoles.includes('IT');
     if (userRoles.includes('CHEF_SERVICE') && !isGlobalAuthority) {
       if (!reviewerUser.communeId) {
         throw new AppError(

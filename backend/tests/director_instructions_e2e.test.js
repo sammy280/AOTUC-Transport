@@ -562,4 +562,266 @@ describe('Director Directives End-to-End Suite (Documents, Field Media, Validati
     expect(fieldViewSrc).toContain('chefCommuneName');
     expect(fieldViewSrc).toContain("useState<string>(\n    isChef ? chefCommuneName : 'ALL'");
   });
+
+  it('6. Optional document numbers (NIN, permis, carte grise, ATR) succeed online & offline while 17-char chassisVin stays strictly mandatory', async () => {
+    const suffix = Date.now().toString().slice(-6);
+    const validVin1 = `1HGCM82633A${suffix}`;
+    const validVin2 = `2HGCM82633B${suffix}`;
+
+    // 6A. Two drivers with mandatory document categories (no NIM / no permis N° / no expiration) -> both 201 (multiple NULLs allowed)
+    const baseValidPhotos = [
+      {
+        category: 'PHOTO_PORTRAIT',
+        status: 'VALIDE',
+        originalName: 'portrait.png',
+        mimeType: 'image/png',
+        base64Data: TINY_PNG_B64,
+      },
+      {
+        category: 'CNI_RECTO',
+        status: 'VALIDE',
+        originalName: 'cni.png',
+        mimeType: 'image/png',
+        base64Data: TINY_PNG_B64,
+      },
+    ];
+
+    const drv1Res = await request(app)
+      .post('/api/v1/registration/drivers')
+      .set('Authorization', `Bearer ${agentKaloumToken}`)
+      .send({
+        firstName: 'Alseny',
+        lastName: 'SansNums',
+        phoneNumber: `+224625${suffix}`,
+        emergencyContactPhone: `+224664${suffix}`,
+        commune: 'Kaloum',
+        documents: [
+          ...baseValidPhotos,
+          {
+            category: 'PERMIS_CONDUIRE_RECTO',
+            status: 'VALIDE',
+            originalName: 'permis_alseny_r.png',
+            mimeType: 'image/png',
+            base64Data: TINY_PNG_B64,
+          },
+          {
+            category: 'PERMIS_CONDUIRE_VERSO',
+            status: 'VALIDE',
+            originalName: 'permis_alseny_v.png',
+            mimeType: 'image/png',
+            base64Data: TINY_PNG_B64,
+          },
+        ],
+      });
+    expect(drv1Res.statusCode).toBe(201);
+    expect(drv1Res.body.data.drivingLicenseNumber).toBeNull();
+    expect(drv1Res.body.data.person.nin).toBeNull();
+    createdDriverIds.push(drv1Res.body.data.id);
+
+    const drv2Res = await request(app)
+      .post('/api/v1/registration/drivers')
+      .set('Authorization', `Bearer ${agentKaloumToken}`)
+      .send({
+        firstName: 'Mamadou',
+        lastName: 'SansNumsDeux',
+        phoneNumber: `+224626${suffix}`,
+        emergencyContactPhone: `+224665${suffix}`,
+        commune: 'Kaloum',
+        nin: '',
+        drivingLicenseNumber: '',
+        licenseExpirationDate: '',
+        documents: [
+          ...baseValidPhotos,
+          {
+            category: 'PERMIS_CONDUIRE_RECTO',
+            status: 'PAS_DISPONIBLE',
+          },
+          {
+            category: 'PERMIS_CONDUIRE_VERSO',
+            status: 'PAS_DISPONIBLE',
+          },
+        ],
+      });
+    expect(drv2Res.statusCode).toBe(201);
+    expect(drv2Res.body.data.drivingLicenseNumber).toBeNull();
+    expect(drv2Res.body.data.person.nin).toBeNull();
+    createdDriverIds.push(drv2Res.body.data.id);
+
+    // 6B. Owner without NIN -> 201
+    const ownRes = await request(app)
+      .post('/api/v1/registration/owners')
+      .set('Authorization', `Bearer ${agentKaloumToken}`)
+      .send({
+        firstName: 'Mariama',
+        lastName: 'ProprioSansNin',
+        phoneNumber: `+224627${suffix}`,
+        commune: 'Kaloum',
+      });
+    expect(ownRes.statusCode).toBe(201);
+    expect(ownRes.body.data.person.nin).toBeNull();
+    createdOwnerIds.push(ownRes.body.data.id);
+
+    // 6C. Vehicle with optional carte grise & ATR omitted + invalid/missing VIN -> 400; with valid 17-char VIN -> 201
+    const missingVinRes = await request(app)
+      .post('/api/v1/registration/vehicles')
+      .set('Authorization', `Bearer ${agentKaloumToken}`)
+      .send({
+        ownerId: ownRes.body.data.id,
+        plateNumber: `KL-${suffix}-NOVIN`,
+        vehicleType: 'TAXI_COLLECTIF',
+        make: 'Toyota',
+        model: 'Corolla',
+        documents: [
+          { category: 'CARTE_GRISE', status: 'PAS_DISPONIBLE' },
+          { category: 'PHOTO_VEHICULE_AVANT', status: 'VALIDE', originalName: 'av.png', mimeType: 'image/png', base64Data: TINY_PNG_B64 },
+        ],
+      });
+    expect(missingVinRes.statusCode).toBe(400);
+
+    const invalidVinRes = await request(app)
+      .post('/api/v1/registration/vehicles')
+      .set('Authorization', `Bearer ${agentKaloumToken}`)
+      .send({
+        ownerId: ownRes.body.data.id,
+        plateNumber: `KL-${suffix}-BADVIN`,
+        chassisVin: `1HGCM82633I${suffix}`, // contains forbidden 'I'
+        vehicleType: 'TAXI_COLLECTIF',
+        make: 'Toyota',
+        model: 'Corolla',
+        documents: [
+          { category: 'CARTE_GRISE', status: 'NON_VALIDE' },
+          { category: 'PHOTO_VEHICULE_AVANT', status: 'VALIDE', originalName: 'av.png', mimeType: 'image/png', base64Data: TINY_PNG_B64 },
+        ],
+      });
+    expect(invalidVinRes.statusCode).toBe(400);
+
+    const validVehRes = await request(app)
+      .post('/api/v1/registration/vehicles')
+      .set('Authorization', `Bearer ${agentKaloumToken}`)
+      .send({
+        ownerId: ownRes.body.data.id,
+        plateNumber: `KL-${suffix}-OK`,
+        chassisVin: validVin1,
+        vehicleType: 'TAXI_COLLECTIF',
+        make: 'Toyota',
+        model: 'Corolla',
+        documents: [
+          { category: 'CARTE_GRISE', status: 'VALIDE', originalName: 'cg.png', mimeType: 'image/png', base64Data: TINY_PNG_B64 },
+          { category: 'PHOTO_VEHICULE_AVANT', status: 'VALIDE', originalName: 'av.png', mimeType: 'image/png', base64Data: TINY_PNG_B64 },
+        ],
+      });
+    expect(validVehRes.statusCode).toBe(201);
+    expect(validVehRes.body.data.registrationCardNumber).toBeNull();
+    expect(validVehRes.body.data.atrNumber).toBeNull();
+    expect(validVehRes.body.data.chassisVin).toBe(validVin1);
+    createdVehicleIds.push(validVehRes.body.data.id);
+
+    // 6D. Offline sync/push supports empty optional numbers while still enforcing 17-char chassisVin
+    const drvSyncCid = crypto.randomUUID();
+    const ownSyncCid = crypto.randomUUID();
+    const vehSyncCid = crypto.randomUUID();
+    const vehBadVinCid = crypto.randomUUID();
+
+    const syncOkRes = await request(app)
+      .post('/api/v1/sync/push')
+      .set('Authorization', `Bearer ${agentKaloumToken}`)
+      .send({
+        deviceId: `DEV-OPT-${suffix}`,
+        items: [
+          {
+            clientGeneratedId: drvSyncCid,
+            entityType: 'DRIVER',
+            createdOfflineAt: new Date().toISOString(),
+            payload: {
+              firstName: 'Offline',
+              lastName: 'DriverOpt',
+              phoneNumber: `+224628${suffix}`,
+              emergencyContactPhone: `+224666${suffix}`,
+              commune: 'Kaloum',
+              documents: [
+                ...baseValidPhotos,
+                { category: 'PERMIS_CONDUIRE_RECTO', status: 'NON_VALIDE' },
+                { category: 'PERMIS_CONDUIRE_VERSO', status: 'NON_VALIDE' },
+              ],
+            },
+          },
+          {
+            clientGeneratedId: ownSyncCid,
+            entityType: 'OWNER',
+            createdOfflineAt: new Date().toISOString(),
+            payload: {
+              firstName: 'Offline',
+              lastName: 'OwnerOpt',
+              phoneNumber: `+224629${suffix}`,
+              commune: 'Kaloum',
+            },
+          },
+          {
+            clientGeneratedId: vehSyncCid,
+            entityType: 'VEHICLE',
+            createdOfflineAt: new Date().toISOString(),
+            payload: {
+              ownerId: ownRes.body.data.id,
+              plateNumber: `KL-${suffix}-SY`,
+              chassisVin: validVin2,
+              vehicleType: 'TAXI_COLLECTIF',
+              make: 'Renault',
+              model: 'Logan',
+              documents: [
+                { category: 'CARTE_GRISE', status: 'PAS_DISPONIBLE' },
+                { category: 'PHOTO_VEHICULE_AVANT', status: 'VALIDE', originalName: 'av2.png', mimeType: 'image/png', base64Data: TINY_PNG_B64 },
+              ],
+            },
+          },
+        ],
+      });
+    expect(syncOkRes.statusCode).toBe(200);
+    expect(syncOkRes.body.data.accepted).toBe(3);
+    expect(syncOkRes.body.data.failed).toBe(0);
+
+    for (const r of syncOkRes.body.data.results) {
+      if (r.clientGeneratedId === drvSyncCid && r.serverRecordId) createdDriverIds.push(r.serverRecordId);
+      if (r.clientGeneratedId === ownSyncCid && r.serverRecordId) createdOwnerIds.push(r.serverRecordId);
+      if (r.clientGeneratedId === vehSyncCid && r.serverRecordId) createdVehicleIds.push(r.serverRecordId);
+    }
+
+    const syncBadVinRes = await request(app)
+      .post('/api/v1/sync/push')
+      .set('Authorization', `Bearer ${agentKaloumToken}`)
+      .send({
+        deviceId: `DEV-OPT-${suffix}`,
+        items: [
+          {
+            clientGeneratedId: vehBadVinCid,
+            entityType: 'VEHICLE',
+            createdOfflineAt: new Date().toISOString(),
+            payload: {
+              ownerId: ownRes.body.data.id,
+              plateNumber: `KL-${suffix}-BD`,
+              chassisVin: 'SHORT-VIN',
+              vehicleType: 'TAXI_COLLECTIF',
+              make: 'Renault',
+              model: 'Logan',
+              documents: [
+                { category: 'CARTE_GRISE', status: 'PAS_DISPONIBLE' },
+                { category: 'PHOTO_VEHICULE_AVANT', status: 'VALIDE', originalName: 'av3.png', mimeType: 'image/png', base64Data: TINY_PNG_B64 },
+              ],
+            },
+          },
+        ],
+      });
+    expect(syncBadVinRes.statusCode).toBe(200);
+    expect(syncBadVinRes.body.data.failed).toBe(1);
+    expect(syncBadVinRes.body.data.results[0].errorCode).toBe('INVALID_VIN_FORMAT');
+
+    // 6E. Web Admin RegistrationDesk regression assertions
+    const regDeskSrc = fs.readFileSync(
+      path.resolve(process.cwd(), '../web-admin/src/features/enrolment/RegistrationDesk.tsx'),
+      'utf8'
+    );
+    expect(regDeskSrc).toContain('N° Permis de Conduire (Optionnel)');
+    expect(regDeskSrc).toContain('N° Carte Grise (Optionnel)');
+    expect(regDeskSrc).toContain('N° Châssis (VIN — 17 caractères) *');
+    expect(regDeskSrc).toContain('const VIN_REGEX = /^[A-HJ-NPR-Z0-9]{17}$/;');
+  });
 });

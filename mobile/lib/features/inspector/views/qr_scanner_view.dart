@@ -116,6 +116,7 @@ class _QrScannerViewState extends State<QrScannerView> {
         agentUserId: auth.currentUser?.id ?? 'inspector',
         deviceId: auth.deviceId,
         httpClient: auth.httpClient,
+        authService: auth,
       );
 
       final ok = await syncManager.pullIncrementalUpdates();

@@ -9,6 +9,44 @@ enum AuthStatus {
   deviceRevoked,
 }
 
+class MaintenanceInfo {
+  final bool isEnabled;
+  final String status;
+  final String message;
+  final String? reason;
+  final String? startedAt;
+  final String? expiresAt;
+
+  const MaintenanceInfo({
+    required this.isEnabled,
+    required this.status,
+    required this.message,
+    this.reason,
+    this.startedAt,
+    this.expiresAt,
+  });
+
+  factory MaintenanceInfo.fromJson(
+    Map<String, dynamic> json, {
+    String? fallbackMessage,
+  }) {
+    final enabled = json['isEnabled'] == true ||
+        json['status']?.toString().toUpperCase() == 'MAINTENANCE';
+    return MaintenanceInfo(
+      isEnabled: enabled,
+      status: enabled ? 'MAINTENANCE' : 'OPERATIONAL',
+      message: (json['message']?.toString().trim().isNotEmpty == true
+              ? json['message'].toString()
+              : (fallbackMessage ??
+                  'La plateforme AOTUC est temporairement en maintenance.'))
+          .trim(),
+      reason: json['reason']?.toString(),
+      startedAt: json['startedAt']?.toString(),
+      expiresAt: json['expiresAt']?.toString(),
+    );
+  }
+}
+
 class MobileCommune {
   final String id;
   final String code;
@@ -100,6 +138,8 @@ class MobileUser {
     switch (primaryRole) {
       case 'SUPER_ADMIN':
         return 'Super Administrateur DSI';
+      case 'IT':
+        return 'Contrôleur Informatique (IT)';
       case 'DIRECTOR':
         return 'Directeur Général AOTUC';
       case 'CHEF_SERVICE':
@@ -115,12 +155,16 @@ class MobileUser {
     }
   }
 
+  bool get isIT => roles.contains('IT');
+
   /// Whether this user has authority to register drivers, owners, and vehicles in the field.
   bool get canRegisterFieldRecords {
     if (permissions.isNotEmpty) {
       return permissions.contains('drivers.create');
     }
-    return roles.contains('AGENT_TERRAIN') || roles.contains('CHEF_SERVICE');
+    return roles.contains('AGENT_TERRAIN') ||
+        roles.contains('CHEF_SERVICE') ||
+        roles.contains('IT');
   }
 
   /// Whether this user can consult/execute field missions, inspections, and mission reports.
@@ -133,6 +177,7 @@ class MobileUser {
     return roles.contains('AGENT_TERRAIN') ||
         roles.contains('CHEF_SERVICE') ||
         roles.contains('DIRECTOR') ||
+        roles.contains('IT') ||
         roles.contains('SUPER_ADMIN');
   }
 
@@ -147,12 +192,15 @@ class MobileUser {
         roles.contains('CHEF_SERVICE') ||
         roles.contains('DIRECTOR') ||
         roles.contains('SYNDICAT') ||
+        roles.contains('IT') ||
         roles.contains('SUPER_ADMIN');
   }
 
   /// Whether this user is restricted to a single assigned commune.
   bool get isCommuneRestricted {
-    if (roles.contains('DIRECTOR') || roles.contains('SUPER_ADMIN')) {
+    if (roles.contains('DIRECTOR') ||
+        roles.contains('IT') ||
+        roles.contains('SUPER_ADMIN')) {
       return false;
     }
     return (communeId != null && communeId!.isNotEmpty) || commune != null;

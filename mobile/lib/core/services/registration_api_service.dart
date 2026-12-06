@@ -245,7 +245,7 @@ class RegistrationApiService {
             'type': 'CHAUFFEUR (Hors-ligne)',
             'title': '${payload['firstName']} ${payload['lastName']}',
             'subtitle':
-                'NIN: ${payload['nin']} • Permis: ${payload['drivingLicenseNumber']} • Tél: ${payload['phoneNumber']}$emergText',
+                'NIM: ${payload['nin'] ?? 'Non renseigné'} • Permis: ${payload['drivingLicenseNumber'] ?? 'Non renseigné'} • Tél: ${payload['phoneNumber']}$emergText',
             'emergencyContactPhone': emergPhone,
             'emergencyContactName': emergName,
             'emergencyContactRelation': emergRel,
@@ -257,14 +257,14 @@ class RegistrationApiService {
             'title': payload['businessName']?.toString().isNotEmpty == true
                 ? '${payload['businessName']} (${payload['firstName']} ${payload['lastName']})'
                 : '${payload['firstName']} ${payload['lastName']}',
-            'subtitle': 'NIN: ${payload['nin']} • Tél: ${payload['phoneNumber']}',
+            'subtitle': 'NIM: ${payload['nin'] ?? 'Non renseigné'} • Tél: ${payload['phoneNumber']}',
           });
         } else if (entityType == 'VEHICLE') {
           matches.add({
             'type': 'VÉHICULE (Hors-ligne)',
             'title': '${payload['plateNumber']} — ${payload['make']} ${payload['model']}',
             'subtitle':
-                'Carte Grise: ${payload['registrationCardNumber']} • VIN: ${payload['chassisVin']}',
+                'Carte Grise: ${payload['registrationCardNumber'] ?? 'Non renseignée'} • VIN: ${payload['chassisVin']}',
           });
         } else if (entityType == 'UNION' || entityType == 'TRANSPORT_UNION') {
           matches.add({
@@ -302,7 +302,7 @@ class RegistrationApiService {
             'type': 'CHAUFFEUR (Serveur)',
             'title': '${p['firstName']} ${p['lastName']}',
             'subtitle':
-                'NIN: ${p['nin']} • Permis: ${d['drivingLicenseNumber']} • Tél: ${p['phoneNumber']}$emergText',
+                'NIM: ${p['nin'] ?? 'Non renseigné'} • Permis: ${d['drivingLicenseNumber'] ?? 'Non renseigné'} • Tél: ${p['phoneNumber']}$emergText',
             'emergencyContactPhone': emergPhone,
             'emergencyContactName': emergName,
             'emergencyContactRelation': emergRel,
@@ -325,7 +325,7 @@ class RegistrationApiService {
             'title': o['businessName']?.toString().isNotEmpty == true
                 ? '${o['businessName']} (${p['firstName']} ${p['lastName']})'
                 : '${p['firstName']} ${p['lastName']}',
-            'subtitle': 'NIN: ${p['nin']} • Tél: ${p['phoneNumber']}',
+            'subtitle': 'NIM: ${p['nin'] ?? 'Non renseigné'} • Tél: ${p['phoneNumber']}',
           });
         }
       }
@@ -343,7 +343,7 @@ class RegistrationApiService {
             'type': 'VÉHICULE (Serveur)',
             'title': '${v['plateNumber']} — ${v['make']} ${v['model']}',
             'subtitle':
-                'Carte Grise: ${v['registrationCardNumber']} • VIN: ${v['chassisVin']}',
+                'Carte Grise: ${v['registrationCardNumber'] ?? 'Non renseignée'} • VIN: ${v['chassisVin']}',
           });
         }
       }
@@ -520,6 +520,14 @@ class RegistrationApiService {
               body: jsonEncode(payload),
             )
             .timeout(const Duration(seconds: 10));
+
+        if (response.statusCode == 503) {
+          final isMaint = await authService.handleMaintenanceResponse(response);
+          if (isMaint) {
+            // Preserve payload safely in AES-256 SQLite queue during maintenance
+            throw StateError('MAINTENANCE_MODE_QUEUE_LOCALLY');
+          }
+        }
 
         if (response.statusCode == 401 || response.statusCode == 403) {
           await authService.handleHttpStatusRejection(response);

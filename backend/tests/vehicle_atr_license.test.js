@@ -265,7 +265,7 @@ describe('AOTUC — Vehicle ATR, Auto-Generated AOTUC Licence, VIN & Mandatory D
     generatedLicenceOnApproval = dbVehicle.aotucLicenseNumber;
   });
 
-  test('3. Rejects manual aotucLicenseNumber, missing atrNumber, invalid VIN (I/O/Q, length!=17), and missing mandatory vehicle docs', async () => {
+  test('3. Allows optional atrNumber, while rejecting manual aotucLicenseNumber, invalid VIN (I/O/Q, length!=17), and missing mandatory vehicle docs', async () => {
     const manualRes = await request(app)
       .post('/api/v1/registration/vehicles')
       .set('Authorization', `Bearer ${agentToken}`)
@@ -290,13 +290,15 @@ describe('AOTUC — Vehicle ATR, Auto-Generated AOTUC Licence, VIN & Mandatory D
         ownerId: testOwner.id,
         plateNumber: `RC-${testSuffix}-M2`,
         registrationCardNumber: `CG-${testSuffix}-M2`,
-        chassisVin: `2HGCM82633B${testSuffix}`,
+        chassisVin: `2HGCM82633D${testSuffix}`,
         vehicleType: 'TAXI_COLLECTIF',
         make: 'Peugeot',
         model: '406',
         documents: MANDATORY_VEHICLE_DOCS,
       });
-    expect(noAtrRes.status).toBe(400);
+    expect(noAtrRes.status).toBe(201);
+    expect(noAtrRes.body.data.atrNumber).toBeNull();
+    createdVehicleIds.push(noAtrRes.body.data.id);
 
     const badVinRes = await request(app)
       .post('/api/v1/registration/vehicles')

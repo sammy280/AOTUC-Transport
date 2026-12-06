@@ -82,7 +82,7 @@ export const MissionReportsTab: React.FC<MissionReportsTabProps> = ({
   });
 
   const isChef = currentUser.role === 'CHEF_SERVICE';
-  const isSupervisor = currentUser.role === 'SUPER_ADMIN' || currentUser.role === 'DIRECTOR' || isChef;
+  const isSupervisor = currentUser.role === 'SUPER_ADMIN' || currentUser.role === 'DIRECTOR' || currentUser.role === 'IT' || isChef;
 
   const fetchReports = useCallback(async () => {
     setIsLoading(true);

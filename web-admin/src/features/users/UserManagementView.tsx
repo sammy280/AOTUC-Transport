@@ -23,10 +23,15 @@ import {
   Camera,
   Upload,
   RotateCcw,
+  Archive,
+  Trash2,
+  Edit3,
 } from 'lucide-react';
 import { UserContext, RoleType } from '../../types';
-import { buildApiUrl, getStoredAuthToken } from '../../utils/api';
+import { buildApiUrl, getStoredAuthToken, getAuthHeaders, parseApiResponse } from '../../utils/api';
 import { OFFICIAL_COMMUNES } from '../../config/communes';
+import { hasRolePermission, PERMISSIONS } from '../../utils/permissions';
+import ITLifecycleModal, { LifecycleActionMode } from '../../components/ITLifecycleModal';
 
 interface ManagedUser {
   id: string;
@@ -42,6 +47,9 @@ interface ManagedUser {
   commune: string;
   communeId?: string | null;
   isActive: boolean;
+  isArchived?: boolean;
+  archivedAt?: string | null;
+  archiveReason?: string | null;
   createdAt?: string;
   lastLogin?: string;
 }
@@ -151,6 +159,8 @@ const getRoleLabel = (role: RoleType): string => {
   switch (role) {
     case 'SUPER_ADMIN':
       return 'Super Administrateur DSI';
+    case 'IT':
+      return 'Contrôleur Informatique (IT)';
     case 'DIRECTOR':
       return 'Directeur Général AOTUC';
     case 'CHEF_SERVICE':
@@ -270,6 +280,29 @@ export const UserManagementView: React.FC<{
   const [photoTargetUser, setPhotoTargetUser] = useState<ManagedUser | null>(null);
   const [editAvatarUrl, setEditAvatarUrl] = useState<string | null>(null);
   const [isSubmittingPhoto, setIsSubmittingPhoto] = useState(false);
+
+  // Edit User Details Modal State
+  const [editTargetUser, setEditTargetUser] = useState<ManagedUser | null>(null);
+  const [editForm, setEditForm] = useState({
+    firstName: '',
+    lastName: '',
+    email: '',
+    phoneNumber: '',
+    jobTitle: '',
+    role: 'AGENT_TERRAIN' as RoleType,
+    communeId: '',
+  });
+  const [isSubmittingEdit, setIsSubmittingEdit] = useState(false);
+
+  // IT Lifecycle Modal (Archive / Restore / Permanent Delete)
+  const canManageLifecycle =
+    hasRolePermission(currentUser.role, PERMISSIONS.USERS_DELETE) ||
+    hasRolePermission(currentUser.role, PERMISSIONS.USERS_ARCHIVE);
+  const [archiveFilter, setArchiveFilter] = useState<'ACTIVE' | 'ARCHIVED' | 'ALL'>('ACTIVE');
+  const [lifecycleModal, setLifecycleModal] = useState<{
+    user: ManagedUser;
+    mode: LifecycleActionMode;
+  } | null>(null);
 
   // Created User Credentials Modal (to show and copy generated credentials)
   const [createdSummary, setCreatedSummary] = useState<{
@@ -438,6 +471,9 @@ export const UserManagementView: React.FC<{
         (primaryRole === 'SUPER_ADMIN' ? 'Toutes Communes' : 'Direction Générale (Conakry)'),
       communeId: u.commune?.id || u.communeId || null,
       isActive: u.isActive !== undefined ? u.isActive : true,
+      isArchived: Boolean(u.isArchived),
+      archivedAt: u.archivedAt || null,
+      archiveReason: u.archiveReason || null,
       createdAt: u.createdAt,
       lastLogin: 'Session synchronisée',
     };
@@ -473,7 +509,13 @@ export const UserManagementView: React.FC<{
       }
 
       // Fetch users
-      const usersRes = await fetch(buildApiUrl('/api/v1/users?limit=200'), { headers }).catch(() => null);
+      const userParams = new URLSearchParams({ limit: '200' });
+      if (canManageLifecycle && archiveFilter === 'ARCHIVED') {
+        userParams.set('archivedOnly', 'true');
+      } else if (canManageLifecycle && archiveFilter === 'ALL') {
+        userParams.set('includeArchived', 'true');
+      }
+      const usersRes = await fetch(buildApiUrl(`/api/v1/users?${userParams.toString()}`), { headers }).catch(() => null);
       if (!usersRes) {
         setErrorBanner('Impossible de contacter le serveur AOTUC pour charger la liste des comptes.');
         return;
@@ -505,7 +547,7 @@ export const UserManagementView: React.FC<{
     } finally {
       setIsLoading(false);
     }
-  }, [mapApiUserToManagedUser]);
+  }, [mapApiUserToManagedUser, canManageLifecycle, archiveFilter]);
 
   useEffect(() => {
     loadData();
@@ -889,6 +931,7 @@ export const UserManagementView: React.FC<{
             { id: 'DISTRIBUTEUR', label: 'Distributeurs' },
             { id: 'SYNDICAT', label: 'Syndicats' },
             { id: 'SUPER_ADMIN', label: 'DSI' },
+            { id: 'IT', label: 'IT' },
           ].map((f) => (
             <button
               key={f.id}
@@ -902,6 +945,18 @@ export const UserManagementView: React.FC<{
               {f.label}
             </button>
           ))}
+          {canManageLifecycle && (
+            <select
+              data-testid="users-archive-filter"
+              value={archiveFilter}
+              onChange={(e) => setArchiveFilter(e.target.value as 'ACTIVE' | 'ARCHIVED' | 'ALL')}
+              className="px-3 py-1.5 rounded-lg font-semibold bg-amber-50 text-amber-900 border border-amber-200 cursor-pointer"
+            >
+              <option value="ACTIVE">Comptes actifs</option>
+              <option value="ARCHIVED">Comptes archivés</option>
+              <option value="ALL">Tous (y compris archivés)</option>
+            </select>
+          )}
         </div>
       </div>
 
@@ -1029,6 +1084,53 @@ export const UserManagementView: React.FC<{
                       )}
                     </button>
                   </div>
+                  <div className="flex flex-wrap gap-1.5 pt-1">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setEditTargetUser(user);
+                        setEditForm({
+                          firstName: user.firstName || user.name.split(' ')[0] || '',
+                          lastName: user.lastName || user.name.split(' ').slice(1).join(' ') || '',
+                          email: user.email === '—' ? '' : user.email,
+                          phoneNumber: user.phoneNumber === '—' ? '' : user.phoneNumber,
+                          jobTitle: user.jobTitle || '',
+                          role: user.role,
+                          communeId: user.communeId || '',
+                        });
+                      }}
+                      className="px-2 py-1 text-[11px] font-semibold bg-blue-50 text-blue-700 border border-blue-200 rounded-lg"
+                    >
+                      Modifier
+                    </button>
+                    {canManageLifecycle && user.id !== currentUser.id && !user.isArchived && (
+                      <button
+                        type="button"
+                        onClick={() => setLifecycleModal({ user, mode: 'archive' })}
+                        className="px-2 py-1 text-[11px] font-semibold bg-amber-50 text-amber-800 border border-amber-200 rounded-lg"
+                      >
+                        Archiver
+                      </button>
+                    )}
+                    {canManageLifecycle && user.isArchived && (
+                      <button
+                        type="button"
+                        onClick={() => setLifecycleModal({ user, mode: 'restore' })}
+                        className="px-2 py-1 text-[11px] font-semibold bg-emerald-50 text-emerald-800 border border-emerald-200 rounded-lg"
+                      >
+                        Restaurer
+                      </button>
+                    )}
+                    {canManageLifecycle && user.id !== currentUser.id && (
+                      <button
+                        type="button"
+                        onClick={() => setLifecycleModal({ user, mode: 'delete' })}
+                        className="px-2 py-1 text-[11px] font-bold bg-red-50 text-red-700 border border-red-200 rounded-lg"
+                      >
+                        Supprimer
+                      </button>
+                    )}
+                  </div>
                 </div>
               ))}
             </div>
@@ -1139,6 +1241,27 @@ export const UserManagementView: React.FC<{
 
                       <td className="p-3 text-right space-x-1.5 whitespace-nowrap">
                         <button
+                          onClick={() => {
+                            setEditTargetUser(user);
+                            setEditForm({
+                              firstName: user.firstName || user.name.split(' ')[0] || '',
+                              lastName: user.lastName || user.name.split(' ').slice(1).join(' ') || '',
+                              email: user.email === '—' ? '' : user.email,
+                              phoneNumber: user.phoneNumber === '—' ? '' : user.phoneNumber,
+                              jobTitle: user.jobTitle || '',
+                              role: user.role,
+                              communeId: user.communeId || '',
+                            });
+                          }}
+                          data-testid={`user-edit-btn-${user.id}`}
+                          className="px-2.5 py-1 text-[11px] font-semibold text-blue-800 bg-blue-50 hover:bg-blue-100 border border-blue-200 rounded-lg transition inline-flex items-center space-x-1 cursor-pointer"
+                          title="Modifier les informations ou le rôle"
+                        >
+                          <Edit3 className="w-3 h-3 text-blue-700" />
+                          <span>Modifier</span>
+                        </button>
+
+                        <button
                           onClick={() => openEditPhotoModal(user)}
                           className="px-2.5 py-1 text-[11px] font-semibold text-emerald-800 bg-emerald-50 hover:bg-emerald-100 border border-emerald-200 rounded-lg transition inline-flex items-center space-x-1 cursor-pointer"
                           title="Ajouter ou modifier la photo du collaborateur"
@@ -1156,26 +1279,61 @@ export const UserManagementView: React.FC<{
                           <span>Mot de passe</span>
                         </button>
 
-                        <button
-                          onClick={() => handleToggleStatus(user)}
-                          className={`px-2.5 py-1 text-[11px] font-bold rounded-lg transition inline-flex items-center space-x-1 cursor-pointer ${
-                            user.isActive
-                              ? 'text-rose-700 bg-rose-50 hover:bg-rose-100 border border-rose-200'
-                              : 'text-emerald-700 bg-emerald-50 hover:bg-emerald-100 border border-emerald-200'
-                          }`}
-                        >
-                          {user.isActive ? (
-                            <>
-                              <UserX className="w-3 h-3 text-rose-600" />
-                              <span>Désactiver</span>
-                            </>
-                          ) : (
-                            <>
-                              <UserCheck className="w-3 h-3 text-emerald-600" />
-                              <span>Réactiver</span>
-                            </>
-                          )}
-                        </button>
+                        {!user.isArchived && (
+                          <button
+                            onClick={() => handleToggleStatus(user)}
+                            className={`px-2.5 py-1 text-[11px] font-bold rounded-lg transition inline-flex items-center space-x-1 cursor-pointer ${
+                              user.isActive
+                                ? 'text-rose-700 bg-rose-50 hover:bg-rose-100 border border-rose-200'
+                                : 'text-emerald-700 bg-emerald-50 hover:bg-emerald-100 border border-emerald-200'
+                            }`}
+                          >
+                            {user.isActive ? (
+                              <>
+                                <UserX className="w-3 h-3 text-rose-600" />
+                                <span>Désactiver</span>
+                              </>
+                            ) : (
+                              <>
+                                <UserCheck className="w-3 h-3 text-emerald-600" />
+                                <span>Réactiver</span>
+                              </>
+                            )}
+                          </button>
+                        )}
+
+                        {canManageLifecycle && user.id !== currentUser.id && !user.isArchived && (
+                          <button
+                            data-testid={`user-archive-btn-${user.id}`}
+                            onClick={() => setLifecycleModal({ user, mode: 'archive' })}
+                            className="px-2.5 py-1 text-[11px] font-bold text-amber-800 bg-amber-50 hover:bg-amber-100 border border-amber-200 rounded-lg transition inline-flex items-center space-x-1 cursor-pointer"
+                          >
+                            <Archive className="w-3 h-3" />
+                            <span>Archiver</span>
+                          </button>
+                        )}
+
+                        {canManageLifecycle && user.isArchived && (
+                          <button
+                            data-testid={`user-restore-btn-${user.id}`}
+                            onClick={() => setLifecycleModal({ user, mode: 'restore' })}
+                            className="px-2.5 py-1 text-[11px] font-bold text-emerald-800 bg-emerald-50 hover:bg-emerald-100 border border-emerald-200 rounded-lg transition inline-flex items-center space-x-1 cursor-pointer"
+                          >
+                            <RotateCcw className="w-3 h-3" />
+                            <span>Restaurer</span>
+                          </button>
+                        )}
+
+                        {canManageLifecycle && user.id !== currentUser.id && (
+                          <button
+                            data-testid={`user-delete-btn-${user.id}`}
+                            onClick={() => setLifecycleModal({ user, mode: 'delete' })}
+                            className="px-2.5 py-1 text-[11px] font-bold text-red-700 bg-red-50 hover:bg-red-100 border border-red-200 rounded-lg transition inline-flex items-center space-x-1 cursor-pointer"
+                          >
+                            <Trash2 className="w-3 h-3" />
+                            <span>Supprimer définitivement</span>
+                          </button>
+                        )}
                       </td>
                     </tr>
                   ))}
@@ -1438,6 +1596,7 @@ export const UserManagementView: React.FC<{
                     <option value="SYNDICAT">Délégué Syndical FNTG</option>
                     <option value="DIRECTOR">Directeur Général (L3)</option>
                     <option value="SUPER_ADMIN">Super Administrateur DSI</option>
+                    <option value="IT">Contrôleur Informatique (IT)</option>
                     <option value="AUTHORITY">Haute Autorité Ministérielle (Consultation DG)</option>
                   </select>
                 </div>
@@ -1893,6 +2052,179 @@ export const UserManagementView: React.FC<{
             </form>
           </div>
         </div>
+      )}
+
+      {/* EDIT USER DETAILS MODAL */}
+      {editTargetUser && (
+        <div className="fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-xs flex items-center justify-center p-4">
+          <div className="bg-white rounded-2xl max-w-md w-full shadow-2xl border border-slate-200 overflow-hidden">
+            <div className="bg-slate-900 px-5 py-4 text-white flex items-center justify-between">
+              <div>
+                <h3 className="text-sm font-bold">Modifier le compte utilisateur</h3>
+                <p className="text-[11px] text-slate-300">{editTargetUser.name}</p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setEditTargetUser(null)}
+                className="p-1 hover:bg-white/20 rounded-lg cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <form
+              onSubmit={async (e) => {
+                e.preventDefault();
+                setIsSubmittingEdit(true);
+                setErrorBanner(null);
+                try {
+                  const res = await fetch(buildApiUrl(`/api/v1/users/${editTargetUser.id}`), {
+                    method: 'PATCH',
+                    headers: getAuthHeaders({ 'Content-Type': 'application/json' }),
+                    body: JSON.stringify({
+                      firstName: editForm.firstName.trim(),
+                      lastName: editForm.lastName.trim(),
+                      email: editForm.email.trim() || null,
+                      phoneNumber: editForm.phoneNumber.trim(),
+                      jobTitle: editForm.jobTitle.trim() || null,
+                      role: editForm.role,
+                      communeId: editForm.communeId || null,
+                    }),
+                  });
+                  const json = await parseApiResponse(res);
+                  if (!res.ok) {
+                    setErrorBanner(json?.message || 'Erreur lors de la mise à jour du compte.');
+                    return;
+                  }
+                  setFeedback(`Compte de ${editForm.firstName} ${editForm.lastName} mis à jour.`);
+                  setEditTargetUser(null);
+                  loadData();
+                } catch (err: any) {
+                  setErrorBanner(err?.message || 'Erreur réseau lors de la modification.');
+                } finally {
+                  setIsSubmittingEdit(false);
+                }
+              }}
+              className="p-5 space-y-3 text-xs"
+            >
+              <div className="grid grid-cols-2 gap-2.5">
+                <div>
+                  <label className="block font-bold text-slate-700 mb-1">Prénom *</label>
+                  <input
+                    required
+                    value={editForm.firstName}
+                    onChange={(e) => setEditForm((p) => ({ ...p, firstName: e.target.value }))}
+                    className="w-full p-2 border border-slate-300 rounded-lg"
+                  />
+                </div>
+                <div>
+                  <label className="block font-bold text-slate-700 mb-1">Nom *</label>
+                  <input
+                    required
+                    value={editForm.lastName}
+                    onChange={(e) => setEditForm((p) => ({ ...p, lastName: e.target.value }))}
+                    className="w-full p-2 border border-slate-300 rounded-lg"
+                  />
+                </div>
+              </div>
+              <div>
+                <label className="block font-bold text-slate-700 mb-1">Email</label>
+                <input
+                  type="email"
+                  value={editForm.email}
+                  onChange={(e) => setEditForm((p) => ({ ...p, email: e.target.value }))}
+                  className="w-full p-2 border border-slate-300 rounded-lg"
+                />
+              </div>
+              <div className="grid grid-cols-2 gap-2.5">
+                <div>
+                  <label className="block font-bold text-slate-700 mb-1">Téléphone *</label>
+                  <input
+                    required
+                    value={editForm.phoneNumber}
+                    onChange={(e) => setEditForm((p) => ({ ...p, phoneNumber: e.target.value }))}
+                    className="w-full p-2 border border-slate-300 rounded-lg"
+                  />
+                </div>
+                <div>
+                  <label className="block font-bold text-slate-700 mb-1">Fonction</label>
+                  <input
+                    value={editForm.jobTitle}
+                    onChange={(e) => setEditForm((p) => ({ ...p, jobTitle: e.target.value }))}
+                    className="w-full p-2 border border-slate-300 rounded-lg"
+                  />
+                </div>
+              </div>
+              <div className="grid grid-cols-2 gap-2.5">
+                <div>
+                  <label className="block font-bold text-slate-700 mb-1">Rôle RBAC</label>
+                  <select
+                    value={editForm.role}
+                    onChange={(e) => setEditForm((p) => ({ ...p, role: e.target.value as RoleType }))}
+                    className="w-full p-2 border border-slate-300 rounded-lg bg-white"
+                  >
+                    <option value="AGENT_TERRAIN">Agent Enrôlement (L1)</option>
+                    <option value="CHEF_SERVICE">Chef de Service (L2)</option>
+                    <option value="DIRECTOR">Directeur Général (L3)</option>
+                    <option value="SUPER_ADMIN">Super Admin DSI</option>
+                    <option value="IT">Contrôleur IT</option>
+                    <option value="DISTRIBUTEUR">Distributeur</option>
+                    <option value="SYNDICAT">Syndicat</option>
+                    <option value="AUTHORITY">Autorité</option>
+                  </select>
+                </div>
+                <div>
+                  <label className="block font-bold text-slate-700 mb-1">Commune</label>
+                  <select
+                    value={editForm.communeId}
+                    onChange={(e) => setEditForm((p) => ({ ...p, communeId: e.target.value }))}
+                    className="w-full p-2 border border-slate-300 rounded-lg bg-white"
+                  >
+                    <option value="">Direction Générale (Toutes)</option>
+                    {communes.map((c) => (
+                      <option key={c.id} value={c.id}>
+                        {c.name} ({c.code})
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              </div>
+              <div className="flex justify-end space-x-2 pt-2">
+                <button
+                  type="button"
+                  onClick={() => setEditTargetUser(null)}
+                  className="px-4 py-2 rounded-lg bg-slate-100 text-slate-700 font-bold cursor-pointer"
+                >
+                  Annuler
+                </button>
+                <button
+                  type="submit"
+                  disabled={isSubmittingEdit}
+                  className="px-4 py-2 rounded-lg bg-slate-900 text-white font-bold cursor-pointer disabled:opacity-50"
+                >
+                  {isSubmittingEdit ? 'Enregistrement...' : 'Enregistrer'}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* IT LIFECYCLE MODAL (Archive / Restore / Permanent Delete) */}
+      {lifecycleModal && (
+        <ITLifecycleModal
+          isOpen={true}
+          entityType="user"
+          entityId={lifecycleModal.user.id}
+          entityLabel={lifecycleModal.user.name}
+          entitySubtitle={`${lifecycleModal.user.roleLabel} • ${lifecycleModal.user.phoneNumber}`}
+          initialMode={lifecycleModal.mode}
+          onClose={() => setLifecycleModal(null)}
+          onSuccess={(msg) => {
+            setFeedback(msg);
+            setLifecycleModal(null);
+            loadData();
+          }}
+        />
       )}
     </div>
   );

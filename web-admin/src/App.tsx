@@ -24,6 +24,7 @@ import ToastContainer from './components/ToastContainer';
 import LoginView from './features/auth/LoginView';
 import AccessDenied from './components/AccessDenied';
 import PublicVerificationView from './features/verification/PublicVerificationView';
+import MaintenanceScreen from './components/MaintenanceScreen';
 import { isTabAllowed, getDefaultTab } from './utils/permissions';
 import {
   buildApiUrl,
@@ -35,6 +36,8 @@ import {
   isJwtExpiringSoon,
   refreshAuthSessionOnce,
   installAuthFetchInterceptor,
+  fetchPublicMaintenanceStatus,
+  PublicMaintenanceStatus,
 } from './utils/api';
 import { useTheme } from './context/ThemeContext';
 import { isCurrentSessionOffline, clearActiveOfflineSession } from './utils/offlineAuthService';
@@ -97,6 +100,19 @@ export const App: React.FC = () => {
     return isCurrentSessionOffline();
   });
 
+  const [maintenanceState, setMaintenanceState] = useState<PublicMaintenanceStatus | null>(null);
+  const [checkingMaintenance, setCheckingMaintenance] = useState(false);
+
+  const refreshMaintenanceState = React.useCallback(async () => {
+    setCheckingMaintenance(true);
+    try {
+      const status = await fetchPublicMaintenanceStatus();
+      if (status) setMaintenanceState(status);
+    } finally {
+      setCheckingMaintenance(false);
+    }
+  }, []);
+
   // Public QR Code Verification Portal check (no login required for roadside checks)
   const [showPublicVerification, setShowPublicVerification] = useState<boolean>(() => {
     if (typeof window === 'undefined') return false;
@@ -141,7 +157,23 @@ export const App: React.FC = () => {
       setUser(null);
       setIsAuthenticated(false);
     });
-  }, [setUser]);
+
+    const handleMaintenanceEvent = (ev: Event) => {
+      const detail = (ev as CustomEvent<PublicMaintenanceStatus>).detail;
+      if (detail) setMaintenanceState(detail);
+    };
+    window.addEventListener('aotuc:maintenance-changed', handleMaintenanceEvent);
+    refreshMaintenanceState();
+
+    const pollId = window.setInterval(() => {
+      refreshMaintenanceState();
+    }, 30000);
+
+    return () => {
+      window.removeEventListener('aotuc:maintenance-changed', handleMaintenanceEvent);
+      window.clearInterval(pollId);
+    };
+  }, [setUser, refreshMaintenanceState]);
 
   React.useEffect(() => {
     if (!isAuthenticated || !currentUser?.id) {
@@ -452,6 +484,21 @@ export const App: React.FC = () => {
         <LoginView
           onLoginSuccess={handleLoginSuccess}
           onOpenPublicVerification={() => setShowPublicVerification(true)}
+        />
+        <ToastContainer toasts={toasts} onDismiss={handleDismissToast} />
+      </>
+    );
+  }
+
+  // Global Maintenance Mode Gate: ONLY IT retains access; all other roles see MaintenanceScreen
+  if (isAuthenticated && maintenanceState?.isEnabled && currentUser?.role !== 'IT') {
+    return (
+      <>
+        <MaintenanceScreen
+          maintenance={maintenanceState}
+          onRefreshStatus={refreshMaintenanceState}
+          onLogout={handleLogout}
+          isChecking={checkingMaintenance}
         />
         <ToastContainer toasts={toasts} onDismiss={handleDismissToast} />
       </>

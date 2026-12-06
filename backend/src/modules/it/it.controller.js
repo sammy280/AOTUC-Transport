@@ -1,4 +1,5 @@
 import ITService from './it.service.js';
+import MaintenanceService from './maintenance.service.js';
 
 export class ITController {
   static async getOverview(req, res, next) {
@@ -137,23 +138,189 @@ export class ITController {
     }
   }
 
+  static async getMaintenanceState(req, res, next) {
+    try {
+      const [state, history] = await Promise.all([
+        MaintenanceService.getState(),
+        MaintenanceService.getHistory({ limit: 30 }),
+      ]);
+      return res.status(200).json({ status: 'success', success: true, data: { state, history } });
+    } catch (err) {
+      next(err);
+    }
+  }
+
+  static async enableMaintenance(req, res, next) {
+    try {
+      const { message, reason, expiresAt } = req.body || {};
+      const state = await MaintenanceService.enableMaintenance({
+        message,
+        reason,
+        expiresAt,
+        actorId: req.user?.id,
+        ipAddress: req.ip || req.connection?.remoteAddress,
+        userAgent: req.headers['user-agent'],
+      });
+      return res.status(200).json({
+        status: 'success',
+        success: true,
+        message: 'Mode Maintenance global activé. Seul le rôle IT conserve l accès.',
+        data: { state },
+      });
+    } catch (err) {
+      next(err);
+    }
+  }
+
+  static async extendMaintenance(req, res, next) {
+    try {
+      const { expiresAt, reason, message } = req.body || {};
+      const state = await MaintenanceService.extendMaintenance({
+        expiresAt,
+        reason,
+        message,
+        actorId: req.user?.id,
+        ipAddress: req.ip || req.connection?.remoteAddress,
+        userAgent: req.headers['user-agent'],
+      });
+      return res.status(200).json({
+        status: 'success',
+        success: true,
+        message: 'Durée du mode Maintenance prolongée avec succès.',
+        data: { state },
+      });
+    } catch (err) {
+      next(err);
+    }
+  }
+
+  static async disableMaintenance(req, res, next) {
+    try {
+      const { reason } = req.body || {};
+      const state = await MaintenanceService.disableMaintenance({
+        reason,
+        actorId: req.user?.id,
+        ipAddress: req.ip || req.connection?.remoteAddress,
+        userAgent: req.headers['user-agent'],
+      });
+      return res.status(200).json({
+        status: 'success',
+        success: true,
+        message: 'Mode Maintenance désactivé. L accès normal à la plateforme est rétabli.',
+        data: { state },
+      });
+    } catch (err) {
+      next(err);
+    }
+  }
+
+  static async getUserDependencies(req, res, next) {
+    try {
+      const data = await ITService.inspectUserDependencies(req.params.id, req.user?.id);
+      return res.status(200).json({ status: 'success', success: true, data });
+    } catch (err) {
+      next(err);
+    }
+  }
+
+  static async archiveUser(req, res, next) {
+    try {
+      const { id } = req.params;
+      const { reason } = req.body || {};
+      const data = await ITService.archiveUser({
+        userId: id,
+        reason,
+        actorId: req.user?.id,
+        ipAddress: req.ip || req.connection?.remoteAddress,
+        userAgent: req.headers['user-agent'],
+      });
+      return res.status(200).json({ status: 'success', success: true, data });
+    } catch (err) {
+      next(err);
+    }
+  }
+
+  static async restoreUser(req, res, next) {
+    try {
+      const { id } = req.params;
+      const { reason } = req.body || {};
+      const data = await ITService.restoreUser({
+        userId: id,
+        reason,
+        actorId: req.user?.id,
+        ipAddress: req.ip || req.connection?.remoteAddress,
+        userAgent: req.headers['user-agent'],
+      });
+      return res.status(200).json({ status: 'success', success: true, data });
+    } catch (err) {
+      next(err);
+    }
+  }
+
   static async deleteUser(req, res, next) {
     try {
       const { id } = req.params;
-      const { reason } = req.body;
+      const { reason, confirmText } = req.body || {};
       const actorId = req.user?.id;
       const ipAddress = req.ip || req.connection?.remoteAddress;
       const userAgent = req.headers['user-agent'];
 
-      const data = await ITService.deleteUserSafely({
+      const data = await ITService.permanentlyDeleteUser({
         userId: id,
         reason,
+        confirmText,
         actorId,
         ipAddress,
         userAgent,
       });
 
-      return res.status(200).json({ status: 'success', data });
+      return res.status(200).json({ status: 'success', success: true, data });
+    } catch (err) {
+      next(err);
+    }
+  }
+
+  static async getRecordDependencies(req, res, next) {
+    try {
+      const { entityType, id } = req.params;
+      const data = await ITService.inspectRecordDependencies(entityType, id);
+      return res.status(200).json({ status: 'success', success: true, data });
+    } catch (err) {
+      next(err);
+    }
+  }
+
+  static async archiveRecord(req, res, next) {
+    try {
+      const { entityType, id } = req.params;
+      const { reason } = req.body || {};
+      const data = await ITService.archiveOperationalRecord({
+        entityType,
+        recordId: id,
+        reason,
+        actorId: req.user?.id,
+        ipAddress: req.ip || req.connection?.remoteAddress,
+        userAgent: req.headers['user-agent'],
+      });
+      return res.status(200).json({ status: 'success', success: true, data });
+    } catch (err) {
+      next(err);
+    }
+  }
+
+  static async restoreRecord(req, res, next) {
+    try {
+      const { entityType, id } = req.params;
+      const { reason } = req.body || {};
+      const data = await ITService.restoreOperationalRecord({
+        entityType,
+        recordId: id,
+        reason,
+        actorId: req.user?.id,
+        ipAddress: req.ip || req.connection?.remoteAddress,
+        userAgent: req.headers['user-agent'],
+      });
+      return res.status(200).json({ status: 'success', success: true, data });
     } catch (err) {
       next(err);
     }
@@ -162,7 +329,7 @@ export class ITController {
   static async deleteRecord(req, res, next) {
     try {
       const { entityType, id } = req.params;
-      const { reason } = req.body;
+      const { reason, confirmText } = req.body || {};
       const actorId = req.user?.id;
       const ipAddress = req.ip || req.connection?.remoteAddress;
       const userAgent = req.headers['user-agent'];
@@ -171,12 +338,13 @@ export class ITController {
         entityType,
         recordId: id,
         reason,
+        confirmText,
         actorId,
         ipAddress,
         userAgent,
       });
 
-      return res.status(200).json({ status: 'success', data });
+      return res.status(200).json({ status: 'success', success: true, data });
     } catch (err) {
       next(err);
     }

@@ -48,6 +48,7 @@ class AuthService extends ChangeNotifier {
   String? _refreshToken;
   String? _deviceId;
   String? _errorMessage;
+  MaintenanceInfo? _maintenanceInfo;
 
   AuthService({
     SecureCredentialStore? credentialStore,
@@ -64,9 +65,63 @@ class AuthService extends ChangeNotifier {
   String? get refreshToken => _refreshToken;
   String? get deviceId => _deviceId;
   String? get errorMessage => _errorMessage;
+  MaintenanceInfo? get maintenanceInfo => _maintenanceInfo;
+  bool get isMaintenanceActive => _maintenanceInfo?.isEnabled == true;
+  bool get isMaintenanceBlockedForCurrentUser =>
+      isMaintenanceActive && !(_currentUser?.isIT ?? false);
   String get backendBaseUrl => _backendBaseUrl;
   bool get isAuthenticated =>
       _status == AuthStatus.authenticated && _currentUser != null && _accessToken != null;
+
+  /// Probes `/api/v1/system/maintenance-status` and updates local maintenance state.
+  Future<bool> checkMaintenanceStatus() async {
+    try {
+      final uri = Uri.parse('$_backendBaseUrl/api/v1/system/maintenance-status');
+      final response = await _httpClient
+          .get(uri, headers: {'Accept': 'application/json'})
+          .timeout(const Duration(seconds: 5));
+      if (response.statusCode == 200) {
+        final body = jsonDecode(response.body) as Map<String, dynamic>;
+        final data = body['data'];
+        if (data is Map<String, dynamic>) {
+          final info = MaintenanceInfo.fromJson(data);
+          _maintenanceInfo = info.isEnabled ? info : null;
+          notifyListeners();
+          return info.isEnabled;
+        }
+      } else if (response.statusCode == 503) {
+        await handleMaintenanceResponse(response);
+        return true;
+      }
+    } catch (_) {}
+    return isMaintenanceActive;
+  }
+
+  /// Inspects an HTTP 503 response for maintenance mode metadata and activates lock state.
+  Future<bool> handleMaintenanceResponse(http.Response response) async {
+    if (response.statusCode != 503) return false;
+    try {
+      final decoded = jsonDecode(response.body);
+      if (decoded is Map<String, dynamic>) {
+        final code = decoded['code']?.toString() ?? '';
+        final rawMaint = decoded['maintenance'] ?? decoded['details']?['maintenance'];
+        if (code == 'MAINTENANCE_MODE' || rawMaint is Map<String, dynamic>) {
+          final map = rawMaint is Map<String, dynamic>
+              ? Map<String, dynamic>.from(rawMaint)
+              : <String, dynamic>{'isEnabled': true, 'status': 'MAINTENANCE'};
+          _maintenanceInfo = MaintenanceInfo.fromJson(
+            map,
+            fallbackMessage: decoded['message']?.toString(),
+          );
+          notifyListeners();
+          return true;
+        }
+      }
+    } catch (_) {
+      // Fall through if body is non-JSON
+    }
+    return false;
+  }
 
   void setHttpClient(http.Client client) {
     _httpClient = client;
@@ -147,6 +202,10 @@ class AuthService extends ChangeNotifier {
         if (storedRefresh != null && !isJwtExpired(storedRefresh)) {
           final refreshed = await tryRefreshToken();
           if (!refreshed) {
+            if (isMaintenanceActive) {
+              _status = AuthStatus.authenticated;
+              notifyListeners();
+            }
             return;
           }
         } else {
@@ -170,6 +229,12 @@ class AuthService extends ChangeNotifier {
           },
         ).timeout(const Duration(seconds: 6));
 
+        if (response.statusCode == 503 && await handleMaintenanceResponse(response)) {
+          _status = AuthStatus.authenticated;
+          notifyListeners();
+          return;
+        }
+
         if (response.statusCode == 200) {
           final body = jsonDecode(response.body) as Map<String, dynamic>;
           final userJson = body['data']?['user'] as Map<String, dynamic>?;
@@ -177,6 +242,7 @@ class AuthService extends ChangeNotifier {
             _currentUser = MobileUser.fromJson(userJson);
             await _store.write(_keyUserProfile, _currentUser!.toRawJson());
           }
+          _maintenanceInfo = null;
           _status = AuthStatus.authenticated;
           notifyListeners();
           return;
@@ -260,16 +326,26 @@ class AuthService extends ChangeNotifier {
         _accessToken = access;
         _refreshToken = refresh;
         _currentUser = user;
+        _maintenanceInfo = null;
         _status = AuthStatus.authenticated;
         _errorMessage = null;
         notifyListeners();
         return true;
       }
 
+      if (response.statusCode == 503 && await handleMaintenanceResponse(response)) {
+        _status = AuthStatus.unauthenticated;
+        _errorMessage = _maintenanceInfo?.message ??
+            body['message']?.toString() ??
+            'Maintenance système en cours (accès réservé IT).';
+        notifyListeners();
+        return false;
+      }
+
       final code = body['code']?.toString() ?? '';
       final serverMessage = body['message']?.toString() ?? 'Authentification refusée.';
 
-      if (code == 'ACCOUNT_INACTIVE' || code == 'ACCOUNT_DEACTIVATED') {
+      if (code == 'ACCOUNT_INACTIVE' || code == 'ACCOUNT_DEACTIVATED' || code == 'ACCOUNT_ARCHIVED') {
         await _clearCredentials();
         _status = AuthStatus.accountDeactivated;
         _errorMessage = serverMessage;
@@ -344,6 +420,10 @@ class AuthService extends ChangeNotifier {
         return true;
       }
 
+      if (response.statusCode == 503 && await handleMaintenanceResponse(response)) {
+        return false;
+      }
+
       await _handleAuthRejectionResponse(response);
       return false;
     } catch (_) {
@@ -351,8 +431,12 @@ class AuthService extends ChangeNotifier {
     }
   }
 
-  /// Inspects a 401/403 HTTP response and transitions to the appropriate security state.
+  /// Inspects a 401/403/503 HTTP response and transitions to the appropriate security or maintenance state.
   Future<void> handleHttpStatusRejection(http.Response response) async {
+    if (response.statusCode == 503) {
+      await handleMaintenanceResponse(response);
+      return;
+    }
     if (response.statusCode == 401 || response.statusCode == 403) {
       await _handleAuthRejectionResponse(response);
     }
@@ -377,10 +461,12 @@ class AuthService extends ChangeNotifier {
       return;
     }
 
-    if (code == 'ACCOUNT_DEACTIVATED' || code == 'ACCOUNT_INACTIVE') {
+    if (code == 'ACCOUNT_DEACTIVATED' || code == 'ACCOUNT_INACTIVE' || code == 'ACCOUNT_ARCHIVED') {
       await _clearCredentials();
       _status = AuthStatus.accountDeactivated;
-      _errorMessage = 'Ce compte utilisateur a été désactivé par un administrateur.';
+      _errorMessage = message.isNotEmpty
+          ? message
+          : 'Ce compte utilisateur a été désactivé ou archivé par un administrateur.';
       notifyListeners();
       return;
     }

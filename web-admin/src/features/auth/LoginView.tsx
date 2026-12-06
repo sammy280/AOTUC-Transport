@@ -266,6 +266,23 @@ export const LoginView: React.FC<LoginViewProps> = ({
           return;
         }
 
+        if (response.status === 503 && payload?.code === 'MAINTENANCE_MODE') {
+          const maint = payload.maintenance || payload.details?.maintenance || {
+            isEnabled: true,
+            status: 'MAINTENANCE',
+            message: payload.message,
+          };
+          if (typeof window !== 'undefined') {
+            window.dispatchEvent(new CustomEvent('aotuc:maintenance-changed', { detail: maint }));
+          }
+          setErrorMessage(
+            `AOTUC — MAINTENANCE EN COURS : ${maint.message || payload.message}${
+              maint.reason ? ` (Motif : ${maint.reason})` : ''
+            }`
+          );
+          return;
+        }
+
         setErrorMessage(
           payload.message || 'Identifiant ou mot de passe invalide. Accès refusé.'
         );

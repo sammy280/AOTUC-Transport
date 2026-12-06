@@ -291,15 +291,15 @@ export class RegistrationService {
     const normalizedEmergencyPhone = data.emergencyContactPhone
       ? normalizeGuineanPhone(data.emergencyContactPhone)
       : null;
-    const cleanedNin = data.nin.trim().toUpperCase();
+    const cleanedNin = data.nin && String(data.nin).trim() ? String(data.nin).trim().toUpperCase() : null;
     const cleanedLicense =
       data.drivingLicenseNumber && String(data.drivingLicenseNumber).trim()
         ? String(data.drivingLicenseNumber).trim().toUpperCase()
-        : `PERM-ND-${crypto.randomBytes(4).toString('hex').toUpperCase()}`;
+        : null;
     const resolvedLicenseExpiration =
       data.licenseExpirationDate && String(data.licenseExpirationDate).trim()
         ? new Date(data.licenseExpirationDate)
-        : new Date();
+        : null;
 
     if (normalizedEmergencyPhone && normalizedEmergencyPhone === normalizedPhone) {
       throw new AppError(
@@ -313,10 +313,14 @@ export class RegistrationService {
     validateInlineDocuments(data.documents, actorUser.id);
     validateRequiredDocuments(data.documents, REQUIRED_NEW_DRIVER_DOCS, 'Enrôlement Chauffeur');
 
-    // 1. Duplicate checks
+    // 1. Duplicate checks (NIN and driving licence are optional; check when provided)
+    const personOr = [{ phoneNumber: normalizedPhone }];
+    if (cleanedNin) {
+      personOr.push({ nin: cleanedNin });
+    }
     const existingPerson = await prisma.person.findFirst({
       where: {
-        OR: [{ nin: cleanedNin }, { phoneNumber: normalizedPhone }],
+        OR: personOr,
       },
       include: { driver: true },
     });
@@ -329,7 +333,7 @@ export class RegistrationService {
       );
     }
 
-    if (existingPerson && existingPerson.nin !== cleanedNin) {
+    if (existingPerson && cleanedNin && existingPerson.nin && existingPerson.nin !== cleanedNin) {
       throw new AppError(
         'Ce numéro de téléphone est déjà associé à une autre personne (NIN différent).',
         409,
@@ -337,7 +341,7 @@ export class RegistrationService {
       );
     }
 
-    if (existingPerson && existingPerson.phoneNumber !== normalizedPhone) {
+    if (existingPerson && cleanedNin && existingPerson.phoneNumber !== normalizedPhone) {
       throw new AppError(
         'Ce numéro NIN est déjà enregistré avec un autre numéro de téléphone.',
         409,
@@ -345,16 +349,18 @@ export class RegistrationService {
       );
     }
 
-    const existingLicense = await prisma.driver.findUnique({
-      where: { drivingLicenseNumber: cleanedLicense },
-    });
+    if (cleanedLicense) {
+      const existingLicense = await prisma.driver.findUnique({
+        where: { drivingLicenseNumber: cleanedLicense },
+      });
 
-    if (existingLicense) {
-      throw new AppError(
-        'Ce numéro de permis de conduire est déjà associé à un autre chauffeur.',
-        409,
-        'LICENSE_ALREADY_EXISTS'
-      );
+      if (existingLicense) {
+        throw new AppError(
+          'Ce numéro de permis de conduire est déjà associé à un autre chauffeur.',
+          409,
+          'LICENSE_ALREADY_EXISTS'
+        );
+      }
     }
 
     // Resolve communeId from actorUser.communeId, data.communeId, or data.commune
@@ -503,13 +509,17 @@ export class RegistrationService {
    */
   static async registerOwner(data, actorUser) {
     const normalizedPhone = normalizeGuineanPhone(data.phoneNumber);
-    const cleanedNin = data.nin.trim().toUpperCase();
+    const cleanedNin = data.nin && String(data.nin).trim() ? String(data.nin).trim().toUpperCase() : null;
 
     validateInlineDocuments(data.documents, actorUser.id);
 
+    const ownerPersonOr = [{ phoneNumber: normalizedPhone }];
+    if (cleanedNin) {
+      ownerPersonOr.push({ nin: cleanedNin });
+    }
     const existingPerson = await prisma.person.findFirst({
       where: {
-        OR: [{ nin: cleanedNin }, { phoneNumber: normalizedPhone }],
+        OR: ownerPersonOr,
       },
       include: { owner: true },
     });
@@ -522,7 +532,7 @@ export class RegistrationService {
       );
     }
 
-    if (existingPerson && existingPerson.nin !== cleanedNin) {
+    if (existingPerson && cleanedNin && existingPerson.nin && existingPerson.nin !== cleanedNin) {
       throw new AppError(
         'Ce numéro de téléphone est déjà associé à une autre personne (NIN différent).',
         409,
@@ -653,23 +663,15 @@ export class RegistrationService {
     const cleanedCard =
       data.registrationCardNumber && String(data.registrationCardNumber).trim()
         ? String(data.registrationCardNumber).trim().toUpperCase()
-        : `CG-ND-${crypto.randomBytes(4).toString('hex').toUpperCase()}`;
+        : null;
     const cleanedVin = String(data.chassisVin || '').trim().toUpperCase();
-    const cleanedAtr = data.atrNumber && data.atrNumber.trim() ? data.atrNumber.trim().toUpperCase() : null;
+    const cleanedAtr = data.atrNumber && String(data.atrNumber).trim() ? String(data.atrNumber).trim().toUpperCase() : null;
 
     if (!VIN_REGEX.test(cleanedVin)) {
       throw new AppError(
         'Le numéro de châssis (VIN) doit contenir exactement 17 caractères alphanumériques majuscules sans espaces ni lettres I, O ou Q.',
         400,
         'INVALID_VIN_FORMAT'
-      );
-    }
-
-    if (!cleanedAtr || cleanedAtr.length < 3) {
-      throw new AppError(
-        'Le numéro ATR est obligatoire lors de l\'enrôlement d\'un nouveau véhicule.',
-        400,
-        'ATR_NUMBER_REQUIRED'
       );
     }
 
@@ -711,12 +713,14 @@ export class RegistrationService {
       );
     }
 
-    // 3. Duplicate checks
+    // 3. Duplicate checks (chassisVin & plateNumber always checked; optional refs checked if supplied)
     const orConditions = [
       { plateNumber: cleanedPlate },
-      { registrationCardNumber: cleanedCard },
       { chassisVin: cleanedVin },
     ];
+    if (cleanedCard) {
+      orConditions.push({ registrationCardNumber: cleanedCard });
+    }
     if (cleanedAtr) {
       orConditions.push({ atrNumber: cleanedAtr });
     }
@@ -868,7 +872,7 @@ export class RegistrationService {
   /**
    * List Drivers with Pagination and Commune Scope
    */
-  static async listDrivers({ page = 1, limit = 20, search = '', communeId = null, status = null }, actorUser) {
+  static async listDrivers({ page = 1, limit = 20, search = '', communeId = null, status = null, includeArchived = false, archivedOnly = false }, actorUser) {
     const safePage = Math.max(1, Number(page) || 1);
     const safeLimit = Math.min(200, Math.max(1, Number(limit) || 20));
     const skip = (safePage - 1) * safeLimit;
@@ -889,8 +893,15 @@ export class RegistrationService {
     }
 
     const mappedStatus = mapEntityStatusFilter(status, false);
+    const isIT = Boolean(actorUser?.roles?.includes('IT'));
+    const archiveWhere = isIT && archivedOnly
+      ? { isArchived: true }
+      : isIT && includeArchived
+      ? {}
+      : { isArchived: false };
 
     const where = {
+      ...archiveWhere,
       ...(mappedStatus ? { status: mappedStatus } : {}),
       ...(filterCommuneId
         ? {
@@ -1086,7 +1097,7 @@ export class RegistrationService {
   /**
    * List Owners with Pagination and Commune Scope
    */
-  static async listOwners({ page = 1, limit = 20, search = '', communeId = null }, actorUser) {
+  static async listOwners({ page = 1, limit = 20, search = '', communeId = null, includeArchived = false, archivedOnly = false }, actorUser) {
     const safePage = Math.max(1, Number(page) || 1);
     const safeLimit = Math.min(200, Math.max(1, Number(limit) || 20));
     const isGlobal = isGlobalRegistrationAuthority(actorUser);
@@ -1106,7 +1117,15 @@ export class RegistrationService {
       filterCommuneId = actorUser.communeId;
     }
 
+    const isIT = Boolean(actorUser?.roles?.includes('IT'));
+    const archiveWhere = isIT && archivedOnly
+      ? { isArchived: true }
+      : isIT && includeArchived
+      ? {}
+      : { isArchived: false };
+
     const where = {
+      ...archiveWhere,
       ...(filterCommuneId
         ? {
             person:
@@ -1163,7 +1182,7 @@ export class RegistrationService {
   /**
    * List Vehicles with Pagination and Scope
    */
-  static async listVehicles({ page = 1, limit = 20, search = '', communeId = null, status = null }, actorUser) {
+  static async listVehicles({ page = 1, limit = 20, search = '', communeId = null, status = null, includeArchived = false, archivedOnly = false }, actorUser) {
     const safePage = Math.max(1, Number(page) || 1);
     const safeLimit = Math.min(200, Math.max(1, Number(limit) || 20));
     const skip = (safePage - 1) * safeLimit;
@@ -1184,8 +1203,15 @@ export class RegistrationService {
     }
 
     const mappedStatus = mapEntityStatusFilter(status, true);
+    const isIT = Boolean(actorUser?.roles?.includes('IT'));
+    const archiveWhere = isIT && archivedOnly
+      ? { isArchived: true }
+      : isIT && includeArchived
+      ? {}
+      : { isArchived: false };
 
     const where = {
+      ...archiveWhere,
       ...(mappedStatus ? { status: mappedStatus } : {}),
       ...(filterCommuneId
         ? {
@@ -1478,12 +1504,27 @@ export class RegistrationService {
       track('communeId', existing.person?.communeId, resolvedCommuneId, personUpdate);
     }
 
+    if (data.nin !== undefined) {
+      const cleanNin = data.nin && String(data.nin).trim() ? String(data.nin).trim().toUpperCase() : null;
+      if (cleanNin && cleanNin !== existing.person?.nin) {
+        const ninDup = await prisma.person.findFirst({
+          where: { nin: cleanNin, id: { not: existing.personId } },
+        });
+        if (ninDup) {
+          throw new AppError('Ce numéro NIM/NIN est déjà attribué à une autre personne.', 409, 'NIN_ALREADY_EXISTS');
+        }
+      }
+      track('nin', existing.person?.nin, cleanNin, personUpdate);
+    }
     if (data.unionId !== undefined) {
       track('unionId', existing.unionId, data.unionId || null, driverUpdate);
     }
     if (data.drivingLicenseNumber !== undefined) {
-      const cleanLic = data.drivingLicenseNumber.trim().toUpperCase();
-      if (cleanLic !== existing.drivingLicenseNumber) {
+      const cleanLic =
+        data.drivingLicenseNumber && String(data.drivingLicenseNumber).trim()
+          ? String(data.drivingLicenseNumber).trim().toUpperCase()
+          : null;
+      if (cleanLic && cleanLic !== existing.drivingLicenseNumber) {
         const licDup = await prisma.driver.findFirst({
           where: { drivingLicenseNumber: cleanLic, id: { not: id } },
         });
@@ -1501,8 +1542,16 @@ export class RegistrationService {
       track('transportSector', existing.transportSector, matched ? matched.code : null, driverUpdate);
     }
     if (data.licenseExpirationDate !== undefined) {
-      const nextExp = new Date(data.licenseExpirationDate);
-      track('licenseExpirationDate', existing.licenseExpirationDate?.toISOString?.() || null, nextExp.toISOString(), driverUpdate);
+      const nextExp =
+        data.licenseExpirationDate && String(data.licenseExpirationDate).trim()
+          ? new Date(data.licenseExpirationDate)
+          : null;
+      track(
+        'licenseExpirationDate',
+        existing.licenseExpirationDate?.toISOString?.() || null,
+        nextExp ? nextExp.toISOString() : null,
+        driverUpdate
+      );
       driverUpdate.licenseExpirationDate = nextExp;
     }
     if (data.emergencyContactName !== undefined) {
@@ -1789,8 +1838,8 @@ export class RegistrationService {
     }
 
     if (data.atrNumber !== undefined) {
-      const cleanedAtr = data.atrNumber.trim().toUpperCase();
-      if (cleanedAtr !== existing.atrNumber) {
+      const cleanedAtr = data.atrNumber && String(data.atrNumber).trim() ? String(data.atrNumber).trim().toUpperCase() : null;
+      if (cleanedAtr && cleanedAtr !== existing.atrNumber) {
         const dup = await prisma.vehicle.findFirst({ where: { atrNumber: cleanedAtr, id: { not: id } } });
         if (dup) throw new AppError('Ce numéro ATR est déjà attribué à un autre véhicule.', 409, 'DUPLICATE_ATR');
       }
@@ -1798,7 +1847,15 @@ export class RegistrationService {
     }
 
     if (data.registrationCardNumber !== undefined) {
-      track('registrationCardNumber', existing.registrationCardNumber, data.registrationCardNumber.trim().toUpperCase());
+      const cleanedCard =
+        data.registrationCardNumber && String(data.registrationCardNumber).trim()
+          ? String(data.registrationCardNumber).trim().toUpperCase()
+          : null;
+      if (cleanedCard && cleanedCard !== existing.registrationCardNumber) {
+        const dup = await prisma.vehicle.findFirst({ where: { registrationCardNumber: cleanedCard, id: { not: id } } });
+        if (dup) throw new AppError('Ce numéro de carte grise est déjà attribué à un autre véhicule.', 409, 'DUPLICATE_REGISTRATION_CARD');
+      }
+      track('registrationCardNumber', existing.registrationCardNumber, cleanedCard);
     }
     if (data.vehicleType !== undefined) track('vehicleType', existing.vehicleType, data.vehicleType);
     if (data.make !== undefined) track('make', existing.make, data.make.trim());

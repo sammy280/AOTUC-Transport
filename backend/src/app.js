@@ -23,6 +23,8 @@ import fieldOperationsRoutes from './modules/field-operations/field-operations.r
 import unionRoutes from './modules/unions/union.routes.js';
 import authorityRoutes from './modules/authorities/authority.routes.js';
 import itRoutes from './modules/it/it.routes.js';
+import MaintenanceService from './modules/it/maintenance.service.js';
+import { enforceGlobalMaintenance } from './middlewares/maintenanceMiddleware.js';
 
 const app = express();
 
@@ -112,6 +114,20 @@ app.use((req, _res, next) => {
   }
   next();
 });
+
+// 6b. Public Maintenance Status Endpoint (non-sensitive operational state)
+app.get('/api/v1/system/maintenance-status', async (req, res, next) => {
+  try {
+    const status = await MaintenanceService.getPublicStatus();
+    return res.status(200).json({ success: true, data: status });
+  } catch (err) {
+    next(err);
+  }
+});
+
+// 6c. Global Persistent Maintenance Mode Gate (IT only bypasses when enabled)
+app.use('/api/v1', enforceGlobalMaintenance);
+app.use('/api/it', enforceGlobalMaintenance);
 
 // 7. API Route Modules
 app.use('/api/v1/auth', authRoutes);

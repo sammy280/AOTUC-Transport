@@ -377,4 +377,195 @@ void main() {
       expect(pushedBatches.single.map((i) => i['entityType']), ['FIELD_INSPECTION', 'MISSION_REPORT']);
     },
   );
+
+  testWidgets(
+    'Optional document numbers (NIM, permis, carte grise, ATR) succeed while 17-char VIN stays strictly mandatory',
+    (WidgetTester tester) async {
+      final submittedDrivers = <Map<String, dynamic>>[];
+      final submittedOwners = <Map<String, dynamic>>[];
+      final submittedVehicles = <Map<String, dynamic>>[];
+
+      final mockHttp = MockClient((request) async {
+        final path = request.url.path;
+        if (path == '/api/v1/auth/login') {
+          return http.Response(
+            jsonEncode({
+              'success': true,
+              'data': {
+                'accessToken': _buildTestJwt(sub: 'usr-agent-01', expSecondsFromNow: 3600),
+                'refreshToken': 'ref-token-01',
+                'user': {
+                  'id': 'usr-agent-01',
+                  'email': 'agent@aotuc.gn',
+                  'phoneNumber': '+224621000001',
+                  'firstName': 'Ibrahima',
+                  'lastName': 'Bah',
+                  'roles': ['AGENT_TERRAIN'],
+                  'permissions': ['drivers.create', 'owners.create', 'vehicles.create'],
+                  'commune': {'id': 'com-kaloum', 'code': 'KL', 'name': 'Kaloum'},
+                },
+              },
+            }),
+            200,
+          );
+        }
+        if (path == '/api/v1/sync/pull') {
+          return http.Response(
+            jsonEncode({
+              'success': true,
+              'data': {
+                'publicKeys': [],
+                'revocations': [],
+                'activeSerialNumbers': [],
+                'unions': [],
+                'lines': [],
+                'fieldAssignments': [],
+              },
+            }),
+            200,
+          );
+        }
+        if (path == '/api/v1/registration/owners') {
+          if (request.method == 'POST') {
+            final decoded = jsonDecode(request.body) as Map<String, dynamic>;
+            submittedOwners.add(decoded);
+            return http.Response(
+              jsonEncode({'success': true, 'data': {'id': 'own-opt-1'}}),
+              201,
+            );
+          }
+          return http.Response(
+            jsonEncode({
+              'success': true,
+              'data': {
+                'items': [
+                  {
+                    'id': 'own-opt-1',
+                    'person': {'firstName': 'Mariama', 'lastName': 'Camara'},
+                  },
+                ],
+              },
+            }),
+            200,
+          );
+        }
+        if (path == '/api/v1/registration/drivers' && request.method == 'POST') {
+          final decoded = jsonDecode(request.body) as Map<String, dynamic>;
+          submittedDrivers.add(decoded);
+          return http.Response(
+            jsonEncode({'success': true, 'data': {'id': 'drv-opt-1'}}),
+            201,
+          );
+        }
+        if (path == '/api/v1/registration/vehicles' && request.method == 'POST') {
+          final decoded = jsonDecode(request.body) as Map<String, dynamic>;
+          submittedVehicles.add(decoded);
+          return http.Response(
+            jsonEncode({'success': true, 'data': {'id': 'veh-opt-1'}}),
+            201,
+          );
+        }
+        return http.Response(jsonEncode({'success': true, 'data': {'items': []}}), 200);
+      });
+
+      final auth = AuthService(
+        credentialStore: InMemorySecureStore(),
+        httpClient: mockHttp,
+        backendBaseUrl: 'http://mock.aotuc.test',
+      );
+
+      await tester.pumpWidget(AotucMobileApp(authService: auth, autoRestoreSession: false));
+      await tester.pumpAndSettle();
+
+      await tester.enterText(find.byKey(const Key('login_identifier_input')), 'agent@aotuc.gn');
+      await tester.enterText(find.byKey(const Key('login_password_input')), 'Secret2026!');
+      await tester.tap(find.byKey(const Key('login_submit_button')));
+      await tester.pumpAndSettle();
+
+      await tester.tap(find.text('Enrôlement Terrain'));
+      await tester.pumpAndSettle();
+
+      // 1. Driver with EMPTY NIM, EMPTY Permis N°, EMPTY Expiration & VALIDE + photo
+      await tester.enterText(find.byKey(const Key('driver_firstname_input')), 'Alseny');
+      await tester.enterText(find.byKey(const Key('driver_lastname_input')), 'Toure');
+      await tester.enterText(find.byKey(const Key('driver_phone_input')), '+224622334455');
+      await tester.enterText(find.byKey(const Key('driver_license_exp_input')), '');
+
+      await tester.ensureVisible(find.byKey(const Key('cam_btn_PERMIS_CONDUIRE')));
+      await tester.tap(find.byKey(const Key('cam_btn_PERMIS_CONDUIRE')));
+      await tester.pumpAndSettle();
+
+      await tester.ensureVisible(find.byKey(const Key('submit_driver_online_button')));
+      await tester.tap(find.byKey(const Key('submit_driver_online_button')));
+      await tester.pumpAndSettle();
+
+      expect(submittedDrivers.length, 1);
+      expect(submittedDrivers.first['nin'], isNull);
+      expect(submittedDrivers.first['drivingLicenseNumber'], isNull);
+      expect(submittedDrivers.first['licenseExpirationDate'], isNull);
+
+      // 2. Owner with EMPTY NIM
+      await tester.ensureVisible(find.byKey(const Key('tab_owner_registration')));
+      await tester.tap(find.byKey(const Key('tab_owner_registration')));
+      await tester.pumpAndSettle();
+
+      await tester.enterText(find.byKey(const Key('owner_firstname_input')), 'Mariama');
+      await tester.enterText(find.byKey(const Key('owner_lastname_input')), 'Camara');
+      await tester.enterText(find.byKey(const Key('owner_phone_input')), '+224622445566');
+      await tester.ensureVisible(find.byKey(const Key('submit_owner_online_button')));
+      await tester.tap(find.byKey(const Key('submit_owner_online_button')));
+      await tester.pumpAndSettle();
+
+      expect(submittedOwners.length, 1);
+      expect(submittedOwners.first['nin'], isNull);
+
+      // 3. Vehicle: reject short/invalid VIN while allowing empty Carte Grise & ATR
+      await tester.ensureVisible(find.byKey(const Key('tab_vehicle_registration')));
+      await tester.tap(find.byKey(const Key('tab_vehicle_registration')));
+      await tester.pumpAndSettle();
+
+      await tester.ensureVisible(find.byKey(const Key('vehicle_owner_dropdown')));
+      await tester.tap(find.byKey(const Key('vehicle_owner_dropdown')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.textContaining('Mariama Camara').last);
+      await tester.pumpAndSettle();
+
+      await tester.enterText(find.byKey(const Key('vehicle_make_input')), 'Toyota');
+      await tester.enterText(find.byKey(const Key('vehicle_model_input')), 'Corolla');
+      await tester.enterText(find.byKey(const Key('vehicle_plate_input')), 'RC-7788-C');
+      await tester.ensureVisible(find.byKey(const Key('vehicle_vin_input')));
+      await tester.enterText(find.byKey(const Key('vehicle_vin_input')), 'SHORTVIN');
+
+      await tester.ensureVisible(find.byKey(const Key('cam_btn_PHOTO_VEHICULE_AVANT')));
+      await tester.tap(find.byKey(const Key('cam_btn_PHOTO_VEHICULE_AVANT')));
+      await tester.pumpAndSettle();
+
+      // Switch Carte Grise status to PAS DISPONIBLE so photo isn't needed
+      await tester.ensureVisible(find.byKey(const Key('vehicle_card_status_dropdown')));
+      await tester.tap(find.byKey(const Key('vehicle_card_status_dropdown')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('PAS DISPONIBLE').last);
+      await tester.pumpAndSettle();
+
+      await tester.ensureVisible(find.byKey(const Key('submit_vehicle_online_button')));
+      await tester.tap(find.byKey(const Key('submit_vehicle_online_button')));
+      await tester.pumpAndSettle();
+
+      // Blocked because VIN is invalid (< 17 chars)
+      expect(submittedVehicles, isEmpty);
+      expect(find.textContaining('17 car'), findsWidgets);
+
+      // Now enter valid 17-char ISO 3779 VIN (keeping Carte Grise & ATR empty)
+      await tester.ensureVisible(find.byKey(const Key('vehicle_vin_input')));
+      await tester.enterText(find.byKey(const Key('vehicle_vin_input')), '1HGCM82633A007788');
+      await tester.ensureVisible(find.byKey(const Key('submit_vehicle_online_button')));
+      await tester.tap(find.byKey(const Key('submit_vehicle_online_button')));
+      await tester.pumpAndSettle();
+
+      expect(submittedVehicles.length, 1);
+      expect(submittedVehicles.first['registrationCardNumber'], isNull);
+      expect(submittedVehicles.first['atrNumber'], isNull);
+      expect(submittedVehicles.first['chassisVin'], '1HGCM82633A007788');
+    },
+  );
 }

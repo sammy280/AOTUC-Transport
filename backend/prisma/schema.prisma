@@ -96,6 +96,11 @@ model User {
   createdAt DateTime @default(now()) @map("created_at")
   updatedAt DateTime @updatedAt @map("updated_at")
 
+  isArchived       Boolean   @default(false) @map("is_archived")
+  archivedAt       DateTime? @map("archived_at")
+  archivedByUserId String?   @map("archived_by_user_id")
+  archiveReason    String?   @map("archive_reason")
+
   roles                       UserRole[]
   refreshTokens               RefreshToken[]
   auditLogs                   AuditLog[]            @relation("ActorAuditLogs")
@@ -132,6 +137,7 @@ model User {
   @@index([email])
   @@index([communeId])
   @@index([unionId])
+  @@index([isArchived])
   @@map("users")
 }
 
@@ -174,25 +180,51 @@ model RefreshToken {
 // ==============================================================================
 
 model AuditLog {
-  id             String   @id @default(uuid())
-  actorId        String?  @map("actor_id")
-  action         String // e.g., "USER_LOGIN", "DRIVER_ENROLLED", "DOCUMENT_UPLOADED"
-  targetModule   String   @map("target_module") // e.g., "AUTH", "REGISTRATION", "DOCUMENTS"
-  targetRecordId String?  @map("target_record_id")
-  previousValues Json?    @map("previous_values")
-  newValues      Json?    @map("new_values")
-  ipAddress      String?  @map("ip_address")
-  userAgent      String?  @map("user_agent")
-  reason         String?
-  timestamp      DateTime @default(now())
+  id               String   @id @default(uuid())
+  actorId          String?  @map("actor_id")
+  actorRole        String?  @map("actor_role")
+  action           String // e.g., "USER_LOGIN", "DRIVER_ENROLLED", "DOCUMENT_UPLOADED"
+  targetModule     String   @map("target_module") // e.g., "AUTH", "REGISTRATION", "DOCUMENTS"
+  targetEntityType String?  @map("target_entity_type")
+  targetRecordId   String?  @map("target_record_id")
+  communeId        String?  @map("commune_id")
+  communeName      String?  @map("commune_name")
+  previousValues   Json?    @map("previous_values")
+  newValues        Json?    @map("new_values")
+  ipAddress        String?  @map("ip_address")
+  userAgent        String?  @map("user_agent")
+  reason           String?
+  outcome          String   @default("SUCCESS")
+  integrityHash    String?  @map("integrity_hash")
+  timestamp        DateTime @default(now())
 
   actor User? @relation("ActorAuditLogs", fields: [actorId], references: [id], onDelete: SetNull)
 
   @@index([actorId])
   @@index([action])
   @@index([targetModule])
+  @@index([targetRecordId])
+  @@index([communeId])
+  @@index([outcome])
   @@index([timestamp])
   @@map("audit_logs")
+}
+
+model SystemMaintenanceState {
+  id                  String    @id @default("GLOBAL")
+  isEnabled           Boolean   @default(false) @map("is_enabled")
+  message             String?
+  reason              String?
+  startedAt           DateTime? @map("started_at")
+  expiresAt           DateTime? @map("expires_at")
+  endedAt             DateTime? @map("ended_at")
+  activatedByUserId   String?   @map("activated_by_user_id")
+  activatedByName     String?   @map("activated_by_name")
+  deactivatedByUserId String?   @map("deactivated_by_user_id")
+  deactivatedByName   String?   @map("deactivated_by_name")
+  updatedAt           DateTime  @updatedAt @map("updated_at")
+
+  @@map("system_maintenance_states")
 }
 
 // ==============================================================================
@@ -203,7 +235,7 @@ model Person {
   id          String    @id @default(uuid())
   firstName   String    @map("first_name")
   lastName    String    @map("last_name")
-  nin         String    @unique // Guinean National Identification Number (NIN)
+  nin         String?   @unique // Guinean National Identification Number (NIN / NIM) — optional
   phoneNumber String    @unique @map("phone_number") // Normalized E.164 (+224...)
   email       String?
   dateOfBirth DateTime? @map("date_of_birth")
@@ -249,10 +281,10 @@ model Driver {
   id                    String       @id @default(uuid())
   personId              String       @unique @map("person_id")
   officialBadgeNumber   String?      @unique @map("official_badge_number") // Permanent AOTUC badge number (CODE-YYYY-MM-NNNNN) or preserved legacy CH-*
-  drivingLicenseNumber  String       @unique @map("driving_license_number")
+  drivingLicenseNumber  String?      @unique @map("driving_license_number") // Optional driving licence reference number
   licenseCategory       String       @default("B") @map("license_category") // e.g., "B", "C", "D"
   transportSector       String?      @map("transport_sector") // Official AOTUC sector: MOTO_TAXI, TAXI, MINIBUS_TAXI_COLLECTIF, BUS, TRANSPORT_INTERURBAIN, TRANSPORT_SPECIALISE
-  licenseExpirationDate DateTime     @map("license_expiration_date")
+  licenseExpirationDate DateTime?    @map("license_expiration_date")
   status                DriverStatus @default(EN_ATTENTE_VALIDATION)
   isPaymentConfirmed    Boolean      @default(true) @map("is_payment_confirmed")
 
@@ -267,6 +299,11 @@ model Driver {
   createdAt DateTime @default(now()) @map("created_at")
   updatedAt DateTime @updatedAt @map("updated_at")
 
+  isArchived       Boolean   @default(false) @map("is_archived")
+  archivedAt       DateTime? @map("archived_at")
+  archivedByUserId String?   @map("archived_by_user_id")
+  archiveReason    String?   @map("archive_reason")
+
   person      Person              @relation(fields: [personId], references: [id], onDelete: Restrict)
   assignments VehicleAssignment[]
   badges      DriverBadge[]
@@ -276,6 +313,7 @@ model Driver {
   @@index([drivingLicenseNumber])
   @@index([status])
   @@index([unionId])
+  @@index([isArchived])
   @@map("drivers")
 }
 
@@ -300,10 +338,16 @@ model Owner {
   createdAt    DateTime  @default(now()) @map("created_at")
   updatedAt    DateTime  @updatedAt @map("updated_at")
 
+  isArchived       Boolean   @default(false) @map("is_archived")
+  archivedAt       DateTime? @map("archived_at")
+  archivedByUserId String?   @map("archived_by_user_id")
+  archiveReason    String?   @map("archive_reason")
+
   person   Person    @relation(fields: [personId], references: [id], onDelete: Restrict)
   vehicles Vehicle[]
 
   @@index([unionId])
+  @@index([isArchived])
   @@map("owners")
 }
 
@@ -333,8 +377,8 @@ model Vehicle {
   id                     String        @id @default(uuid())
   ownerId                String        @map("owner_id")
   plateNumber            String        @unique @map("plate_number") // Plaque d'immatriculation (ex: RC-1234-A)
-  registrationCardNumber String        @unique @map("registration_card_number") // Numéro carte grise
-  chassisVin             String        @unique @map("chassis_vin") // Numéro de châssis / VIN
+  registrationCardNumber String?       @unique @map("registration_card_number") // Numéro carte grise (optional)
+  chassisVin             String        @unique @map("chassis_vin") // Numéro de châssis / VIN (strictly mandatory, 17 chars)
   atrNumber              String?       @map("atr_number") // Numéro officiel d'autorisation du transporteur en Guinée (ATR)
   aotucLicenseNumber     String?       @unique @map("aotuc_license_number") // Numéro de licence AOTUC généré automatiquement
   vehicleType            VehicleType   @map("vehicle_type")
@@ -355,6 +399,11 @@ model Vehicle {
   createdAt DateTime @default(now()) @map("created_at")
   updatedAt DateTime @updatedAt @map("updated_at")
 
+  isArchived       Boolean   @default(false) @map("is_archived")
+  archivedAt       DateTime? @map("archived_at")
+  archivedByUserId String?   @map("archived_by_user_id")
+  archiveReason    String?   @map("archive_reason")
+
   owner       Owner                @relation(fields: [ownerId], references: [id], onDelete: Restrict)
   inspections VehicleInspection[]
   assignments VehicleAssignment[]
@@ -369,6 +418,7 @@ model Vehicle {
   @@index([aotucLicenseNumber])
   @@index([status])
   @@index([ownerId])
+  @@index([isArchived])
   @@map("vehicles")
 }
 

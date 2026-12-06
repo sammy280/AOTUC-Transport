@@ -20,6 +20,9 @@ import {
   Layers,
   ChevronLeft,
   ChevronRight,
+  Wrench,
+  Clock,
+  Power,
 } from 'lucide-react';
 import { UserContext } from '../../types';
 import { buildApiUrl, getStoredAuthToken, parseApiResponse } from '../../utils/api';
@@ -29,7 +32,7 @@ interface ITManagementViewProps {
 }
 
 export const ITManagementView: React.FC<ITManagementViewProps> = ({ currentUser }) => {
-  const [activeTab, setActiveTab] = useState<'overview' | 'tables' | 'sql' | 'backups' | 'migrations' | 'diagnostics'>('overview');
+  const [activeTab, setActiveTab] = useState<'overview' | 'maintenance' | 'tables' | 'sql' | 'backups' | 'migrations' | 'diagnostics'>('overview');
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [successMsg, setSuccessMsg] = useState<string | null>(null);
@@ -67,6 +70,16 @@ export const ITManagementView: React.FC<ITManagementViewProps> = ({ currentUser 
   // 6. Diagnostics state
   const [diagnostics, setDiagnostics] = useState<any>(null);
 
+  // 7. Global Maintenance state
+  const [maintenanceState, setMaintenanceState] = useState<any>(null);
+  const [maintenanceHistory, setMaintenanceHistory] = useState<any[]>([]);
+  const [maintMessage, setMaintMessage] = useState(
+    'La plateforme AOTUC est temporairement indisponible pour une intervention technique.\n\nNos équipes travaillent actuellement à l amélioration du système.\n\nMerci de votre compréhension. Veuillez réessayer ultérieurement.'
+  );
+  const [maintReason, setMaintReason] = useState('');
+  const [maintExpiresAt, setMaintExpiresAt] = useState('');
+  const [maintSubmitting, setMaintSubmitting] = useState(false);
+
   const token = getStoredAuthToken();
 
   const getHeaders = () => ({
@@ -74,9 +87,10 @@ export const ITManagementView: React.FC<ITManagementViewProps> = ({ currentUser 
     ...(token ? { Authorization: `Bearer ${token}` } : {}),
   });
 
-  // Fetch overview on mount
+  // Fetch overview & maintenance status on mount
   useEffect(() => {
     fetchOverview();
+    fetchMaintenance();
   }, []);
 
   // Fetch tab-specific data when tab changes
@@ -84,6 +98,7 @@ export const ITManagementView: React.FC<ITManagementViewProps> = ({ currentUser 
     setError(null);
     setSuccessMsg(null);
     if (activeTab === 'overview') fetchOverview();
+    if (activeTab === 'maintenance') fetchMaintenance();
     if (activeTab === 'tables') {
       fetchTablesList();
       fetchTableDetails(selectedTable, 1);
@@ -284,6 +299,121 @@ export const ITManagementView: React.FC<ITManagementViewProps> = ({ currentUser 
     }
   };
 
+  const fetchMaintenance = async () => {
+    try {
+      const res = await fetch(buildApiUrl('/api/v1/it/maintenance'), { headers: getHeaders() });
+      const json = await parseApiResponse(res);
+      if (res.ok && json?.data) {
+        setMaintenanceState(json.data.state);
+        setMaintenanceHistory(json.data.history || []);
+        if (json.data.state?.message) setMaintMessage(json.data.state.message);
+      }
+    } catch (_) {
+      // ignore initial probe error
+    }
+  };
+
+  const handleEnableMaintenance = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setError(null);
+    setSuccessMsg(null);
+    if (!maintReason || maintReason.trim().length < 5) {
+      setError('Un motif d intervention obligatoire (min. 5 caractères) est requis.');
+      return;
+    }
+    setMaintSubmitting(true);
+    try {
+      const res = await fetch(buildApiUrl('/api/v1/it/maintenance/enable'), {
+        method: 'POST',
+        headers: getHeaders(),
+        body: JSON.stringify({
+          message: maintMessage.trim(),
+          reason: maintReason.trim(),
+          expiresAt: maintExpiresAt ? new Date(maintExpiresAt).toISOString() : null,
+        }),
+      });
+      const json = await parseApiResponse(res);
+      if (!res.ok) {
+        setError(json?.message || 'Échec d activation du mode Maintenance.');
+        return;
+      }
+      setMaintenanceState(json?.data?.state);
+      setSuccessMsg(json?.message || 'Mode Maintenance activé.');
+      setMaintReason('');
+      fetchMaintenance();
+    } catch (err: any) {
+      setError(err.message);
+    } finally {
+      setMaintSubmitting(false);
+    }
+  };
+
+  const handleExtendMaintenance = async () => {
+    setError(null);
+    setSuccessMsg(null);
+    if (!maintExpiresAt) {
+      setError('Sélectionnez une nouvelle date et heure d expiration future pour prolonger la maintenance.');
+      return;
+    }
+    if (!maintReason || maintReason.trim().length < 5) {
+      setError('Indiquez le motif de prolongation (min. 5 caractères).');
+      return;
+    }
+    setMaintSubmitting(true);
+    try {
+      const res = await fetch(buildApiUrl('/api/v1/it/maintenance/extend'), {
+        method: 'POST',
+        headers: getHeaders(),
+        body: JSON.stringify({
+          expiresAt: new Date(maintExpiresAt).toISOString(),
+          reason: maintReason.trim(),
+          message: maintMessage.trim(),
+        }),
+      });
+      const json = await parseApiResponse(res);
+      if (!res.ok) {
+        setError(json?.message || 'Échec de prolongation.');
+        return;
+      }
+      setMaintenanceState(json?.data?.state);
+      setSuccessMsg(json?.message || 'Maintenance prolongée avec succès.');
+      setMaintReason('');
+      fetchMaintenance();
+    } catch (err: any) {
+      setError(err.message);
+    } finally {
+      setMaintSubmitting(false);
+    }
+  };
+
+  const handleDisableMaintenance = async () => {
+    setError(null);
+    setSuccessMsg(null);
+    setMaintSubmitting(true);
+    try {
+      const res = await fetch(buildApiUrl('/api/v1/it/maintenance/disable'), {
+        method: 'POST',
+        headers: getHeaders(),
+        body: JSON.stringify({
+          reason: maintReason.trim() || 'Fin d intervention technique — reprise normale du service',
+        }),
+      });
+      const json = await parseApiResponse(res);
+      if (!res.ok) {
+        setError(json?.message || 'Échec de désactivation du mode Maintenance.');
+        return;
+      }
+      setMaintenanceState(json?.data?.state);
+      setSuccessMsg(json?.message || 'Mode Maintenance désactivé.');
+      setMaintReason('');
+      fetchMaintenance();
+    } catch (err: any) {
+      setError(err.message);
+    } finally {
+      setMaintSubmitting(false);
+    }
+  };
+
   return (
     <div className="space-y-6">
       {/* 1. Header Banner */}
@@ -299,6 +429,23 @@ export const ITManagementView: React.FC<ITManagementViewProps> = ({ currentUser 
                 <span className="w-2 h-2 rounded-full bg-emerald-400 animate-pulse" />
                 <span>Supabase PostgreSQL En Ligne</span>
               </span>
+              {maintenanceState?.isEnabled ? (
+                <span
+                  data-testid="it-permanent-maintenance-badge"
+                  className="px-2.5 py-1 bg-amber-500/30 border border-amber-400/50 text-amber-300 font-mono text-xs font-bold rounded-lg flex items-center space-x-1.5"
+                >
+                  <Wrench className="w-3.5 h-3.5" />
+                  <span>Maintenance activée</span>
+                </span>
+              ) : (
+                <span
+                  data-testid="it-permanent-operational-badge"
+                  className="px-2.5 py-1 bg-emerald-500/20 border border-emerald-400/40 text-emerald-300 font-mono text-xs font-bold rounded-lg flex items-center space-x-1.5"
+                >
+                  <CheckCircle2 className="w-3.5 h-3.5" />
+                  <span>Système opérationnel</span>
+                </span>
+              )}
             </div>
             <h1 className="text-2xl font-black tracking-tight text-white flex items-center space-x-2">
               <Terminal className="w-6 h-6 text-[#CE1126]" />
@@ -348,6 +495,7 @@ export const ITManagementView: React.FC<ITManagementViewProps> = ({ currentUser 
       <div className="flex items-center space-x-1 bg-white dark:bg-slate-900 p-1.5 rounded-xl border border-slate-200 dark:border-slate-800 overflow-x-auto">
         {[
           { id: 'overview', label: 'Vue d Ensemble', icon: Activity },
+          { id: 'maintenance', label: 'Gestion Système & Maintenance', icon: Wrench },
           { id: 'tables', label: 'Explorateur de Données & Tables', icon: Table },
           { id: 'sql', label: 'Console SQL Sécurisée', icon: Terminal },
           { id: 'backups', label: 'Sauvegardes & Restauration', icon: HardDrive },
@@ -374,6 +522,178 @@ export const ITManagementView: React.FC<ITManagementViewProps> = ({ currentUser 
       </div>
 
       {/* 3. TAB CONTENT */}
+
+      {/* TAB 1B: GESTION DU SYSTÈME — MODE MAINTENANCE */}
+      {activeTab === 'maintenance' && (
+        <div className="space-y-6">
+          <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-6 space-y-5">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-slate-100 dark:border-slate-800 pb-4">
+              <div>
+                <h2 className="text-base font-black text-slate-900 dark:text-white flex items-center space-x-2">
+                  <Wrench className="w-5 h-5 text-amber-600" />
+                  <span>GESTION DU SYSTÈME — MODE MAINTENANCE</span>
+                </h2>
+                <p className="text-xs text-slate-500 mt-0.5">
+                  Bloque immédiatement tous les rôles non-IT (Web Admin, API et Mobile) tout en conservant les brouillons hors-ligne et l&apos;accès exclusif IT.
+                </p>
+              </div>
+              <div
+                className={`px-3 py-1.5 rounded-xl text-xs font-extrabold flex items-center space-x-2 ${
+                  maintenanceState?.isEnabled
+                    ? 'bg-amber-100 text-amber-900 border border-amber-300'
+                    : 'bg-emerald-100 text-emerald-900 border border-emerald-300'
+                }`}
+              >
+                <span
+                  className={`w-2.5 h-2.5 rounded-full ${
+                    maintenanceState?.isEnabled ? 'bg-amber-600 animate-pulse' : 'bg-emerald-600'
+                  }`}
+                />
+                <span>
+                  {maintenanceState?.isEnabled ? 'MAINTENANCE ACTIVÉE' : 'SYSTÈME OPÉRATIONNEL'}
+                </span>
+              </div>
+            </div>
+
+            {maintenanceState?.isEnabled && (
+              <div className="bg-amber-50 border border-amber-200 rounded-xl p-4 text-xs text-amber-900 space-y-1.5">
+                <p className="font-bold">Intervention actuellement active :</p>
+                <p><strong>Motif :</strong> {maintenanceState.reason || '-'}</p>
+                <p><strong>Activée par :</strong> {maintenanceState.activatedByName || 'IT'} le {maintenanceState.startedAt ? new Date(maintenanceState.startedAt).toLocaleString('fr-FR') : '-'}</p>
+                <p className="flex items-center space-x-1">
+                  <Clock className="w-3.5 h-3.5" />
+                  <span>
+                    <strong>Expiration automatique :</strong>{' '}
+                    {maintenanceState.expiresAt
+                      ? new Date(maintenanceState.expiresAt).toLocaleString('fr-FR')
+                      : 'Aucune (désactivation manuelle requise)'}
+                  </span>
+                </p>
+              </div>
+            )}
+
+            <form onSubmit={handleEnableMaintenance} className="space-y-4">
+              <div>
+                <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1">
+                  Message public affiché aux utilisateurs *
+                </label>
+                <textarea
+                  data-testid="it-maintenance-message-input"
+                  rows={3}
+                  value={maintMessage}
+                  onChange={(e) => setMaintMessage(e.target.value)}
+                  className="w-full rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 px-3 py-2 text-xs"
+                />
+              </div>
+
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                <div>
+                  <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1">
+                    Motif d&apos;intervention (obligatoire pour activation / prolongation) *
+                  </label>
+                  <input
+                    data-testid="it-maintenance-reason-input"
+                    type="text"
+                    value={maintReason}
+                    onChange={(e) => setMaintReason(e.target.value)}
+                    placeholder="Ex: Migration base de données et correctif sécurité..."
+                    className="w-full rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 px-3 py-2 text-xs"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1">
+                    Date &amp; heure d&apos;expiration automatique (optionnel)
+                  </label>
+                  <input
+                    data-testid="it-maintenance-expiry-input"
+                    type="datetime-local"
+                    value={maintExpiresAt}
+                    onChange={(e) => setMaintExpiresAt(e.target.value)}
+                    className="w-full rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 px-3 py-2 text-xs"
+                  />
+                </div>
+              </div>
+
+              <div className="flex flex-wrap gap-2.5 pt-2">
+                <button
+                  data-testid="it-maintenance-enable-btn"
+                  type="submit"
+                  disabled={maintSubmitting}
+                  className="px-4 py-2.5 rounded-xl bg-amber-600 hover:bg-amber-700 text-white text-xs font-bold inline-flex items-center space-x-2 disabled:opacity-50 cursor-pointer"
+                >
+                  <Wrench className="w-4 h-4" />
+                  <span>{maintenanceState?.isEnabled ? 'Mettre à jour la Maintenance' : 'Activer le mode Maintenance'}</span>
+                </button>
+
+                {maintenanceState?.isEnabled && (
+                  <>
+                    <button
+                      data-testid="it-maintenance-extend-btn"
+                      type="button"
+                      onClick={handleExtendMaintenance}
+                      disabled={maintSubmitting}
+                      className="px-4 py-2.5 rounded-xl bg-blue-700 hover:bg-blue-800 text-white text-xs font-bold inline-flex items-center space-x-2 disabled:opacity-50 cursor-pointer"
+                    >
+                      <Clock className="w-4 h-4" />
+                      <span>Prolonger la maintenance</span>
+                    </button>
+
+                    <button
+                      data-testid="it-maintenance-disable-btn"
+                      type="button"
+                      onClick={handleDisableMaintenance}
+                      disabled={maintSubmitting}
+                      className="px-4 py-2.5 rounded-xl bg-emerald-700 hover:bg-emerald-800 text-white text-xs font-bold inline-flex items-center space-x-2 disabled:opacity-50 cursor-pointer"
+                    >
+                      <Power className="w-4 h-4" />
+                      <span>Désactiver immédiatement</span>
+                    </button>
+                  </>
+                )}
+              </div>
+            </form>
+          </div>
+
+          <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-6 space-y-3">
+            <h3 className="text-xs font-bold uppercase text-slate-700 dark:text-slate-300">
+              Historique d&apos;audit du mode Maintenance
+            </h3>
+            <div className="overflow-x-auto">
+              <table className="w-full text-left text-xs">
+                <thead className="bg-slate-50 dark:bg-slate-800 text-slate-500 uppercase text-[10px]">
+                  <tr>
+                    <th className="px-3 py-2">Date</th>
+                    <th className="px-3 py-2">Événement</th>
+                    <th className="px-3 py-2">Auteur</th>
+                    <th className="px-3 py-2">Motif</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
+                  {maintenanceHistory.map((h) => (
+                    <tr key={h.id}>
+                      <td className="px-3 py-2 whitespace-nowrap font-mono text-[11px] text-slate-500">
+                        {new Date(h.timestamp).toLocaleString('fr-FR')}
+                      </td>
+                      <td className="px-3 py-2 font-bold text-amber-700">{h.action}</td>
+                      <td className="px-3 py-2">
+                        {h.actor ? `${h.actor.firstName} ${h.actor.lastName}` : h.actorRole || 'Système'}
+                      </td>
+                      <td className="px-3 py-2 text-slate-600">{h.reason || '-'}</td>
+                    </tr>
+                  ))}
+                  {maintenanceHistory.length === 0 && (
+                    <tr>
+                      <td colSpan={4} className="text-center py-6 text-slate-400">
+                        Aucun événement de maintenance enregistré.
+                      </td>
+                    </tr>
+                  )}
+                </tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* TAB 1: OVERVIEW */}
       {activeTab === 'overview' && (

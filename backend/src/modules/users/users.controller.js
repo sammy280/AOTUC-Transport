@@ -7,8 +7,11 @@ export class UsersController {
       const page = parseInt(req.query.page) || 1;
       const limit = parseInt(req.query.limit) || 50;
       const search = req.query.search || '';
+      const isIT = Boolean(req.user?.roles?.includes('IT'));
+      const includeArchived = isIT && req.query.includeArchived === 'true';
+      const archivedOnly = isIT && req.query.archivedOnly === 'true';
 
-      const result = await UsersService.listUsers({ page, limit, search });
+      const result = await UsersService.listUsers({ page, limit, search, includeArchived, archivedOnly });
       return res.status(200).json({ success: true, ...result });
     } catch (err) {
       next(err);

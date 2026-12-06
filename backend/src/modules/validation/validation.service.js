@@ -74,7 +74,7 @@ export class ValidationService {
         `${targetEntity.person?.firstName || ''} ${targetEntity.person?.lastName || ''}`.trim() ||
         'Chauffeur';
       applicantPhone = targetEntity.person?.phoneNumber || 'N/A';
-      targetDetails = `Permis ${targetEntity.licenseCategory || 'B'} • N° ${targetEntity.drivingLicenseNumber} • ${targetEntity.union ? targetEntity.union.name : 'Indépendant'}`;
+      targetDetails = `Permis ${targetEntity.licenseCategory || 'B'} • N° ${targetEntity.drivingLicenseNumber || 'Non renseigné'} • ${targetEntity.union ? targetEntity.union.name : 'Indépendant'}`;
       resolvedCommuneId = request.communeId || targetEntity.person?.communeId || null;
       communeName = request.commune?.name || targetEntity.person?.commune?.name || 'Conakry';
       documents = formatValidationDocuments(targetEntity.person?.documents);
@@ -425,16 +425,38 @@ export class ValidationService {
         }
       }
 
-      // 6. Record Audit Log with complete attribution and rejection reason
+      // 6. Record Audit Log with complete attribution (preserving IT's real identity & administrative action)
+      const actorRoles = Array.isArray(actorUser.roles) ? actorUser.roles : [];
+      const isPureITAdminAction =
+        actorRoles.includes('IT') &&
+        !(request.currentLevel === 2 && actorRoles.includes('CHEF_SERVICE')) &&
+        !(request.currentLevel === 3 && actorRoles.includes('DIRECTOR'));
+      const auditAction = isPureITAdminAction ? `IT_VALIDATION_${action}` : `VALIDATION_${action}`;
+      const auditReason =
+        trimmedComment ||
+        (isPureITAdminAction
+          ? `[IT Admin — Niveau ${request.currentLevel}] Action administrative "${action}" sur le dossier`
+          : null);
+
       await tx.auditLog.create({
         data: {
           actorId: actorUser.id,
-          action: `VALIDATION_${action}`,
+          actorRole: actorRoles.join(',') || null,
+          action: auditAction,
           targetModule: 'VALIDATION',
+          targetEntityType: 'VALIDATION_REQUEST',
           targetRecordId: request.id,
+          communeId: effectiveRequestCommuneId || request.communeId || null,
           previousValues: { status: request.currentStatus, level: request.currentLevel },
-          newValues: { status: newStatus, level: newLevel },
-          reason: trimmedComment || null,
+          newValues: {
+            status: newStatus,
+            level: newLevel,
+            entityType: request.entityType,
+            targetEntityId: request.targetEntityId,
+            performedByIT: actorRoles.includes('IT'),
+          },
+          reason: auditReason,
+          outcome: 'SUCCESS',
         },
       });
 

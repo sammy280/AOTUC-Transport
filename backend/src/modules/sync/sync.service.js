@@ -493,29 +493,18 @@ export class SyncService {
         // A. PROCESS DRIVER
         // ====================================================================
         if (entityType === 'DRIVER') {
-          const rawNin = (payload.nin || payload.nationalIdNumber || '').trim().toUpperCase();
-          const hasNonValidLicense =
-            Array.isArray(payload.documents) &&
-            payload.documents.some(
-              (d) =>
-                d &&
-                ['PERMIS_CONDUIRE', 'PERMIS_CONDUIRE_RECTO', 'PERMIS_CONDUIRE_VERSO'].includes(
-                  String(d.category || '').toUpperCase()
-                ) &&
-                ['NON_VALIDE', 'PAS_DISPONIBLE'].includes(normalizeDocumentStatus(d.status, 'VALIDE'))
-            );
+          const rawNin = (payload.nin || payload.nationalIdNumber || '').trim().toUpperCase() || null;
           const rawLicense =
-            (payload.drivingLicenseNumber || payload.licenseNumber || '').trim().toUpperCase() ||
-            (hasNonValidLicense ? `PERM-ND-${crypto.randomBytes(4).toString('hex').toUpperCase()}` : '');
+            (payload.drivingLicenseNumber || payload.licenseNumber || '').trim().toUpperCase() || null;
           const rawPhone = (payload.phoneNumber || '').trim();
 
-          if (!payload.firstName || !payload.lastName || !rawNin || !rawPhone || !rawLicense) {
+          if (!payload.firstName || !payload.lastName || !rawPhone) {
             pushResult({
               clientGeneratedId,
               entityType,
               status: 'ERROR',
               errorCode: 'MISSING_DRIVER_FIELDS',
-              error: 'Prénom, nom, NIN, téléphone et numéro de permis sont obligatoires pour un chauffeur.',
+              error: 'Prénom, nom et numéro de téléphone sont obligatoires pour un chauffeur.',
             });
             failed++;
             continue;
@@ -551,21 +540,22 @@ export class SyncService {
             ? payload.licenseCategories[0] || 'B'
             : payload.licenseCategory || 'B';
           const rawExpDate = payload.licenseExpirationDate || payload.licenseExpiryDate;
-          const licenseExpirationDate = rawExpDate
-            ? new Date(rawExpDate)
-            : new Date(Date.now() + 365 * 24 * 3600 * 1000);
+          const licenseExpirationDate =
+            rawExpDate && String(rawExpDate).trim() ? new Date(rawExpDate) : null;
 
-          // Check if driving license number already exists
-          const existingLicenseDriver = await prisma.driver.findUnique({
-            where: { drivingLicenseNumber: rawLicense },
-            include: { person: true },
-          });
+          // Check if driving license number already exists (only if provided)
+          const existingLicenseDriver = rawLicense
+            ? await prisma.driver.findUnique({
+                where: { drivingLicenseNumber: rawLicense },
+                include: { person: true },
+              })
+            : null;
 
-          // Check if person already exists by NIN or phone
+          // Check if person already exists by phone or NIN (when NIN provided)
+          const driverPersonOr = [{ phoneNumber: normalizedPhone }];
+          if (rawNin) driverPersonOr.push({ nin: rawNin });
           const existingPerson = await prisma.person.findFirst({
-            where: {
-              OR: [{ nin: rawNin }, { phoneNumber: normalizedPhone }],
-            },
+            where: { OR: driverPersonOr },
             include: { driver: true },
           });
 
@@ -573,7 +563,8 @@ export class SyncService {
           if (
             existingLicenseDriver &&
             existingLicenseDriver.person &&
-            existingLicenseDriver.person.nin !== rawNin
+            ((rawNin && existingLicenseDriver.person.nin && existingLicenseDriver.person.nin !== rawNin) ||
+              existingLicenseDriver.person.phoneNumber !== normalizedPhone)
           ) {
             pushResult({
               clientGeneratedId,
@@ -581,14 +572,14 @@ export class SyncService {
               status: 'CONFLICT',
               conflictCode: 'LICENSE_BELONGS_TO_OTHER_PERSON',
               serverRecordId: existingLicenseDriver.id,
-              message: `Conflit : le permis "${rawLicense}" est déjà attribué à un autre individu (NIN différent).`,
+              message: `Conflit : le permis "${rawLicense}" est déjà attribué à un autre individu.`,
             });
             conflicts++;
             continue;
           }
 
           // Conflict check 2: Phone number belongs to a different NIN, or NIN has a different phone
-          if (existingPerson && existingPerson.nin !== rawNin) {
+          if (existingPerson && rawNin && existingPerson.nin && existingPerson.nin !== rawNin) {
             pushResult({
               clientGeneratedId,
               entityType,
@@ -606,7 +597,7 @@ export class SyncService {
             const serverDriver = existingPerson.driver;
             const isModifiedNewerOnServer =
               serverDriver.updatedAt && new Date(serverDriver.updatedAt) > offlineDate;
-            const hasDifferentLicense = serverDriver.drivingLicenseNumber !== rawLicense;
+            const hasDifferentLicense = Boolean(rawLicense && serverDriver.drivingLicenseNumber !== rawLicense);
             const hasDifferentPhone = existingPerson.phoneNumber !== normalizedPhone;
 
             if (hasDifferentLicense || hasDifferentPhone || isModifiedNewerOnServer) {
@@ -616,7 +607,7 @@ export class SyncService {
                 status: 'CONFLICT',
                 conflictCode: 'DRIVER_MODIFIED_ON_OTHER_DEVICE',
                 serverRecordId: serverDriver.id,
-                message: `Conflit de synchronisation : ce chauffeur (NIN ${rawNin}) a été enregistré ou modifié sur un autre terminal.`,
+                message: `Conflit de synchronisation : ce chauffeur (${rawNin ? `NIN ${rawNin}` : normalizedPhone}) a été enregistré ou modifié sur un autre terminal.`,
               });
               conflicts++;
               continue;
@@ -739,16 +730,16 @@ export class SyncService {
         // B. PROCESS OWNER
         // ====================================================================
         if (entityType === 'OWNER') {
-          const rawNin = (payload.nin || payload.nationalIdNumber || '').trim().toUpperCase();
+          const rawNin = (payload.nin || payload.nationalIdNumber || '').trim().toUpperCase() || null;
           const rawPhone = (payload.phoneNumber || '').trim();
 
-          if (!payload.firstName || !payload.lastName || !rawNin || !rawPhone) {
+          if (!payload.firstName || !payload.lastName || !rawPhone) {
             pushResult({
               clientGeneratedId,
               entityType,
               status: 'ERROR',
               errorCode: 'MISSING_OWNER_FIELDS',
-              error: 'Prénom, nom, NIN et téléphone sont obligatoires pour un propriétaire.',
+              error: 'Prénom, nom et numéro de téléphone sont obligatoires pour un propriétaire.',
             });
             failed++;
             continue;
@@ -758,14 +749,14 @@ export class SyncService {
 
           const normalizedPhone = normalizeGuineanPhone(rawPhone);
 
+          const ownerPersonOr = [{ phoneNumber: normalizedPhone }];
+          if (rawNin) ownerPersonOr.push({ nin: rawNin });
           const existingPerson = await prisma.person.findFirst({
-            where: {
-              OR: [{ nin: rawNin }, { phoneNumber: normalizedPhone }],
-            },
+            where: { OR: ownerPersonOr },
             include: { owner: true },
           });
 
-          if (existingPerson && existingPerson.nin !== rawNin) {
+          if (existingPerson && rawNin && existingPerson.nin && existingPerson.nin !== rawNin) {
             pushResult({
               clientGeneratedId,
               entityType,
@@ -791,7 +782,7 @@ export class SyncService {
                 status: 'CONFLICT',
                 conflictCode: 'OWNER_MODIFIED_ON_OTHER_DEVICE',
                 serverRecordId: serverOwner.id,
-                message: `Conflit de synchronisation : ce propriétaire (NIN ${rawNin}) a été modifié sur un autre terminal.`,
+                message: `Conflit de synchronisation : ce propriétaire (${rawNin ? `NIN ${rawNin}` : normalizedPhone}) a été modifié sur un autre terminal.`,
               });
               conflicts++;
               continue;
@@ -903,29 +894,18 @@ export class SyncService {
         // ====================================================================
         if (entityType === 'VEHICLE') {
           const cleanedPlate = (payload.plateNumber || '').trim().toUpperCase();
-          const hasNonValidCg =
-            Array.isArray(payload.documents) &&
-            payload.documents.some(
-              (d) =>
-                d &&
-                String(d.category || '').toUpperCase() === 'CARTE_GRISE' &&
-                ['NON_VALIDE', 'PAS_DISPONIBLE'].includes(normalizeDocumentStatus(d.status, 'VALIDE'))
-            );
           const cleanedCard =
-            (payload.registrationCardNumber || payload.carteGriseNumber || '').trim().toUpperCase() ||
-            (hasNonValidCg ? `CG-ND-${crypto.randomBytes(4).toString('hex').toUpperCase()}` : '');
+            (payload.registrationCardNumber || payload.carteGriseNumber || '').trim().toUpperCase() || null;
           const cleanedVin = (payload.chassisVin || payload.chassisNumber || '').trim().toUpperCase();
           const cleanedAtr = payload.atrNumber && payload.atrNumber.trim() ? payload.atrNumber.trim().toUpperCase() : null;
 
-          if (!cleanedPlate || !cleanedCard || !cleanedVin || !cleanedAtr || !payload.vehicleType || !payload.make || !payload.model) {
+          if (!cleanedPlate || !cleanedVin || !payload.vehicleType || !payload.make || !payload.model) {
             pushResult({
               clientGeneratedId,
               entityType,
               status: 'ERROR',
-              errorCode: !cleanedAtr ? 'ATR_NUMBER_REQUIRED' : 'MISSING_VEHICLE_FIELDS',
-              error: !cleanedAtr
-                ? 'Le numéro ATR est obligatoire pour tout nouveau véhicule.'
-                : 'Plaque, carte grise, châssis (VIN), ATR, type, marque et modèle sont obligatoires.',
+              errorCode: 'MISSING_VEHICLE_FIELDS',
+              error: 'Plaque, châssis (VIN), type, marque et modèle sont obligatoires.',
             });
             failed++;
             continue;
@@ -985,14 +965,17 @@ export class SyncService {
             continue;
           }
 
-          // Check existing vehicle by plate, carte grise, or VIN
+          // Check existing vehicle by plate, VIN, or carte grise (when supplied)
+          const vehicleOr = [
+            { plateNumber: cleanedPlate },
+            { chassisVin: cleanedVin },
+          ];
+          if (cleanedCard) {
+            vehicleOr.push({ registrationCardNumber: cleanedCard });
+          }
           const existingVehicle = await prisma.vehicle.findFirst({
             where: {
-              OR: [
-                { plateNumber: cleanedPlate },
-                { registrationCardNumber: cleanedCard },
-                { chassisVin: cleanedVin },
-              ],
+              OR: vehicleOr,
             },
           });
 
@@ -1000,14 +983,14 @@ export class SyncService {
             const isDifferentOwner = existingVehicle.ownerId !== resolvedOwnerId;
             const isDifferentIdentifiers =
               existingVehicle.plateNumber !== cleanedPlate ||
-              existingVehicle.registrationCardNumber !== cleanedCard ||
+              (cleanedCard && existingVehicle.registrationCardNumber !== cleanedCard) ||
               existingVehicle.chassisVin !== cleanedVin;
 
             if (isDifferentOwner || isDifferentIdentifiers) {
               let conflictCode = 'VEHICLE_IDENTIFIER_CONFLICT';
               if (existingVehicle.plateNumber === cleanedPlate && isDifferentIdentifiers) {
                 conflictCode = 'PLATE_ALREADY_REGISTERED';
-              } else if (existingVehicle.registrationCardNumber === cleanedCard && isDifferentIdentifiers) {
+              } else if (cleanedCard && existingVehicle.registrationCardNumber === cleanedCard && isDifferentIdentifiers) {
                 conflictCode = 'REGISTRATION_CARD_ALREADY_REGISTERED';
               } else if (existingVehicle.chassisVin === cleanedVin && isDifferentIdentifiers) {
                 conflictCode = 'VIN_ALREADY_REGISTERED';
@@ -1019,7 +1002,7 @@ export class SyncService {
                 status: 'CONFLICT',
                 conflictCode,
                 serverRecordId: existingVehicle.id,
-                message: `Conflit : un véhicule avec la plaque "${cleanedPlate}", la carte grise "${cleanedCard}" ou le châssis "${cleanedVin}" existe déjà avec des informations différentes.`,
+                message: `Conflit : un véhicule avec la plaque "${cleanedPlate}"${cleanedCard ? `, la carte grise "${cleanedCard}"` : ''} ou le châssis "${cleanedVin}" existe déjà avec des informations différentes.`,
               });
               conflicts++;
               continue;

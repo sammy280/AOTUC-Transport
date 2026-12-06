@@ -5,6 +5,7 @@ import 'core/auth/auth_service.dart';
 import 'features/auth/views/login_view.dart';
 import 'features/enrolment/views/enrolment_form_view.dart';
 import 'features/inspector/views/qr_scanner_view.dart';
+import 'features/maintenance/views/maintenance_screen.dart';
 import 'features/missions/views/missions_view.dart';
 import 'features/sync/views/sync_management_view.dart';
 
@@ -57,6 +58,9 @@ class _AotucMobileAppState extends State<AotucMobileApp> {
         listenable: _authService,
         builder: (context, _) {
           if (_authService.isAuthenticated && _authService.currentUser != null) {
+            if (_authService.isMaintenanceBlockedForCurrentUser) {
+              return MaintenanceScreen(authService: _authService);
+            }
             return MainNavigationScreen(
               key: ValueKey('session_${_authService.currentUser!.id}'),
               authService: _authService,

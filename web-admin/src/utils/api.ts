@@ -68,6 +68,14 @@ export function getStoredAuthToken(): string | null {
   return token;
 }
 
+export function getAuthHeaders(extraHeaders: Record<string, string> = {}): Record<string, string> {
+  const token = getStoredAuthToken();
+  return {
+    ...(token ? { Authorization: `Bearer ${token}` } : {}),
+    ...extraHeaders,
+  };
+}
+
 export function getStoredRefreshToken(): string | null {
   if (typeof window === 'undefined') return null;
   const refresh =
@@ -250,6 +258,26 @@ export function installAuthFetchInterceptor(onSessionExpired?: () => void): void
 
     const response = await rawFetch(input, withAuthHeaders(currentToken));
 
+    if (response.status === 503 && typeof window !== 'undefined') {
+      try {
+        const cloned = response.clone();
+        const body = await cloned.json();
+        if (body?.code === 'MAINTENANCE_MODE') {
+          window.dispatchEvent(
+            new CustomEvent('aotuc:maintenance-changed', {
+              detail: body.maintenance || body.details?.maintenance || {
+                isEnabled: true,
+                status: 'MAINTENANCE',
+                message: body.message,
+              },
+            })
+          );
+        }
+      } catch (_) {
+        // Non-JSON 503
+      }
+    }
+
     if (response.status === 401 && hasRefresh && navigator.onLine) {
       const refreshed = await refreshAuthSessionOnce(onSessionExpired);
       if (refreshed) {
@@ -266,6 +294,39 @@ export async function parseApiResponse<T = any>(response: Response): Promise<T |
     return (await response.json()) as T;
   } catch (_) {
     return null;
+  }
+}
+
+export interface PublicMaintenanceStatus {
+  isEnabled: boolean;
+  status: 'OPERATIONAL' | 'MAINTENANCE';
+  message?: string | null;
+  reason?: string | null;
+  startedAt?: string | null;
+  expiresAt?: string | null;
+}
+
+export async function fetchPublicMaintenanceStatus(timeoutMs = 5000): Promise<PublicMaintenanceStatus | null> {
+  if (typeof navigator !== 'undefined' && navigator.onLine === false) return null;
+  const fetchImpl =
+    nativeFetchRef ||
+    (typeof window !== 'undefined' && window.fetch ? window.fetch.bind(window) : fetch);
+  const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
+  const timer = controller ? setTimeout(() => controller.abort(), timeoutMs) : null;
+  try {
+    const res = await fetchImpl(buildApiUrl('/api/v1/system/maintenance-status'), {
+      method: 'GET',
+      cache: 'no-store',
+      headers: { Accept: 'application/json' },
+      signal: controller?.signal,
+    });
+    if (!res.ok) return null;
+    const json = await res.json().catch(() => null);
+    return (json?.data as PublicMaintenanceStatus) || null;
+  } catch (_) {
+    return null;
+  } finally {
+    if (timer) clearTimeout(timer);
   }
 }
 

@@ -1046,7 +1046,7 @@ export class FieldOperationsService {
    * Cancel an assignment (Supervisors only, requires mandatory written reason).
    */
   static async cancelAssignment(user, id, data) {
-    const isSuperOrDirector = user.roles?.includes('SUPER_ADMIN') || user.roles?.includes('DIRECTOR');
+    const isSuperOrDirector = user.roles?.includes('SUPER_ADMIN') || user.roles?.includes('DIRECTOR') || user.roles?.includes('IT');
     const isChef = user.roles?.includes('CHEF_SERVICE');
     if (!isSuperOrDirector && !isChef) {
       throw new AppError('Seuls les superviseurs et administrateurs peuvent annuler une mission.', 403, 'FORBIDDEN');

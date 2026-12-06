@@ -93,10 +93,11 @@ export const ValidationQueue: React.FC<ValidationQueueProps> = ({ currentUser })
     return item.status || (item as any).currentStatus || 'SOUMIS_NIVEAU2';
   };
 
-  // Role Checks: Chef des Agents vs Director vs Super Admin
+  // Role Checks: Chef des Agents vs Director vs Super Admin vs IT
   const isDirector = currentUser.role === 'DIRECTOR';
   const isSuperAdmin = currentUser.role === 'SUPER_ADMIN';
-  const isGlobalAuthority = isDirector || isSuperAdmin || currentUser.role === 'IT';
+  const isIT = currentUser.role === 'IT';
+  const isGlobalAuthority = isDirector || isSuperAdmin || isIT;
   const isChefAgents =
     !isGlobalAuthority &&
     (currentUser.role === 'CHEF_SERVICE' ||
@@ -104,6 +105,8 @@ export const ValidationQueue: React.FC<ValidationQueueProps> = ({ currentUser })
       Boolean(currentUser.jobTitle && currentUser.jobTitle.toLowerCase().includes('chef')));
   const isAgentTerrain = currentUser.role === 'AGENT_TERRAIN';
   const canCorrectDossier = hasRolePermission(currentUser.role, PERMISSIONS.DRIVERS_UPDATE);
+  const canApproveL2 = hasRolePermission(currentUser.role, PERMISSIONS.APPLICATIONS_APPROVE_L2);
+  const canApproveL3 = hasRolePermission(currentUser.role, PERMISSIONS.APPLICATIONS_APPROVE_L3);
 
   // Debounce search input cleanly
   useEffect(() => {
@@ -335,10 +338,10 @@ export const ValidationQueue: React.FC<ValidationQueueProps> = ({ currentUser })
             firstName: editForm.firstName.trim(),
             lastName: editForm.lastName.trim(),
             phoneNumber: editForm.phoneNumber.trim(),
-            drivingLicenseNumber: editForm.drivingLicenseNumber?.trim() || '',
+            drivingLicenseNumber: editForm.drivingLicenseNumber?.trim() || null,
             licenseCategory: editForm.licenseCategory,
             transportSector: editForm.transportSector || null,
-            licenseExpirationDate: editForm.licenseExpirationDate || undefined,
+            licenseExpirationDate: editForm.licenseExpirationDate || null,
             emergencyContactName: editForm.emergencyContactName.trim() || null,
             emergencyContactPhone: editForm.emergencyContactPhone.trim() || null,
             emergencyContactRelation: editForm.emergencyContactRelation.trim() || null,
@@ -347,8 +350,8 @@ export const ValidationQueue: React.FC<ValidationQueueProps> = ({ currentUser })
           }
         : {
             plateNumber: editForm.plateNumber.trim(),
-            registrationCardNumber: editForm.registrationCardNumber?.trim() || '',
-            atrNumber: editForm.atrNumber.trim(),
+            registrationCardNumber: editForm.registrationCardNumber?.trim() || null,
+            atrNumber: editForm.atrNumber?.trim() || null,
             vehicleType: editForm.vehicleType,
             make: editForm.make.trim(),
             model: editForm.model.trim(),
@@ -1130,16 +1133,16 @@ export const ValidationQueue: React.FC<ValidationQueueProps> = ({ currentUser })
                       currentUser.communeId !== selectedItem.communeId
                   );
                   const canChefValidateL2 =
-                    isChefAgents &&
+                    (isChefAgents || (isIT && canApproveL2)) &&
                     selectedStatus === 'SOUMIS_NIVEAU2' &&
                     !isOwnSubmission &&
                     !isForeignCommune;
                   const canDirectorValidateL3 =
-                    (isDirector || isSuperAdmin) &&
+                    (isDirector || isSuperAdmin || (isIT && canApproveL3)) &&
                     selectedStatus === 'EN_ATTENTE_NIVEAU3' &&
                     !isOwnSubmission;
 
-                  if (isChefAgents) {
+                  if (isChefAgents || (isIT && selectedStatus === 'SOUMIS_NIVEAU2')) {
                     if (canChefValidateL2) {
                       return (
                         <div className="space-y-2.5">
@@ -1285,7 +1288,7 @@ export const ValidationQueue: React.FC<ValidationQueueProps> = ({ currentUser })
                     );
                   }
 
-                  if (isDirector || isSuperAdmin) {
+                  if (isDirector || isSuperAdmin || isIT) {
                     if (canDirectorValidateL3) {
                       return (
                         <div className="space-y-2.5">

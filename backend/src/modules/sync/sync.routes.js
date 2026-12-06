@@ -10,14 +10,14 @@ router.use(requireAuth);
 // PULL incremental updates for offline database
 router.get(
   '/pull',
-  requireRoles('AGENT_TERRAIN', 'CHEF_SERVICE', 'DIRECTOR', 'SUPER_ADMIN'),
+  requireRoles('AGENT_TERRAIN', 'CHEF_SERVICE', 'DIRECTOR', 'SUPER_ADMIN', 'IT'),
   SyncController.pullUpdates
 );
 
 // PUSH batched offline captures from mobile devices
 router.post(
   '/push',
-  requireRoles('AGENT_TERRAIN', 'CHEF_SERVICE', 'DIRECTOR', 'SUPER_ADMIN'),
+  requireRoles('AGENT_TERRAIN', 'CHEF_SERVICE', 'DIRECTOR', 'SUPER_ADMIN', 'IT'),
   SyncController.pushBatchedDrafts
 );
 

@@ -12,25 +12,25 @@ router.post('/logout', AuthController.logout);
 // Protected Identity & Profile
 router.get('/me', authenticateToken, AuthController.me);
 
-// Mobile Device Registration & Lost-Device Revocation (Admin / Director)
+// Mobile Device Registration & Lost-Device Revocation (Admin / Director / IT)
 router.get(
   '/devices',
   authenticateToken,
-  requireRoles('SUPER_ADMIN', 'DIRECTOR'),
+  requireRoles('SUPER_ADMIN', 'DIRECTOR', 'IT'),
   AuthController.listDevices
 );
 
 router.post(
   '/devices/:deviceId/revoke',
   authenticateToken,
-  requireRoles('SUPER_ADMIN', 'DIRECTOR'),
+  requireRoles('SUPER_ADMIN', 'DIRECTOR', 'IT'),
   AuthController.revokeDevice
 );
 
 router.post(
   '/devices/:deviceId/restore',
   authenticateToken,
-  requireRoles('SUPER_ADMIN', 'DIRECTOR'),
+  requireRoles('SUPER_ADMIN', 'DIRECTOR', 'IT'),
   AuthController.restoreDevice
 );
 
@@ -62,7 +62,7 @@ router.put('/preferences/theme', authenticateToken, (req, res) => {
 router.get(
   '/test-scope/:communeId',
   authenticateToken,
-  requireRoles('SUPER_ADMIN', 'DIRECTOR', 'CHEF_SERVICE', 'AGENT_TERRAIN'),
+  requireRoles('SUPER_ADMIN', 'DIRECTOR', 'IT', 'CHEF_SERVICE', 'AGENT_TERRAIN'),
   requireCommuneScope('params', 'communeId'),
   (req, res) => {
     res.status(200).json({

@@ -7,6 +7,8 @@ import logger from '../../utils/logger.js';
 import { AppError } from '../../middlewares/errorHandler.js';
 import { RevocationRegistry } from '../../middlewares/authMiddleware.js';
 import { getPermissionsForRoles } from '../../config/permissions.js';
+import MaintenanceService from '../it/maintenance.service.js';
+import { recordAuditEvent } from '../../utils/auditHelper.js';
 
 function hashToken(rawToken) {
   return crypto.createHash('sha256').update(rawToken).digest('hex');
@@ -189,16 +191,65 @@ export class AuthService {
 
     if (!user) {
       logger.warn('Failed login attempt: user not found', { identifier, ipAddress });
+      await recordAuditEvent({
+        action: 'USER_LOGIN_FAILED',
+        targetModule: 'AUTH',
+        targetEntityType: 'USER',
+        targetRecordId: cleanIdentifier,
+        newValues: { identifier: cleanIdentifier, reason: 'USER_NOT_FOUND' },
+        reason: `Tentative de connexion échouée (identifiant inconnu : ${cleanIdentifier})`,
+        outcome: 'FAILURE',
+        ipAddress,
+        userAgent,
+      });
       throw new AppError('Identifiants de connexion invalides.', 401, 'INVALID_CREDENTIALS');
+    }
+
+    if (user.isArchived) {
+      logger.warn('Failed login attempt: account archived', { userId: user.id });
+      await recordAuditEvent({
+        actorId: user.id,
+        action: 'USER_LOGIN_FAILED',
+        targetModule: 'AUTH',
+        targetEntityType: 'USER',
+        targetRecordId: user.id,
+        reason: 'Tentative de connexion refusée : compte archivé',
+        outcome: 'DENIED',
+        ipAddress,
+        userAgent,
+      });
+      throw new AppError('Ce compte utilisateur a été archivé par l administration IT.', 403, 'ACCOUNT_ARCHIVED');
     }
 
     if (!user.isActive || user.accountStatus === 'INACTIVE' || RevocationRegistry.isDeactivated(user.id)) {
       logger.warn('Failed login attempt: account inactive', { userId: user.id });
+      await recordAuditEvent({
+        actorId: user.id,
+        action: 'USER_LOGIN_FAILED',
+        targetModule: 'AUTH',
+        targetEntityType: 'USER',
+        targetRecordId: user.id,
+        reason: 'Tentative de connexion refusée : compte désactivé',
+        outcome: 'DENIED',
+        ipAddress,
+        userAgent,
+      });
       throw new AppError('Ce compte utilisateur a été désactivé par un administrateur.', 403, 'ACCOUNT_INACTIVE');
     }
 
     if (user.accountStatus === 'SUSPENDED') {
       logger.warn('Failed login attempt: account suspended', { userId: user.id });
+      await recordAuditEvent({
+        actorId: user.id,
+        action: 'USER_LOGIN_FAILED',
+        targetModule: 'AUTH',
+        targetEntityType: 'USER',
+        targetRecordId: user.id,
+        reason: 'Tentative de connexion refusée : compte suspendu',
+        outcome: 'DENIED',
+        ipAddress,
+        userAgent,
+      });
       throw new AppError('Ce compte utilisateur est suspendu par un superviseur.', 403, 'ACCOUNT_SUSPENDED');
     }
 
@@ -208,11 +259,46 @@ export class AuthService {
       const isPasswordValid = await argon2.verify(user.passwordHash, password);
       if (!isPasswordValid) {
         logger.warn('Failed login attempt: incorrect password', { userId: user.id, ipAddress });
+        await recordAuditEvent({
+          actorId: user.id,
+          action: 'USER_LOGIN_FAILED',
+          targetModule: 'AUTH',
+          targetEntityType: 'USER',
+          targetRecordId: user.id,
+          reason: 'Tentative de connexion échouée : mot de passe incorrect',
+          outcome: 'FAILURE',
+          ipAddress,
+          userAgent,
+        });
         throw new AppError('Identifiants de connexion invalides.', 401, 'INVALID_CREDENTIALS');
       }
       roleNames = user.roles.map((ur) => ur.role.name);
     } else {
       roleNames = user.roles;
+    }
+
+    // 2b. Global Maintenance Mode Gate (ONLY IT users may authenticate during maintenance)
+    const maintenanceState = await MaintenanceService.getState();
+    if (maintenanceState.isEnabled && !roleNames.includes('IT')) {
+      await recordAuditEvent({
+        actorId: user.id,
+        actorRole: roleNames.join(','),
+        action: 'LOGIN_BLOCKED_MAINTENANCE',
+        targetModule: 'AUTH',
+        targetEntityType: 'USER',
+        targetRecordId: user.id,
+        reason: `Connexion bloquée pendant le mode Maintenance (${roleNames.join(',')})`,
+        outcome: 'DENIED',
+        ipAddress,
+        userAgent,
+      });
+      const maintenancePayload = await MaintenanceService.getPublicStatus();
+      throw new AppError(
+        maintenancePayload.message,
+        503,
+        'MAINTENANCE_MODE',
+        { maintenance: maintenancePayload }
+      );
     }
 
     const permissions = getPermissionsForRoles(roleNames);
@@ -247,16 +333,19 @@ export class AuthService {
         },
       });
 
-      await prisma.auditLog.create({
-        data: {
-          actorId: user.id,
-          action: 'USER_LOGIN_SUCCESS',
-          targetModule: 'AUTH',
-          targetRecordId: user.id,
-          ipAddress,
-          userAgent,
-          newValues: deviceId ? { deviceId, deviceName } : undefined,
-        },
+      await recordAuditEvent({
+        actorId: user.id,
+        actorRole: roleNames.join(','),
+        action: 'USER_LOGIN_SUCCESS',
+        targetModule: 'AUTH',
+        targetEntityType: 'USER',
+        targetRecordId: user.id,
+        communeId: user.communeId || user.commune?.id || null,
+        communeName: user.commune?.name || null,
+        ipAddress,
+        userAgent,
+        newValues: deviceId ? { deviceId, deviceName, roles: roleNames } : { roles: roleNames },
+        outcome: 'SUCCESS',
       });
     } catch (auditErr) {
       logger.debug('Audit log / token session store skipped (DB offline)', { error: auditErr.message });
@@ -360,11 +449,25 @@ export class AuthService {
     }
 
     const user = tokenRecord.user;
+    if (user.isArchived) {
+      throw new AppError('Compte utilisateur archivé.', 403, 'ACCOUNT_ARCHIVED');
+    }
     if (!user.isActive || RevocationRegistry.isDeactivated(user.id)) {
       throw new AppError('Compte utilisateur désactivé.', 403, 'ACCOUNT_INACTIVE');
     }
 
     const roleNames = user.roles.map((ur) => ur.role.name);
+
+    const maintenanceState = await MaintenanceService.getState();
+    if (maintenanceState.isEnabled && !roleNames.includes('IT')) {
+      const maintenancePayload = await MaintenanceService.getPublicStatus();
+      throw new AppError(
+        maintenancePayload.message,
+        503,
+        'MAINTENANCE_MODE',
+        { maintenance: maintenancePayload }
+      );
+    }
 
     const { accessToken, refreshToken: newRefreshToken, expiresAt, expiresInSeconds } = this.generateTokenPair(
       user,

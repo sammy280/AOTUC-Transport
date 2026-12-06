@@ -5,6 +5,7 @@ import prisma from '../../utils/prisma.js';
 import logger from '../../utils/logger.js';
 import { AppError } from '../../middlewares/errorHandler.js';
 import { RevocationRegistry } from '../../middlewares/authMiddleware.js';
+import { recordAuditEvent } from '../../utils/auditHelper.js';
 
 const BACKUPS_DIR = path.resolve(process.cwd(), 'prisma', 'backups');
 
@@ -315,6 +316,14 @@ export class ITService {
     // 2. Identify statement type
     const isSelect = upperQuery.startsWith('SELECT') || upperQuery.startsWith('EXPLAIN') || upperQuery.startsWith('SHOW') || upperQuery.startsWith('WITH');
     const isMutation = upperQuery.startsWith('INSERT') || upperQuery.startsWith('UPDATE') || upperQuery.startsWith('DELETE') || upperQuery.startsWith('ALTER');
+
+    if (isMutation && (upperQuery.includes('AUDIT_LOGS') || upperQuery.includes('FINANCIAL_LEDGER_ENTRIES'))) {
+      throw new AppError(
+        'Action formellement interdite : les journaux d audit et les écritures du grand livre comptable sont strictement append-only et inaltérables, même par IT.',
+        403,
+        'IMMUTABLE_AUDIT_OR_LEDGER_PROTECTED'
+      );
+    }
 
     if (isMutation) {
       if (!requireConfirmation) {
@@ -780,112 +789,567 @@ export class ITService {
   }
 
   /**
-   * 11. Safe User Deletion with Attribution & Historical Record Preservation
-   * Mandatory: Deleting a user must never delete their created records, missions, inspections or audit logs.
+   * 11. Inspect User Dependencies prior to Archive or Permanent Deletion
    */
-  static async deleteUserSafely({ userId, reason, actorId, ipAddress, userAgent }) {
-    if (!userId) {
-      throw new AppError('Identifiant utilisateur manquant.', 400);
-    }
-    if (!reason || reason.trim().length < 5) {
-      throw new AppError('Un motif de suppression obligatoire (au moins 5 caractères) est requis.', 400);
-    }
+  static async inspectUserDependencies(userId, actorId = null) {
+    if (!userId) throw new AppError('Identifiant utilisateur manquant.', 400);
 
     const user = await prisma.user.findUnique({
       where: { id: userId },
       include: {
         roles: { include: { role: true } },
+        commune: { select: { id: true, name: true, code: true } },
       },
     });
+    if (!user) throw new AppError('Utilisateur introuvable.', 404, 'USER_NOT_FOUND');
 
-    if (!user) {
-      throw new AppError('Utilisateur introuvable.', 404);
+    const [
+      ticketSales,
+      financialLedgerEntries,
+      allocatedTicketBatches,
+      validationRequests,
+      validationSteps,
+      uploadedDocuments,
+      vehicleAssignments,
+      supervisedFieldAssignments,
+      assignedFieldAssignments,
+      agentFieldReceipts,
+      agentFieldInspections,
+      leadAuthorMissionReports,
+      submittedReportVersions,
+      auditLogsAsActor,
+    ] = await Promise.all([
+      prisma.ticketSale.count({ where: { sellerUserId: userId } }),
+      prisma.financialLedgerEntry.count({ where: { actorUserId: userId } }),
+      prisma.ticketBatch.count({ where: { allocatedToUserId: userId } }),
+      prisma.validationRequest.count({ where: { submitterId: userId } }),
+      prisma.validationStep.count({ where: { reviewerId: userId } }),
+      prisma.document.count({ where: { uploadedByUserId: userId } }),
+      prisma.vehicleAssignment.count({ where: { assignedBy: userId } }),
+      prisma.fieldAssignment.count({ where: { supervisorId: userId } }),
+      prisma.fieldAssignment.count({ where: { assignedUserId: userId } }),
+      prisma.fieldReceipt.count({ where: { agentUserId: userId } }),
+      prisma.fieldInspection.count({ where: { agentUserId: userId } }),
+      prisma.missionReport.count({ where: { leadAuthorId: userId } }),
+      prisma.missionReportVersion.count({ where: { submittedByUserId: userId } }),
+      prisma.auditLog.count({ where: { actorId: userId } }),
+    ]);
+
+    const blockingReasons = [];
+    if (actorId && user.id === actorId) {
+      blockingReasons.push('Auto-suppression du compte IT connecté strictement interdite.');
+    }
+    if (ticketSales + financialLedgerEntries + allocatedTicketBatches > 0) {
+      blockingReasons.push(
+        `Historique financier rattaché (${ticketSales} vente(s), ${financialLedgerEntries} écriture(s) comptable(s), ${allocatedTicketBatches} carnet(s)).`
+      );
+    }
+    if (validationRequests + validationSteps > 0) {
+      blockingReasons.push(
+        `Traçabilité de validation (${validationRequests} dossier(s) soumis, ${validationSteps} décision(s) de validation).`
+      );
+    }
+    if (uploadedDocuments > 0) {
+      blockingReasons.push(`${uploadedDocuments} document(s) téléversé(s) portant son attribution.`);
+    }
+    if (
+      vehicleAssignments +
+        supervisedFieldAssignments +
+        agentFieldReceipts +
+        agentFieldInspections +
+        leadAuthorMissionReports +
+        submittedReportVersions >
+      0
+    ) {
+      blockingReasons.push(
+        `Opérations terrain & missions associées (${supervisedFieldAssignments} mission(s) supervisée(s), ${agentFieldInspections} inspection(s), ${agentFieldReceipts} reçu(s), ${leadAuthorMissionReports} rapport(s)).`
+      );
+    }
+    if (auditLogsAsActor > 0) {
+      blockingReasons.push(`${auditLogsAsActor} événement(s) dans le journal d audit immuable.`);
     }
 
-    if (user.id === actorId) {
-      throw new AppError('Impossible de supprimer votre propre compte utilisateur actif.', 400);
-    }
-
-    try {
-      // 1. Immediately revoke session in memory
-      RevocationRegistry.deactivateUser(userId);
-
-      // 2. Remove refresh tokens
-      await prisma.refreshToken.deleteMany({ where: { userId } });
-
-      // 3. Remove assigned roles
-      await prisma.userRole.deleteMany({ where: { userId } });
-
-      // 4. Archive & deactivate the user record, scrambling credentials while preserving
-      // all foreign key references in missions, inspections, validation steps, receipts, and audits.
-      const timestamp = Date.now();
-      const archivedEmail = user.email ? `deleted_${timestamp}_${user.email}` : null;
-      const archivedPhone = `del_${timestamp}_${user.phoneNumber}`;
-      const scrambledHash = crypto.randomBytes(32).toString('hex');
-
-      const updatedUser = await prisma.user.update({
-        where: { id: userId },
-        data: {
-          isActive: false,
-          accountStatus: 'INACTIVE',
-          email: archivedEmail,
-          phoneNumber: archivedPhone,
-          passwordHash: scrambledHash,
-          firstName: `[ARCHIVÉ] ${user.firstName}`,
-          lastName: `[SUPPRIMÉ] ${user.lastName}`,
-          jobTitle: user.jobTitle ? `[DÉSACTIVÉ] ${user.jobTitle}` : '[DÉSACTIVÉ]',
-        },
-      });
-
-      // 5. Audit Log
-      try {
-        const validActorId = await ITService.resolveActorId(actorId);
-        await prisma.auditLog.create({
-          data: {
-            actor: validActorId ? { connect: { id: validActorId } } : undefined,
-            action: 'USER_DELETED_SAFE_ARCHIVE',
-            targetModule: 'USERS',
-            targetRecordId: userId,
-            reason: `[IT] Suppression/Archivage sécurisé de l'utilisateur ${user.firstName} ${user.lastName} (${user.phoneNumber}): ${reason}`,
-            previousValues: {
-              firstName: user.firstName,
-              lastName: user.lastName,
-              phoneNumber: user.phoneNumber,
-              email: user.email,
-              roles: user.roles.map((r) => r.role.name),
-            },
-            newValues: {
-              isActive: false,
-              accountStatus: 'INACTIVE',
-              archivedAt: new Date().toISOString(),
-              operatorIdentifier: validActorId ? undefined : actorId,
-            },
-            ipAddress: ipAddress || null,
-            userAgent: userAgent || null,
-          },
-        });
-      } catch (auditErr) {
-        logger.error('Failed to log audit for safe user deletion:', auditErr.message);
-      }
-
-      return {
-        success: true,
-        message: `Compte de ${user.firstName} ${user.lastName} supprimé et archivé en toute sécurité. Les historiques opérationnels et d'audit ont été rigoureusement préservés.`,
-        userId: updatedUser.id,
-      };
-    } catch (err) {
-      logger.error('Safe user deletion failed:', err);
-      throw new AppError(`Échec de la suppression sécurisée de l'utilisateur : ${err.message}`, 500);
-    }
+    return {
+      user: {
+        id: user.id,
+        firstName: user.firstName,
+        lastName: user.lastName,
+        email: user.email,
+        phoneNumber: user.phoneNumber,
+        roles: (user.roles || []).map((r) => r.role?.name).filter(Boolean),
+        commune: user.commune || null,
+        isActive: user.isActive,
+        isArchived: user.isArchived,
+      },
+      dependencies: {
+        ticketSales,
+        financialLedgerEntries,
+        allocatedTicketBatches,
+        validationRequests,
+        validationSteps,
+        uploadedDocuments,
+        vehicleAssignments,
+        supervisedFieldAssignments,
+        assignedFieldAssignments,
+        agentFieldReceipts,
+        agentFieldInspections,
+        leadAuthorMissionReports,
+        submittedReportVersions,
+        auditLogsAsActor,
+      },
+      canArchive: !(actorId && user.id === actorId) && !user.isArchived,
+      canRestore: Boolean(user.isArchived),
+      canHardDelete: blockingReasons.length === 0,
+      blockingReasons,
+      recommendArchive: blockingReasons.length > 0,
+    };
   }
 
   /**
-   * 12. Safe Operational Record Deletion with Audit Logging
+   * 11b. Lossless User Archiving (preserves roles & credentials for Restore)
    */
-  static async deleteOperationalRecord({ entityType, recordId, reason, actorId, ipAddress, userAgent }) {
+  static async archiveUser({ userId, reason, actorId, ipAddress, userAgent }) {
+    if (!userId) throw new AppError('Identifiant utilisateur manquant.', 400);
+    if (!reason || reason.trim().length < 5) {
+      throw new AppError('Un motif d archivage obligatoire (au moins 5 caractères) est requis.', 400, 'REASON_REQUIRED');
+    }
+
+    const user = await prisma.user.findUnique({
+      where: { id: userId },
+      include: { roles: { include: { role: true } } },
+    });
+    if (!user) throw new AppError('Utilisateur introuvable.', 404, 'USER_NOT_FOUND');
+    if (actorId && user.id === actorId) {
+      throw new AppError('Impossible d archiver votre propre compte utilisateur IT actif.', 400, 'SELF_ACTION_FORBIDDEN');
+    }
+    if (user.isArchived) {
+      throw new AppError('Ce compte utilisateur est déjà archivé.', 400, 'ALREADY_ARCHIVED');
+    }
+
+    const now = new Date();
+    RevocationRegistry.deactivateUser(userId);
+
+    const updated = await prisma.$transaction(async (tx) => {
+      await tx.refreshToken.deleteMany({ where: { userId } });
+      return tx.user.update({
+        where: { id: userId },
+        data: {
+          isArchived: true,
+          archivedAt: now,
+          archivedByUserId: actorId || null,
+          archiveReason: reason.trim(),
+          isActive: false,
+          accountStatus: 'INACTIVE',
+        },
+      });
+    });
+
+    await recordAuditEvent({
+      actorId,
+      actorRole: 'IT',
+      action: 'USER_ARCHIVED',
+      targetModule: 'USERS',
+      targetEntityType: 'USER',
+      targetRecordId: userId,
+      communeId: user.communeId || null,
+      reason: reason.trim(),
+      previousValues: {
+        isActive: user.isActive,
+        accountStatus: user.accountStatus,
+        isArchived: false,
+        roles: (user.roles || []).map((r) => r.role?.name).filter(Boolean),
+      },
+      newValues: {
+        isActive: false,
+        accountStatus: 'INACTIVE',
+        isArchived: true,
+        archivedAt: now.toISOString(),
+      },
+      ipAddress,
+      userAgent,
+      outcome: 'SUCCESS',
+    });
+
+    return {
+      success: true,
+      userId: updated.id,
+      isArchived: true,
+      message: `Compte de ${user.firstName} ${user.lastName} archivé avec succès. La restauration reste possible.`,
+    };
+  }
+
+  /**
+   * 11c. Restore an Archived User Account
+   */
+  static async restoreUser({ userId, reason = 'Restauration administrative du compte', actorId, ipAddress, userAgent }) {
+    if (!userId) throw new AppError('Identifiant utilisateur manquant.', 400);
+
+    const user = await prisma.user.findUnique({
+      where: { id: userId },
+      include: { roles: { include: { role: true } } },
+    });
+    if (!user) throw new AppError('Utilisateur introuvable.', 404, 'USER_NOT_FOUND');
+    if (!user.isArchived) {
+      throw new AppError('Ce compte utilisateur n est pas archivé.', 400, 'NOT_ARCHIVED');
+    }
+
+    const updated = await prisma.user.update({
+      where: { id: userId },
+      data: {
+        isArchived: false,
+        archivedAt: null,
+        archivedByUserId: null,
+        archiveReason: null,
+        isActive: true,
+        accountStatus: 'ACTIVE',
+      },
+    });
+
+    RevocationRegistry.reactivateUser(userId);
+
+    await recordAuditEvent({
+      actorId,
+      actorRole: 'IT',
+      action: 'USER_RESTORED',
+      targetModule: 'USERS',
+      targetEntityType: 'USER',
+      targetRecordId: userId,
+      communeId: user.communeId || null,
+      reason: reason && reason.trim().length >= 3 ? reason.trim() : 'Restauration administrative IT',
+      previousValues: { isArchived: true, archivedAt: user.archivedAt, archiveReason: user.archiveReason },
+      newValues: { isArchived: false, isActive: true, accountStatus: 'ACTIVE' },
+      ipAddress,
+      userAgent,
+      outcome: 'SUCCESS',
+    });
+
+    return {
+      success: true,
+      userId: updated.id,
+      isArchived: false,
+      message: `Compte de ${user.firstName} ${user.lastName} restauré et réactivé avec succès.`,
+    };
+  }
+
+  /**
+   * 11d. Permanent User Deletion with Integrity Guard (refuses if historical/financial dependencies exist)
+   */
+  static async permanentlyDeleteUser({ userId, reason, confirmText, actorId, ipAddress, userAgent }) {
+    if (!userId) throw new AppError('Identifiant utilisateur manquant.', 400);
+    if (!reason || reason.trim().length < 5) {
+      throw new AppError('Un motif obligatoire (au moins 5 caractères) est requis pour une suppression définitive.', 400, 'REASON_REQUIRED');
+    }
+    if (String(confirmText || '').trim().toUpperCase() !== 'SUPPRIMER') {
+      throw new AppError('Confirmation renforcée requise : saisissez exactement le mot SUPPRIMER.', 400, 'CONFIRM_TEXT_REQUIRED');
+    }
+
+    const report = await this.inspectUserDependencies(userId, actorId);
+    if (!report.canHardDelete) {
+      throw new AppError(
+        `Suppression définitive refusée : ce compte possède des dépendances historiques ou financières (${report.blockingReasons.join(' ')}). Utilisez l archivage pour préserver la traçabilité.`,
+        409,
+        'HISTORICAL_INTEGRITY_CONFLICT',
+        {
+          dependencies: report.dependencies,
+          blockingReasons: report.blockingReasons,
+          recommendArchive: true,
+        }
+      );
+    }
+
+    RevocationRegistry.deactivateUser(userId);
+
+    await prisma.$transaction(async (tx) => {
+      await tx.refreshToken.deleteMany({ where: { userId } });
+      await tx.userRole.deleteMany({ where: { userId } });
+      await tx.user.delete({ where: { id: userId } });
+    });
+
+    await recordAuditEvent({
+      actorId,
+      actorRole: 'IT',
+      action: 'USER_PERMANENTLY_DELETED',
+      targetModule: 'USERS',
+      targetEntityType: 'USER',
+      targetRecordId: userId,
+      communeId: report.user.commune?.id || null,
+      communeName: report.user.commune?.name || null,
+      reason: reason.trim(),
+      previousValues: report.user,
+      newValues: { deletedPermanently: true },
+      ipAddress,
+      userAgent,
+      outcome: 'SUCCESS',
+    });
+
+    return {
+      success: true,
+      userId,
+      deletedPermanently: true,
+      message: `Compte de ${report.user.firstName} ${report.user.lastName} supprimé définitivement.`,
+    };
+  }
+
+  /**
+   * 12a. Inspect Operational Record Dependencies (driver, owner, vehicle)
+   */
+  static async inspectRecordDependencies(entityType, recordId) {
+    const validTypes = ['driver', 'owner', 'vehicle'];
+    if (!validTypes.includes(entityType)) {
+      throw new AppError(`Type d entité non pris en charge pour l inspection : ${entityType}`, 400);
+    }
+
+    if (entityType === 'driver') {
+      const driver = await prisma.driver.findUnique({
+        where: { id: recordId },
+        include: { person: { include: { commune: true } } },
+      });
+      if (!driver) throw new AppError('Chauffeur introuvable.', 404, 'DRIVER_NOT_FOUND');
+
+      const [badges, legacyMappings, assignments, fieldInspections, documents, valRequests] = await Promise.all([
+        prisma.driverBadge.count({ where: { driverId: recordId } }),
+        prisma.badgeLegacyMapping.count({ where: { driverId: recordId } }),
+        prisma.vehicleAssignment.count({ where: { driverId: recordId } }),
+        prisma.fieldInspection.count({ where: { driverId: recordId } }),
+        prisma.document.count({ where: { personId: driver.personId } }),
+        prisma.validationRequest.findMany({
+          where: { entityType: 'DRIVER_ENROLMENT', targetEntityId: recordId },
+          include: { _count: { select: { steps: true } } },
+        }),
+      ]);
+
+      const nonDraftVal = valRequests.filter((v) => v.currentStatus !== 'BROUILLON' || v._count.steps > 0).length;
+      const blockingReasons = [];
+      if (driver.officialBadgeNumber) blockingReasons.push(`Numéro officiel AOTUC attribué (${driver.officialBadgeNumber}).`);
+      if (badges > 0) blockingReasons.push(`${badges} badge(s) émis / historique badge.`);
+      if (legacyMappings > 0) blockingReasons.push(`${legacyMappings} archive(s) de conversion badge.`);
+      if (assignments > 0) blockingReasons.push(`${assignments} affectation(s) véhicule.`);
+      if (fieldInspections > 0) blockingReasons.push(`${fieldInspections} contrôle(s) terrain.`);
+      if (nonDraftVal > 0) blockingReasons.push(`${nonDraftVal} dossier(s) de validation soumis/traité(s).`);
+
+      return {
+        entityType,
+        recordId,
+        label: `${driver.person.firstName} ${driver.person.lastName}`.trim(),
+        officialIdentifier: driver.officialBadgeNumber || driver.drivingLicenseNumber || driver.person.phoneNumber,
+        isArchived: driver.isArchived,
+        dependencies: {
+          badges,
+          legacyMappings,
+          assignments,
+          fieldInspections,
+          documents,
+          validationRequests: valRequests.length,
+        },
+        cascadeEffects: [
+          badges > 0 ? `${badges} badge(s) seraient supprimés en cascade` : null,
+          assignments > 0 ? `${assignments} affectation(s) seraient supprimées en cascade` : null,
+          documents > 0 ? `${documents} document(s) resteraient rattachés à la personne` : null,
+        ].filter(Boolean),
+        canArchive: !driver.isArchived,
+        canRestore: Boolean(driver.isArchived),
+        canHardDelete: blockingReasons.length === 0,
+        blockingReasons,
+        recommendArchive: blockingReasons.length > 0,
+      };
+    }
+
+    if (entityType === 'vehicle') {
+      const vehicle = await prisma.vehicle.findUnique({
+        where: { id: recordId },
+        include: { owner: { include: { person: { include: { commune: true } } } } },
+      });
+      if (!vehicle) throw new AppError('Véhicule introuvable.', 404, 'VEHICLE_NOT_FOUND');
+
+      const [licences, assignments, inspections, fieldInspections, fieldReceipts, documents, valRequests] = await Promise.all([
+        prisma.transportLicence.count({ where: { vehicleId: recordId } }),
+        prisma.vehicleAssignment.count({ where: { vehicleId: recordId } }),
+        prisma.vehicleInspection.count({ where: { vehicleId: recordId } }),
+        prisma.fieldInspection.count({ where: { vehicleId: recordId } }),
+        prisma.fieldReceipt.count({ where: { vehicleId: recordId } }),
+        prisma.document.count({ where: { vehicleId: recordId } }),
+        prisma.validationRequest.findMany({
+          where: { entityType: 'VEHICLE_ENROLMENT', targetEntityId: recordId },
+          include: { _count: { select: { steps: true } } },
+        }),
+      ]);
+
+      const nonDraftVal = valRequests.filter((v) => v.currentStatus !== 'BROUILLON' || v._count.steps > 0).length;
+      const blockingReasons = [];
+      if (vehicle.aotucLicenseNumber) blockingReasons.push(`Licence AOTUC attribuée (${vehicle.aotucLicenseNumber}).`);
+      if (licences > 0) blockingReasons.push(`${licences} licence(s) de transport.`);
+      if (assignments > 0) blockingReasons.push(`${assignments} affectation(s) chauffeur.`);
+      if (fieldReceipts > 0) blockingReasons.push(`${fieldReceipts} reçu(s) d opérations terrain.`);
+      if (fieldInspections > 0) blockingReasons.push(`${fieldInspections} contrôle(s) terrain.`);
+      if (nonDraftVal > 0) blockingReasons.push(`${nonDraftVal} dossier(s) de validation soumis/traité(s).`);
+
+      return {
+        entityType,
+        recordId,
+        label: `${vehicle.plateNumber} — ${vehicle.make} ${vehicle.model}`,
+        officialIdentifier: vehicle.aotucLicenseNumber || vehicle.chassisVin,
+        isArchived: vehicle.isArchived,
+        dependencies: {
+          licences,
+          assignments,
+          inspections,
+          fieldInspections,
+          fieldReceipts,
+          documents,
+          validationRequests: valRequests.length,
+        },
+        cascadeEffects: [
+          licences > 0 ? `${licences} licence(s) seraient supprimées en cascade` : null,
+          assignments > 0 ? `${assignments} affectation(s) seraient supprimées en cascade` : null,
+          inspections > 0 ? `${inspections} visite(s) technique(s) seraient supprimées en cascade` : null,
+          documents > 0 ? `${documents} document(s) seraient détachés (vehicleId = NULL)` : null,
+        ].filter(Boolean),
+        canArchive: !vehicle.isArchived,
+        canRestore: Boolean(vehicle.isArchived),
+        canHardDelete: blockingReasons.length === 0,
+        blockingReasons,
+        recommendArchive: blockingReasons.length > 0,
+      };
+    }
+
+    // Owner
+    const owner = await prisma.owner.findUnique({
+      where: { id: recordId },
+      include: { person: { include: { commune: true } } },
+    });
+    if (!owner) throw new AppError('Propriétaire introuvable.', 404, 'OWNER_NOT_FOUND');
+
+    const [vehicles, documents] = await Promise.all([
+      prisma.vehicle.count({ where: { ownerId: recordId } }),
+      prisma.document.count({ where: { personId: owner.personId } }),
+    ]);
+
+    const blockingReasons = [];
+    if (vehicles > 0) {
+      blockingReasons.push(`${vehicles} véhicule(s) rattaché(s) à ce propriétaire (contrainte FK Restrict).`);
+    }
+
+    return {
+      entityType,
+      recordId,
+      label: owner.businessName || `${owner.person.firstName} ${owner.person.lastName}`.trim(),
+      officialIdentifier: owner.taxNumber || owner.person.phoneNumber,
+      isArchived: owner.isArchived,
+      dependencies: { vehicles, documents },
+      cascadeEffects: vehicles > 0 ? [`${vehicles} véhicule(s) dépendent de ce propriétaire`] : [],
+      canArchive: !owner.isArchived,
+      canRestore: Boolean(owner.isArchived),
+      canHardDelete: blockingReasons.length === 0,
+      blockingReasons,
+      recommendArchive: blockingReasons.length > 0,
+    };
+  }
+
+  /**
+   * 12b. Archive Driver, Owner, or Vehicle (preserves AOTUC numbers, documents, badges, history)
+   */
+  static async archiveOperationalRecord({ entityType, recordId, reason, actorId, ipAddress, userAgent }) {
+    if (!['driver', 'owner', 'vehicle'].includes(entityType)) {
+      throw new AppError(`Archivage non supporté pour "${entityType}".`, 400);
+    }
+    if (!reason || reason.trim().length < 5) {
+      throw new AppError('Un motif obligatoire (au moins 5 caractères) est requis.', 400, 'REASON_REQUIRED');
+    }
+
+    const now = new Date();
+    const model = prisma[entityType];
+    const existing = await model.findUnique({ where: { id: recordId } });
+    if (!existing) throw new AppError(`Enregistrement ${entityType} introuvable.`, 404);
+    if (existing.isArchived) throw new AppError('Cet enregistrement est déjà archivé.', 400, 'ALREADY_ARCHIVED');
+
+    const updated = await model.update({
+      where: { id: recordId },
+      data: {
+        isArchived: true,
+        archivedAt: now,
+        archivedByUserId: actorId || null,
+        archiveReason: reason.trim(),
+      },
+    });
+
+    await recordAuditEvent({
+      actorId,
+      actorRole: 'IT',
+      action: `RECORD_ARCHIVED_${entityType.toUpperCase()}`,
+      targetModule: 'RECORDS',
+      targetEntityType: entityType.toUpperCase(),
+      targetRecordId: recordId,
+      reason: reason.trim(),
+      previousValues: { isArchived: false },
+      newValues: { isArchived: true, archivedAt: now.toISOString() },
+      ipAddress,
+      userAgent,
+      outcome: 'SUCCESS',
+    });
+
+    return {
+      success: true,
+      entityType,
+      recordId: updated.id,
+      isArchived: true,
+      message: `Enregistrement ${entityType} archivé avec succès (numéros AOTUC, documents et historiques préservés).`,
+    };
+  }
+
+  /**
+   * 12c. Restore Archived Driver, Owner, or Vehicle
+   */
+  static async restoreOperationalRecord({ entityType, recordId, reason = 'Restauration administrative IT', actorId, ipAddress, userAgent }) {
+    if (!['driver', 'owner', 'vehicle'].includes(entityType)) {
+      throw new AppError(`Restauration non supportée pour "${entityType}".`, 400);
+    }
+
+    const model = prisma[entityType];
+    const existing = await model.findUnique({ where: { id: recordId } });
+    if (!existing) throw new AppError(`Enregistrement ${entityType} introuvable.`, 404);
+    if (!existing.isArchived) throw new AppError('Cet enregistrement n est pas archivé.', 400, 'NOT_ARCHIVED');
+
+    const updated = await model.update({
+      where: { id: recordId },
+      data: {
+        isArchived: false,
+        archivedAt: null,
+        archivedByUserId: null,
+        archiveReason: null,
+      },
+    });
+
+    await recordAuditEvent({
+      actorId,
+      actorRole: 'IT',
+      action: `RECORD_RESTORED_${entityType.toUpperCase()}`,
+      targetModule: 'RECORDS',
+      targetEntityType: entityType.toUpperCase(),
+      targetRecordId: recordId,
+      reason: reason && reason.trim().length >= 3 ? reason.trim() : 'Restauration administrative IT',
+      previousValues: { isArchived: true, archivedAt: existing.archivedAt, archiveReason: existing.archiveReason },
+      newValues: { isArchived: false },
+      ipAddress,
+      userAgent,
+      outcome: 'SUCCESS',
+    });
+
+    return {
+      success: true,
+      entityType,
+      recordId: updated.id,
+      isArchived: false,
+      message: `Enregistrement ${entityType} restauré avec succès.`,
+    };
+  }
+
+  /**
+   * 12d. Safe Operational Record Permanent Deletion with Integrity Pre-Check & Transaction
+   */
+  static async deleteOperationalRecord({ entityType, recordId, reason, confirmText, actorId, ipAddress, userAgent }) {
     if (!recordId) throw new AppError('Identifiant d enregistrement manquant.', 400);
     if (!reason || reason.trim().length < 5) {
-      throw new AppError('Motif obligatoire (au moins 5 caractères) pour supprimer un enregistrement opérationnel.', 400);
+      throw new AppError('Motif obligatoire (au moins 5 caractères) pour supprimer un enregistrement opérationnel.', 400, 'REASON_REQUIRED');
     }
 
     const validEntities = ['driver', 'vehicle', 'owner', 'transportUnion', 'fieldAssignment', 'authority'];
@@ -893,60 +1357,91 @@ export class ITService {
       throw new AppError(`Type d entité "${entityType}" non autorisé pour suppression directe.`, 400);
     }
 
+    if (String(confirmText || '').trim().toUpperCase() !== 'SUPPRIMER') {
+      throw new AppError('Confirmation renforcée requise : saisissez exactement le mot SUPPRIMER.', 400, 'CONFIRM_TEXT_REQUIRED');
+    }
+
+    if (['driver', 'owner', 'vehicle'].includes(entityType)) {
+      const report = await this.inspectRecordDependencies(entityType, recordId);
+      if (!report.canHardDelete) {
+        throw new AppError(
+          `Suppression définitive refusée : intégrité historique protégée (${report.blockingReasons.join(' ')}). Utilisez l archivage à la place.`,
+          409,
+          'HISTORICAL_INTEGRITY_CONFLICT',
+          {
+            dependencies: report.dependencies,
+            blockingReasons: report.blockingReasons,
+            recommendArchive: true,
+          }
+        );
+      }
+    }
+
     let deletedRecord = null;
 
     try {
-      if (entityType === 'driver') {
-        const existing = await prisma.driver.findUnique({ where: { id: recordId } });
-        if (!existing) throw new AppError('Chauffeur introuvable.', 404);
-        deletedRecord = await prisma.driver.delete({ where: { id: recordId } });
-      } else if (entityType === 'vehicle') {
-        const existing = await prisma.vehicle.findUnique({ where: { id: recordId } });
-        if (!existing) throw new AppError('Véhicule introuvable.', 404);
-        deletedRecord = await prisma.vehicle.delete({ where: { id: recordId } });
-      } else if (entityType === 'owner') {
-        const existing = await prisma.owner.findUnique({ where: { id: recordId } });
-        if (!existing) throw new AppError('Propriétaire introuvable.', 404);
-        deletedRecord = await prisma.owner.delete({ where: { id: recordId } });
-      } else if (entityType === 'transportUnion') {
-        const existing = await prisma.transportUnion.findUnique({ where: { id: recordId } });
-        if (!existing) throw new AppError('Syndicat introuvable.', 404);
-        deletedRecord = await prisma.transportUnion.delete({ where: { id: recordId } });
-      } else if (entityType === 'fieldAssignment') {
-        const existing = await prisma.fieldAssignment.findUnique({ where: { id: recordId } });
-        if (!existing) throw new AppError('Mission de terrain introuvable.', 404);
-        deletedRecord = await prisma.fieldAssignment.delete({ where: { id: recordId } });
-      } else if (entityType === 'authority') {
-        const existing = await prisma.authority.findUnique({ where: { id: recordId } });
-        if (!existing) throw new AppError('Autorité introuvable.', 404);
-        deletedRecord = await prisma.authority.delete({ where: { id: recordId } });
-      }
+      deletedRecord = await prisma.$transaction(async (tx) => {
+        if (entityType === 'driver') {
+          const existing = await tx.driver.findUnique({ where: { id: recordId } });
+          if (!existing) throw new AppError('Chauffeur introuvable.', 404);
+          await tx.validationRequest.deleteMany({
+            where: { entityType: 'DRIVER_ENROLMENT', targetEntityId: recordId },
+          });
+          return tx.driver.delete({ where: { id: recordId } });
+        }
+        if (entityType === 'vehicle') {
+          const existing = await tx.vehicle.findUnique({ where: { id: recordId } });
+          if (!existing) throw new AppError('Véhicule introuvable.', 404);
+          await tx.validationRequest.deleteMany({
+            where: { entityType: 'VEHICLE_ENROLMENT', targetEntityId: recordId },
+          });
+          return tx.vehicle.delete({ where: { id: recordId } });
+        }
+        if (entityType === 'owner') {
+          const existing = await tx.owner.findUnique({ where: { id: recordId } });
+          if (!existing) throw new AppError('Propriétaire introuvable.', 404);
+          await tx.validationRequest.deleteMany({
+            where: { entityType: 'OWNER_ENROLMENT', targetEntityId: recordId },
+          });
+          return tx.owner.delete({ where: { id: recordId } });
+        }
+        if (entityType === 'transportUnion') {
+          const existing = await tx.transportUnion.findUnique({ where: { id: recordId } });
+          if (!existing) throw new AppError('Syndicat introuvable.', 404);
+          return tx.transportUnion.delete({ where: { id: recordId } });
+        }
+        if (entityType === 'fieldAssignment') {
+          const existing = await tx.fieldAssignment.findUnique({ where: { id: recordId } });
+          if (!existing) throw new AppError('Mission de terrain introuvable.', 404);
+          return tx.fieldAssignment.delete({ where: { id: recordId } });
+        }
+        if (entityType === 'authority') {
+          const existing = await tx.authority.findUnique({ where: { id: recordId } });
+          if (!existing) throw new AppError('Autorité introuvable.', 404);
+          return tx.authority.delete({ where: { id: recordId } });
+        }
+        return null;
+      });
 
-      // Mandatory Audit Record
-      try {
-        const validActorId = await ITService.resolveActorId(actorId);
-        await prisma.auditLog.create({
-          data: {
-            actor: validActorId ? { connect: { id: validActorId } } : undefined,
-            action: `RECORD_DELETED_${entityType.toUpperCase()}`,
-            targetModule: 'RECORDS',
-            targetRecordId: recordId,
-            reason: `[IT] Suppression enregistrement ${entityType}: ${reason}`,
-            previousValues: deletedRecord,
-            newValues: {
-              operatorIdentifier: validActorId ? undefined : actorId,
-            },
-            ipAddress: ipAddress || null,
-            userAgent: userAgent || null,
-          },
-        });
-      } catch (auditErr) {
-        logger.error('Failed to log audit for record deletion:', auditErr.message);
-      }
+      await recordAuditEvent({
+        actorId,
+        actorRole: 'IT',
+        action: `RECORD_PERMANENTLY_DELETED_${entityType.toUpperCase()}`,
+        targetModule: 'RECORDS',
+        targetEntityType: entityType.toUpperCase(),
+        targetRecordId: recordId,
+        reason: reason.trim(),
+        previousValues: deletedRecord,
+        newValues: { deletedPermanently: true },
+        ipAddress,
+        userAgent,
+        outcome: 'SUCCESS',
+      });
 
       return {
         success: true,
-        message: `Enregistrement ${entityType} (${recordId}) supprimé avec succès.`,
+        deletedPermanently: true,
+        message: `Enregistrement ${entityType} (${recordId}) supprimé définitivement avec succès.`,
         deletedRecord,
       };
     } catch (err) {

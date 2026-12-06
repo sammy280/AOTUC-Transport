@@ -42,6 +42,7 @@ class _SyncManagementViewState extends State<SyncManagementView> {
         agentUserId: user.id,
         deviceId: widget.authService.deviceId,
         httpClient: widget.authService.httpClient,
+        authService: widget.authService,
       );
     }
     _syncManager.addListener(_onSyncManagerChanged);
@@ -301,15 +302,19 @@ class _SyncManagementViewState extends State<SyncManagementView> {
 
     if (shouldRetry == true) {
       if (entityType == 'DRIVER' || entityType == 'OWNER') {
-        payload['nin'] = ninCtrl.text.trim().toUpperCase();
+        payload['nin'] = ninCtrl.text.trim().isEmpty ? null : ninCtrl.text.trim().toUpperCase();
         payload['phoneNumber'] = phoneCtrl.text.trim();
       }
       if (entityType == 'DRIVER') {
-        payload['drivingLicenseNumber'] = licenseCtrl.text.trim().toUpperCase();
+        payload['drivingLicenseNumber'] = licenseCtrl.text.trim().isEmpty
+            ? null
+            : licenseCtrl.text.trim().toUpperCase();
       }
       if (entityType == 'VEHICLE') {
         payload['plateNumber'] = plateCtrl.text.trim().toUpperCase();
-        payload['registrationCardNumber'] = cardCtrl.text.trim().toUpperCase();
+        payload['registrationCardNumber'] = cardCtrl.text.trim().isEmpty
+            ? null
+            : cardCtrl.text.trim().toUpperCase();
         payload['chassisVin'] = vinCtrl.text.trim().toUpperCase();
       }
       if (entityType == 'UNION' || entityType == 'TRANSPORT_UNION') {

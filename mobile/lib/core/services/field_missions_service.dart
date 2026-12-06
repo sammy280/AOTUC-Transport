@@ -80,7 +80,9 @@ class FieldMissionsService {
           )
           .timeout(const Duration(seconds: 8));
 
-      if (res.statusCode == 200) {
+      if (res.statusCode == 503) {
+        await authService.handleMaintenanceResponse(res);
+      } else if (res.statusCode == 200) {
         final decoded = jsonDecode(res.body) as Map<String, dynamic>;
         final rawList = (decoded['assignments'] ??
                 decoded['data']?['assignments'] ??
@@ -210,6 +212,13 @@ class FieldMissionsService {
             body: jsonEncode({'status': 'IN_PROGRESS'}),
           )
           .timeout(const Duration(seconds: 8));
+      if (res.statusCode == 503 && await authService.handleMaintenanceResponse(res)) {
+        return const FieldActionResult(
+          success: false,
+          mode: 'REJECTED',
+          message: 'Maintenance système en cours : les opérations en ligne sont suspendues.',
+        );
+      }
       final body = jsonDecode(res.body) as Map<String, dynamic>;
       if (res.statusCode == 200 || res.statusCode == 201) {
         final rawData = body['data'] ?? body['assignment'];
@@ -310,6 +319,9 @@ class FieldMissionsService {
             )
             .timeout(const Duration(seconds: 12));
 
+        if (res.statusCode == 503 && await authService.handleMaintenanceResponse(res)) {
+          throw StateError('MAINTENANCE_MODE_QUEUE_LOCALLY');
+        }
         if (res.statusCode == 401 || res.statusCode == 403) {
           await authService.handleHttpStatusRejection(res);
         }
@@ -392,6 +404,9 @@ class FieldMissionsService {
               }),
             )
             .timeout(const Duration(seconds: 12));
+        if (res.statusCode == 503 && await authService.handleMaintenanceResponse(res)) {
+          throw StateError('MAINTENANCE_MODE_QUEUE_LOCALLY');
+        }
         final body = jsonDecode(res.body) as Map<String, dynamic>;
         if (res.statusCode == 200 || res.statusCode == 201) {
           return FieldActionResult(
@@ -490,6 +505,9 @@ class FieldMissionsService {
             )
             .timeout(const Duration(seconds: 15));
 
+        if (res.statusCode == 503 && await authService.handleMaintenanceResponse(res)) {
+          throw StateError('MAINTENANCE_MODE_QUEUE_LOCALLY');
+        }
         if (res.statusCode == 401 || res.statusCode == 403) {
           await authService.handleHttpStatusRejection(res);
         }

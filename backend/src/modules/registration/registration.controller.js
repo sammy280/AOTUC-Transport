@@ -74,9 +74,12 @@ export class RegistrationController {
       const search = req.query.search || '';
       const communeId = req.query.communeId || req.query.commune || null;
       const status = req.query.status || null;
+      const isIT = Boolean(req.user?.roles?.includes('IT'));
+      const includeArchived = isIT && req.query.includeArchived === 'true';
+      const archivedOnly = isIT && req.query.archivedOnly === 'true';
 
       const result = await RegistrationService.listDrivers(
-        { page, limit, search, communeId, status },
+        { page, limit, search, communeId, status, includeArchived, archivedOnly },
         req.user
       );
 
@@ -107,9 +110,12 @@ export class RegistrationController {
       const limit = parseInt(req.query.limit) || 20;
       const search = req.query.search || '';
       const communeId = req.query.communeId || req.query.commune || null;
+      const isIT = Boolean(req.user?.roles?.includes('IT'));
+      const includeArchived = isIT && req.query.includeArchived === 'true';
+      const archivedOnly = isIT && req.query.archivedOnly === 'true';
 
       const result = await RegistrationService.listOwners(
-        { page, limit, search, communeId },
+        { page, limit, search, communeId, includeArchived, archivedOnly },
         req.user
       );
 
@@ -129,9 +135,12 @@ export class RegistrationController {
       const search = req.query.search || '';
       const communeId = req.query.communeId || req.query.commune || null;
       const status = req.query.status || null;
+      const isIT = Boolean(req.user?.roles?.includes('IT'));
+      const includeArchived = isIT && req.query.includeArchived === 'true';
+      const archivedOnly = isIT && req.query.archivedOnly === 'true';
 
       const result = await RegistrationService.listVehicles(
-        { page, limit, search, communeId, status },
+        { page, limit, search, communeId, status, includeArchived, archivedOnly },
         req.user
       );
 

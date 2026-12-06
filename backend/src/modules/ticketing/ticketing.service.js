@@ -130,7 +130,7 @@ export class TicketingService {
     }
 
     const hasDistributorRole = distributor.roles.some((ur) =>
-      ['DISTRIBUTEUR', 'AGENT_TERRAIN', 'SUPER_ADMIN'].includes(ur.role.name)
+      ['DISTRIBUTEUR', 'AGENT_TERRAIN', 'SUPER_ADMIN', 'IT'].includes(ur.role.name)
     );
 
     if (!hasDistributorRole) {
@@ -482,10 +482,22 @@ export class TicketingService {
     await prisma.auditLog.create({
       data: {
         actorId: actorUser.id,
+        actorRole: Array.isArray(actorUser.roles) ? actorUser.roles.join(',') : null,
         action: 'TICKET_SALE_REVERSED',
         targetModule: 'TICKETING',
+        targetEntityType: 'TICKET_SALE',
         targetRecordId: sale.id,
+        previousValues: {
+          receiptNumber: sale.receiptNumber,
+          totalAmountGnf: sale.totalAmountGnf?.toString?.() ?? sale.totalAmountGnf,
+          sellerUserId: sale.sellerUserId,
+        },
+        newValues: {
+          reversedByUserId: actorUser.id,
+          reversedAt: new Date().toISOString(),
+        },
         reason: reason || 'Annulation autorisée de vente',
+        outcome: 'SUCCESS',
       },
     });
 

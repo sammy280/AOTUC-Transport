@@ -224,7 +224,7 @@ export class AgentManagementService {
     const roles = agent.roles.map((r) => r.role.name);
 
     // Chef de Service scoping
-    const isChefService = actorUser?.roles?.includes('CHEF_SERVICE') && !actorUser?.roles?.includes('SUPER_ADMIN');
+    const isChefService = actorUser?.roles?.includes('CHEF_SERVICE') && !actorUser?.roles?.includes('SUPER_ADMIN') && !actorUser?.roles?.includes('IT');
     if (isChefService) {
       if (agent.communeId !== actorUser.communeId) {
         throw new AppError('Accès interdit : Cet agent n appartient pas à votre commune.', 403, 'FORBIDDEN_COMMUNE_MISMATCH');
@@ -246,7 +246,7 @@ export class AgentManagementService {
    * Create a new field agent account.
    */
   static async createAgent(actorUser, data) {
-    const isSuperAdmin = actorUser?.roles?.includes('SUPER_ADMIN');
+    const isSuperAdmin = actorUser?.roles?.includes('SUPER_ADMIN') || actorUser?.roles?.includes('IT');
     const isChefService = actorUser?.roles?.includes('CHEF_SERVICE');
 
     if (!isSuperAdmin && !isChefService) {
@@ -444,7 +444,7 @@ export class AgentManagementService {
    * Update agent profile information.
    */
   static async updateAgent(actorUser, agentId, data) {
-    const isSuperAdmin = actorUser?.roles?.includes('SUPER_ADMIN');
+    const isSuperAdmin = actorUser?.roles?.includes('SUPER_ADMIN') || actorUser?.roles?.includes('IT');
     const isChefService = actorUser?.roles?.includes('CHEF_SERVICE');
 
     if (!isSuperAdmin && !isChefService) {
@@ -606,7 +606,7 @@ export class AgentManagementService {
    * Update agent account status (ACTIVE, SUSPENDED, INACTIVE) with session revocation.
    */
   static async updateAgentStatus(actorUser, agentId, { status, accountStatus, reason }) {
-    const isSuperAdmin = actorUser?.roles?.includes('SUPER_ADMIN');
+    const isSuperAdmin = actorUser?.roles?.includes('SUPER_ADMIN') || actorUser?.roles?.includes('IT');
     const isChefService = actorUser?.roles?.includes('CHEF_SERVICE');
 
     if (!isSuperAdmin && !isChefService) {

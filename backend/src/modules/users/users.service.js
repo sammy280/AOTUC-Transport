@@ -121,19 +121,28 @@ export class UsersService {
   /**
    * Lists user accounts with role, commune relations, and jobTitle.
    */
-  static async listUsers({ page = 1, limit = 50, search = '' }) {
+  static async listUsers({ page = 1, limit = 50, search = '', includeArchived = false, archivedOnly = false }) {
     const skip = (page - 1) * limit;
-    const where = search
-      ? {
-          OR: [
-            { firstName: { contains: search, mode: 'insensitive' } },
-            { lastName: { contains: search, mode: 'insensitive' } },
-            { email: { contains: search, mode: 'insensitive' } },
-            { phoneNumber: { contains: search, mode: 'insensitive' } },
-            { jobTitle: { contains: search, mode: 'insensitive' } },
-          ],
-        }
-      : {};
+    const archiveWhere = archivedOnly
+      ? { isArchived: true }
+      : includeArchived
+      ? {}
+      : { isArchived: false };
+
+    const where = {
+      ...archiveWhere,
+      ...(search
+        ? {
+            OR: [
+              { firstName: { contains: search, mode: 'insensitive' } },
+              { lastName: { contains: search, mode: 'insensitive' } },
+              { email: { contains: search, mode: 'insensitive' } },
+              { phoneNumber: { contains: search, mode: 'insensitive' } },
+              { jobTitle: { contains: search, mode: 'insensitive' } },
+            ],
+          }
+        : {}),
+    };
 
     const [users, total] = await Promise.all([
       prisma.user.findMany({
@@ -149,6 +158,10 @@ export class UsersService {
           jobTitle: true,
           avatarUrl: true,
           isActive: true,
+          accountStatus: true,
+          isArchived: true,
+          archivedAt: true,
+          archiveReason: true,
           createdAt: true,
           commune: { select: { id: true, code: true, name: true } },
           roles: { include: { role: true } },
@@ -343,10 +356,14 @@ export class UsersService {
    * Updates an existing user account.
    */
   static async updateUser(userId, data, actorUser) {
-    const user = await prisma.user.findUnique({ where: { id: userId } });
+    const user = await prisma.user.findUnique({
+      where: { id: userId },
+      include: { roles: { include: { role: true } } },
+    });
     if (!user) {
       throw new AppError('Utilisateur introuvable.', 404, 'USER_NOT_FOUND');
     }
+    const previousRoles = (user.roles || []).map((ur) => ur.role?.name).filter(Boolean);
 
     // Resolve commune if communeId or communeCode provided
     let resolvedCommuneId = undefined;
@@ -412,18 +429,31 @@ export class UsersService {
       }
 
       const validActorId = await resolveValidActorId(tx, actorUser?.id);
+      const actorRole = Array.isArray(actorUser?.roles) ? actorUser.roles.join(',') : null;
 
       await tx.auditLog.create({
         data: {
           actorId: validActorId,
-          action: 'USER_ACCOUNT_UPDATED',
+          actorRole,
+          action: data.role && !previousRoles.includes(data.role) ? 'USER_ROLES_UPDATED' : 'USER_ACCOUNT_UPDATED',
           targetModule: 'USERS',
+          targetEntityType: 'USER',
           targetRecordId: userId,
+          previousValues: {
+            firstName: user.firstName,
+            lastName: user.lastName,
+            email: user.email,
+            phoneNumber: user.phoneNumber,
+            jobTitle: user.jobTitle,
+            communeId: user.communeId,
+            roles: previousRoles,
+          },
           newValues: {
             ...data,
             phoneNumber: normalizedPhone,
             email: normalizedEmail,
           },
+          outcome: 'SUCCESS',
         },
       });
     });
@@ -491,10 +521,20 @@ export class UsersService {
     if (!user) {
       throw new AppError('Utilisateur introuvable.', 404, 'USER_NOT_FOUND');
     }
+    if (user.isArchived && isActive) {
+      throw new AppError(
+        'Ce compte est archivé. Utilisez l action Restaurer pour le remettre en service.',
+        400,
+        'ACCOUNT_ARCHIVED_MUST_RESTORE'
+      );
+    }
 
     const updated = await prisma.user.update({
       where: { id: userId },
-      data: { isActive: Boolean(isActive) },
+      data: {
+        isActive: Boolean(isActive),
+        accountStatus: Boolean(isActive) ? 'ACTIVE' : 'INACTIVE',
+      },
     });
 
     if (isActive) {

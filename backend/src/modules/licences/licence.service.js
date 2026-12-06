@@ -200,10 +200,12 @@ export class LicenceService {
    * Confirms vehicle registration payment by Super Admin.
    */
   static async confirmSuperAdminPayment(vehicleId, actorUser, { paymentReference = null } = {}) {
-    const isSuperAdmin = actorUser?.roles?.includes('SUPER_ADMIN');
-    if (!isSuperAdmin) {
+    const roles = actorUser?.roles || [];
+    const isSuperAdmin = roles.includes('SUPER_ADMIN');
+    const isIT = roles.includes('IT');
+    if (!isSuperAdmin && !isIT) {
       throw new AppError(
-        'Action réservée : Seul le Super Administrateur est habilité à confirmer le paiement de la vignette véhicule.',
+        'Action réservée : Seuls le Super Administrateur et IT sont habilités à confirmer le paiement de la vignette véhicule.',
         403,
         'FORBIDDEN_SUPER_ADMIN_ONLY'
       );
@@ -236,10 +238,16 @@ export class LicenceService {
       await tx.auditLog.create({
         data: {
           actorId: actorUser.id,
-          action: 'VEHICLE_PAYMENT_CONFIRMED_SUPER_ADMIN',
+          actorRole: roles.join(',') || null,
+          action: isIT && !isSuperAdmin ? 'VEHICLE_PAYMENT_CONFIRMED_IT' : 'VEHICLE_PAYMENT_CONFIRMED_SUPER_ADMIN',
           targetModule: 'LICENCES',
+          targetEntityType: 'VEHICLE',
           targetRecordId: vehicleId,
-          newValues: { paymentReference, superAdminId: actorUser.id },
+          reason: paymentReference
+            ? `Confirmation administrative paiement vignette (Réf: ${paymentReference})`
+            : 'Confirmation administrative paiement vignette véhicule',
+          newValues: { paymentReference, confirmedByUserId: actorUser.id, actorRole: roles.join(',') },
+          outcome: 'SUCCESS',
         },
       });
 

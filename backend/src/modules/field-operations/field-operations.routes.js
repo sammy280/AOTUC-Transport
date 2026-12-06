@@ -87,14 +87,14 @@ router.post(
 
 router.patch(
   '/assignments/:id/status',
-  requireRoles('AGENT_TERRAIN', 'CHEF_SERVICE', 'SUPER_ADMIN', 'DIRECTOR'),
+  requireRoles('AGENT_TERRAIN', 'CHEF_SERVICE', 'SUPER_ADMIN', 'DIRECTOR', 'IT'),
   FieldOperationsController.updateStatus
 );
 
 router.post(
   '/assignments/:id/cancel',
   requirePermissions(PERMISSIONS.FIELD_ASSIGNMENTS_MANAGE),
-  requireRoles('CHEF_SERVICE', 'SUPER_ADMIN', 'DIRECTOR'),
+  requireRoles('CHEF_SERVICE', 'SUPER_ADMIN', 'DIRECTOR', 'IT'),
   FieldOperationsController.cancelAssignment
 );
 
@@ -198,7 +198,7 @@ router.post(
 router.post(
   '/reports/:id/review',
   requirePermissions(PERMISSIONS.MISSION_REPORTS_REVIEW),
-  requireRoles('CHEF_SERVICE', 'SUPER_ADMIN', 'DIRECTOR'),
+  requireRoles('CHEF_SERVICE', 'SUPER_ADMIN', 'DIRECTOR', 'IT'),
   MissionReportsController.reviewReport
 );
 

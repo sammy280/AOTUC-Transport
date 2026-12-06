@@ -628,7 +628,7 @@ void main() {
 
         await tester.enterText(find.byKey(const Key('vehicle_plate_input')), 'RC-9988-A');
         await tester.enterText(find.byKey(const Key('vehicle_card_input')), 'CG-2026-9988');
-        await tester.enterText(find.byKey(const Key('vehicle_vin_input')), 'VIN9988776655');
+        await tester.enterText(find.byKey(const Key('vehicle_vin_input')), '1HGCM82633A998877');
         await tester.enterText(find.byKey(const Key('vehicle_make_input')), 'Toyota');
         await tester.enterText(find.byKey(const Key('vehicle_model_input')), 'HiAce');
         await tester.tap(find.byKey(const Key('cam_btn_PHOTO_VEHICULE_AVANT')));

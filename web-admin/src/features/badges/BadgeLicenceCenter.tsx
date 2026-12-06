@@ -237,10 +237,11 @@ export const BadgeLicenceCenter: React.FC<{ currentUser?: UserContext }> = ({ cu
 
   const isSuperAdmin = currentUser?.role === 'SUPER_ADMIN';
   const isDirector = currentUser?.role === 'DIRECTOR';
+  const isIT = currentUser?.role === 'IT';
   const isChefService = currentUser?.role === 'CHEF_SERVICE';
 
   // Authorized roles for badge validation:
-  // - DIRECTOR (CREDENTIALS_ISSUE - national scope)
+  // - DIRECTOR / IT (CREDENTIALS_ISSUE - national scope)
   // - CHEF_SERVICE (APPLICATIONS_APPROVE_L2 - commune scope)
   const canValidateBadge = useMemo(() => {
     if (!currentUser) return false;
@@ -252,14 +253,14 @@ export const BadgeLicenceCenter: React.FC<{ currentUser?: UserContext }> = ({ cu
 
   const canConfirmPayment = useMemo(() => {
     if (!currentUser) return false;
-    return isSuperAdmin || isDirector || isChefService;
-  }, [currentUser, isSuperAdmin, isDirector, isChefService]);
+    return isSuperAdmin || isDirector || isChefService || isIT;
+  }, [currentUser, isSuperAdmin, isDirector, isChefService, isIT]);
 
   // Check if current user can validate a specific driver's badge (respecting commune scope for CHEF_SERVICE)
   const canValidateRecord = useCallback(
     (record: BadgeRecord | null): boolean => {
       if (!record || !canValidateBadge) return false;
-      if (isChefService && !isDirector && currentUser?.communeId && record.communeId) {
+      if (isChefService && !isDirector && !isIT && currentUser?.communeId && record.communeId) {
         return currentUser.communeId === record.communeId;
       }
       return true;
@@ -1528,17 +1529,17 @@ export const BadgeLicenceCenter: React.FC<{ currentUser?: UserContext }> = ({ cu
                       </td>
                       <td className="p-3 text-right">
                         <div className="flex items-center justify-end space-x-2">
-                          {!lic.superAdminConfirmed && isSuperAdmin && (
+                          {!lic.superAdminConfirmed && (isSuperAdmin || isIT) && (
                             <button
                               type="button"
                               onClick={(e) => {
                                 e.stopPropagation();
                                 handleConfirmVehiclePayment(lic.id);
                               }}
-                              title="Valider le paiement en tant que Super Administrateur"
+                              title="Valider le paiement (Super Admin / IT)"
                               className="text-[11px] bg-blue-50 hover:bg-blue-100 text-blue-700 font-bold px-2 py-1 rounded border border-blue-200 transition"
                             >
-                              Valider (Super Admin)
+                              {isIT && !isSuperAdmin ? 'Valider Paiement (IT)' : 'Valider (Super Admin)'}
                             </button>
                           )}
                           <button

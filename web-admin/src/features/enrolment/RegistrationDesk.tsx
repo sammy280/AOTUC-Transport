@@ -17,8 +17,6 @@ import {
   UserCheck,
   X,
   Eye,
-  RotateCcw,
-  Building2,
   FileText,
   ExternalLink,
   Wifi,
@@ -27,10 +25,15 @@ import {
   Edit3,
   ChevronLeft,
   ChevronRight,
+  Archive,
+  RotateCcw,
+  Trash2,
+  Building2,
 } from 'lucide-react';
 import { UserContext } from '../../types';
 import { buildApiUrl, getStoredAuthToken, getStoredAuthUser, parseApiResponse } from '../../utils/api';
 import { hasRolePermission, PERMISSIONS } from '../../utils/permissions';
+import { ITLifecycleModal, LifecycleActionMode, LifecycleEntityType } from '../../components/ITLifecycleModal';
 import {
   AOTUC_CHAUFFEUR_CATEGORIES,
   TransportSectorCode,
@@ -75,6 +78,9 @@ interface DriverRecord {
   unionId?: string | null;
   union?: { id: string; code: string; name: string } | null;
   createdAt: string;
+  isArchived?: boolean;
+  archivedAt?: string | null;
+  archiveReason?: string | null;
   rejectionReason?: string | null;
   rejectionReviewer?: string | null;
   rejectionDate?: string | null;
@@ -102,6 +108,9 @@ interface OwnerRecord {
   businessName?: string | null;
   taxNumber?: string | null;
   unionId?: string | null;
+  isArchived?: boolean;
+  archivedAt?: string | null;
+  archiveReason?: string | null;
   union?: { id: string; code: string; name: string } | null;
   person: {
     id: string;
@@ -128,6 +137,9 @@ interface VehicleRecord {
   seatingCapacity?: number | null;
   status: string;
   createdAt: string;
+  isArchived?: boolean;
+  archivedAt?: string | null;
+  archiveReason?: string | null;
   rejectionReason?: string | null;
   rejectionReviewer?: string | null;
   rejectionDate?: string | null;
@@ -182,11 +194,22 @@ export const RegistrationDesk: React.FC<RegistrationDeskProps> = ({ currentUser 
   const isCommuneLocked = Boolean(assignedCommune);
   const lockedCommune = assignedCommune || 'Matoto';
   const canEditRecords = hasRolePermission(currentUser?.role || 'AGENT_TERRAIN', PERMISSIONS.DRIVERS_UPDATE);
+  const isITRole = currentUser?.role === 'IT';
+  const canArchiveRecords = hasRolePermission(currentUser?.role || 'AGENT_TERRAIN', PERMISSIONS.RECORDS_ARCHIVE);
+  const canDeleteRecords = hasRolePermission(currentUser?.role || 'AGENT_TERRAIN', PERMISSIONS.RECORDS_DELETE);
 
-  const [activeTab, setActiveTab] = useState<'drivers' | 'vehicles'>('drivers');
+  const [activeTab, setActiveTab] = useState<'drivers' | 'vehicles' | 'owners'>('drivers');
   const [drivers, setDrivers] = useState<DriverRecord[]>([]);
   const [vehicles, setVehicles] = useState<VehicleRecord[]>([]);
   const [owners, setOwners] = useState<OwnerRecord[]>([]);
+  const [archiveFilter, setArchiveFilter] = useState<'ACTIVE' | 'ARCHIVED' | 'ALL'>('ACTIVE');
+  const [lifecycleTarget, setLifecycleTarget] = useState<{
+    entityType: LifecycleEntityType;
+    entityId: string;
+    entityLabel: string;
+    entitySubtitle?: string;
+    initialMode: LifecycleActionMode;
+  } | null>(null);
   const [isLoading, setIsLoading] = useState<boolean>(true);
   const [isSubmitting, setIsSubmitting] = useState<boolean>(false);
   const [searchQuery, setSearchQuery] = useState('');
@@ -452,9 +475,13 @@ export const RegistrationDesk: React.FC<RegistrationDeskProps> = ({ currentUser 
         page: String(vehiclesPage),
         limit: '50',
       });
+      const ownerParams = new URLSearchParams({
+        limit: '200',
+      });
       if (appliedSearch) {
         driverParams.append('search', appliedSearch);
         vehicleParams.append('search', appliedSearch);
+        ownerParams.append('search', appliedSearch);
       }
       if (statusFilter !== 'ALL') {
         driverParams.append('status', statusFilter);
@@ -463,12 +490,24 @@ export const RegistrationDesk: React.FC<RegistrationDeskProps> = ({ currentUser 
       if (!isCommuneLocked && communeFilter !== 'ALL') {
         driverParams.append('communeId', communeFilter);
         vehicleParams.append('communeId', communeFilter);
+        ownerParams.append('communeId', communeFilter);
+      }
+      if (isITRole) {
+        if (archiveFilter === 'ARCHIVED') {
+          driverParams.append('archivedOnly', 'true');
+          vehicleParams.append('archivedOnly', 'true');
+          ownerParams.append('archivedOnly', 'true');
+        } else if (archiveFilter === 'ALL') {
+          driverParams.append('includeArchived', 'true');
+          vehicleParams.append('includeArchived', 'true');
+          ownerParams.append('includeArchived', 'true');
+        }
       }
 
       const [driversRes, vehiclesRes, ownersRes, unionsRes] = await Promise.all([
         fetch(buildApiUrl(`/api/v1/registration/drivers?${driverParams.toString()}`), { headers }),
         fetch(buildApiUrl(`/api/v1/registration/vehicles?${vehicleParams.toString()}`), { headers }),
-        fetch(buildApiUrl('/api/v1/registration/owners?limit=200'), { headers }),
+        fetch(buildApiUrl(`/api/v1/registration/owners?${ownerParams.toString()}`), { headers }),
         fetch(buildApiUrl('/api/v1/unions?limit=100'), { headers }),
       ]);
 
@@ -549,7 +588,7 @@ export const RegistrationDesk: React.FC<RegistrationDeskProps> = ({ currentUser 
     } finally {
       setIsLoading(false);
     }
-  }, [driversPage, vehiclesPage, appliedSearch, statusFilter, communeFilter, isCommuneLocked]);
+  }, [driversPage, vehiclesPage, appliedSearch, statusFilter, communeFilter, isCommuneLocked, isITRole, archiveFilter]);
 
   useEffect(() => {
     fetchAllRegistrationData();
@@ -621,10 +660,10 @@ export const RegistrationDesk: React.FC<RegistrationDeskProps> = ({ currentUser 
             firstName: editModal.form.firstName.trim(),
             lastName: editModal.form.lastName.trim(),
             phoneNumber: editModal.form.phoneNumber.trim(),
-            drivingLicenseNumber: editModal.form.drivingLicenseNumber.trim(),
+            drivingLicenseNumber: editModal.form.drivingLicenseNumber?.trim() || null,
             licenseCategory: editModal.form.licenseCategory,
             transportSector: editModal.form.transportSector || null,
-            licenseExpirationDate: editModal.form.licenseExpirationDate || undefined,
+            licenseExpirationDate: editModal.form.licenseExpirationDate || null,
             unionId: editModal.form.unionId || null,
             emergencyContactName: editModal.form.emergencyContactName.trim() || null,
             emergencyContactPhone: editModal.form.emergencyContactPhone.trim() || null,
@@ -634,8 +673,8 @@ export const RegistrationDesk: React.FC<RegistrationDeskProps> = ({ currentUser 
           }
         : {
             plateNumber: editModal.form.plateNumber.trim(),
-            registrationCardNumber: editModal.form.registrationCardNumber.trim(),
-            atrNumber: editModal.form.atrNumber.trim(),
+            registrationCardNumber: editModal.form.registrationCardNumber?.trim() || null,
+            atrNumber: editModal.form.atrNumber?.trim() || null,
             vehicleType: editModal.form.vehicleType,
             make: editModal.form.make.trim(),
             model: editModal.form.model.trim(),
@@ -1094,11 +1133,9 @@ export const RegistrationDesk: React.FC<RegistrationDeskProps> = ({ currentUser 
     const trimmedEmergencyPhone = driverEmergencyPhone.trim();
     const trimmedLicense = driverLicense.trim().toUpperCase();
 
-    if (!trimmedFirst || !trimmedLast || !trimmedNin || !trimmedPhone || (licenceStatus === 'VALIDE' && !trimmedLicense)) {
+    if (!trimmedFirst || !trimmedLast || !trimmedPhone) {
       setErrorMessage(
-        licenceStatus === 'VALIDE'
-          ? 'Veuillez renseigner le prénom, le nom, le NIN, le téléphone principal et le numéro de permis.'
-          : 'Veuillez renseigner le prénom, le nom, le NIN et le téléphone principal.'
+        'Veuillez renseigner le prénom, le nom et le téléphone principal du chauffeur.'
       );
       return;
     }
@@ -1201,15 +1238,15 @@ export const RegistrationDesk: React.FC<RegistrationDeskProps> = ({ currentUser 
     const driverPayload = {
       firstName: trimmedFirst,
       lastName: trimmedLast,
-      nin: trimmedNin,
+      nin: trimmedNin || null,
       phoneNumber: trimmedPhone,
       emergencyContactPhone: trimmedEmergencyPhone,
       emergencyContactName: driverEmergencyName.trim() || null,
       emergencyContactRelation: driverEmergencyRelation || null,
-      drivingLicenseNumber: trimmedLicense || undefined,
+      drivingLicenseNumber: trimmedLicense || null,
       licenseCategory: driverLicenseCat,
       transportSector: driverTransportSector,
-      licenseExpirationDate: driverLicenseExp,
+      licenseExpirationDate: driverLicenseExp || null,
       address: driverAddress.trim() || null,
       commune: isCommuneLocked ? lockedCommune : driverCommune,
       unionId: driverUnionId || null,
@@ -1226,9 +1263,9 @@ export const RegistrationDesk: React.FC<RegistrationDeskProps> = ({ currentUser 
           documents: inlineDocuments,
           summary: {
             title: `Chauffeur : ${trimmedFirst} ${trimmedLast}`,
-            subtitle: `NIN: ${trimmedNin} • Permis: ${trimmedLicense}`,
+            subtitle: `NIM: ${trimmedNin || 'Non renseigné'} • Permis: ${trimmedLicense || 'Non renseigné'}`,
             commune: isCommuneLocked ? lockedCommune : driverCommune,
-            referenceCode: trimmedLicense,
+            referenceCode: trimmedLicense || trimmedPhone,
           },
         });
 
@@ -1342,16 +1379,12 @@ export const RegistrationDesk: React.FC<RegistrationDeskProps> = ({ currentUser 
 
     if (
       !cleanedPlate ||
-      (carteGriseStatus === 'VALIDE' && !cleanedCard) ||
       !cleanedVin ||
-      !cleanedAtr ||
       !cleanedMake ||
       !cleanedModel
     ) {
       setErrorMessage(
-        carteGriseStatus === 'VALIDE'
-          ? "Veuillez renseigner la plaque d'immatriculation, le N° de carte grise, le châssis (VIN), le numéro ATR, la marque et le modèle."
-          : "Veuillez renseigner la plaque d'immatriculation, le châssis (VIN), le numéro ATR, la marque et le modèle."
+        "Veuillez renseigner la plaque d'immatriculation, le châssis (VIN), la marque et le modèle."
       );
       return;
     }
@@ -1370,8 +1403,8 @@ export const RegistrationDesk: React.FC<RegistrationDeskProps> = ({ currentUser 
       return;
     }
 
-    if (cleanedAtr.length < 3) {
-      setErrorMessage('Le numéro ATR doit contenir au moins 3 caractères.');
+    if (cleanedAtr && cleanedAtr.length < 3) {
+      setErrorMessage('Le numéro ATR doit contenir au moins 3 caractères lorsqu il est saisi.');
       return;
     }
 
@@ -1431,11 +1464,10 @@ export const RegistrationDesk: React.FC<RegistrationDeskProps> = ({ currentUser 
         if (
           !newOwnerFirstName.trim() ||
           !newOwnerLastName.trim() ||
-          !newOwnerNin.trim() ||
           !newOwnerPhone.trim()
         ) {
           throw new Error(
-            'Veuillez renseigner le prénom, le nom, le NIN et le téléphone du nouveau propriétaire.'
+            'Veuillez renseigner le prénom, le nom et le téléphone du nouveau propriétaire.'
           );
         }
 
@@ -1448,7 +1480,7 @@ export const RegistrationDesk: React.FC<RegistrationDeskProps> = ({ currentUser 
           payload: {
             firstName: newOwnerFirstName.trim(),
             lastName: newOwnerLastName.trim(),
-            nin: newOwnerNin.trim().toUpperCase(),
+            nin: newOwnerNin.trim() ? newOwnerNin.trim().toUpperCase() : null,
             phoneNumber: newOwnerPhone.trim(),
             ownerType: newOwnerType,
             businessName: newOwnerBusinessName.trim() || null,
@@ -1457,7 +1489,7 @@ export const RegistrationDesk: React.FC<RegistrationDeskProps> = ({ currentUser 
           },
           summary: {
             title: `Propriétaire : ${newOwnerFirstName.trim()} ${newOwnerLastName.trim()}`,
-            subtitle: `NIN: ${newOwnerNin.trim().toUpperCase()} • Tél: ${newOwnerPhone.trim()}`,
+            subtitle: `NIM: ${newOwnerNin.trim() ? newOwnerNin.trim().toUpperCase() : 'Non renseigné'} • Tél: ${newOwnerPhone.trim()}`,
             commune: isCommuneLocked ? lockedCommune : vehicleCommune,
           },
         });
@@ -1472,9 +1504,9 @@ export const RegistrationDesk: React.FC<RegistrationDeskProps> = ({ currentUser 
           ownerClientGeneratedId: ownerMode === 'new' ? newOwnerClientId : null,
           driverId: vehicleDriverId || null,
           plateNumber: cleanedPlate,
-          registrationCardNumber: cleanedCard,
+          registrationCardNumber: cleanedCard || null,
           chassisVin: cleanedVin,
-          atrNumber: cleanedAtr,
+          atrNumber: cleanedAtr || null,
           aotucLicenseNumber: null,
           vehicleType,
           make: cleanedMake,
@@ -1520,11 +1552,10 @@ export const RegistrationDesk: React.FC<RegistrationDeskProps> = ({ currentUser 
         if (
           !newOwnerFirstName.trim() ||
           !newOwnerLastName.trim() ||
-          !newOwnerNin.trim() ||
           !newOwnerPhone.trim()
         ) {
           throw new Error(
-            'Veuillez renseigner le prénom, le nom, le NIN et le téléphone du nouveau propriétaire.'
+            'Veuillez renseigner le prénom, le nom et le téléphone du nouveau propriétaire.'
           );
         }
 
@@ -1537,7 +1568,7 @@ export const RegistrationDesk: React.FC<RegistrationDeskProps> = ({ currentUser 
           body: JSON.stringify({
             firstName: newOwnerFirstName.trim(),
             lastName: newOwnerLastName.trim(),
-            nin: newOwnerNin.trim().toUpperCase(),
+            nin: newOwnerNin.trim() ? newOwnerNin.trim().toUpperCase() : null,
             phoneNumber: newOwnerPhone.trim(),
             ownerType: newOwnerType,
             businessName: newOwnerBusinessName.trim() || null,
@@ -1575,9 +1606,9 @@ export const RegistrationDesk: React.FC<RegistrationDeskProps> = ({ currentUser 
           ownerId: targetOwnerId,
           driverId: vehicleDriverId || null,
           plateNumber: cleanedPlate,
-          registrationCardNumber: cleanedCard || undefined,
+          registrationCardNumber: cleanedCard || null,
           chassisVin: cleanedVin,
-          atrNumber: cleanedAtr,
+          atrNumber: cleanedAtr || null,
           aotucLicenseNumber: null,
           vehicleType,
           make: cleanedMake,
@@ -1686,6 +1717,27 @@ export const RegistrationDesk: React.FC<RegistrationDeskProps> = ({ currentUser 
       communeFilter === 'ALL' ||
       !vCommuneName ||
       vCommuneName.toLowerCase() === communeFilter.toLowerCase();
+
+    return matchesSearch && matchesCommune;
+  });
+
+  const filteredOwners = owners.filter((o) => {
+    const fullName = `${o.person?.firstName || ''} ${o.person?.lastName || ''} ${o.businessName || ''}`
+      .trim()
+      .toLowerCase();
+    const nin = (o.person?.nin || '').toLowerCase();
+    const phone = (o.person?.phoneNumber || '').toLowerCase();
+    const tax = (o.taxNumber || '').toLowerCase();
+    const q = searchQuery.toLowerCase();
+
+    const matchesSearch =
+      !q || fullName.includes(q) || nin.includes(q) || phone.includes(q) || tax.includes(q);
+
+    const oCommuneName = o.person?.commune?.name || '';
+    const matchesCommune =
+      communeFilter === 'ALL' ||
+      !oCommuneName ||
+      oCommuneName.toLowerCase() === communeFilter.toLowerCase();
 
     return matchesSearch && matchesCommune;
   });
@@ -1824,6 +1876,21 @@ export const RegistrationDesk: React.FC<RegistrationDeskProps> = ({ currentUser 
               <Car className="w-4 h-4" />
               <span>Véhicules ({vehiclesPagination.total || vehicles.length})</span>
             </button>
+            <button
+              type="button"
+              onClick={() => {
+                setActiveTab('owners');
+                setErrorMessage(null);
+              }}
+              className={`flex items-center space-x-2 px-4 py-2 rounded-md text-sm font-bold transition-all ${
+                activeTab === 'owners'
+                  ? 'bg-white text-emerald-800 shadow-sm'
+                  : 'text-slate-600 hover:text-slate-900'
+              }`}
+            >
+              <Building2 className="w-4 h-4" />
+              <span>Propriétaires ({owners.length})</span>
+            </button>
           </div>
 
           <button
@@ -1953,13 +2020,17 @@ export const RegistrationDesk: React.FC<RegistrationDeskProps> = ({ currentUser 
             <div className="flex items-center space-x-2.5">
               {activeTab === 'drivers' ? (
                 <UserPlus className="w-5 h-5 text-amber-400" />
-              ) : (
+              ) : activeTab === 'vehicles' ? (
                 <Car className="w-5 h-5 text-amber-400" />
+              ) : (
+                <Building2 className="w-5 h-5 text-amber-400" />
               )}
               <h3 className="font-bold text-base">
                 {activeTab === 'drivers'
                   ? 'Nouveau Dossier Conducteur'
-                  : 'Nouveau Dossier Véhicule'}
+                  : activeTab === 'vehicles'
+                  ? 'Nouveau Dossier Véhicule'
+                  : 'Gestion des Propriétaires'}
               </h3>
             </div>
             <span className="text-[11px] bg-white/10 px-2.5 py-1 rounded text-slate-300 font-semibold">
@@ -1967,7 +2038,29 @@ export const RegistrationDesk: React.FC<RegistrationDeskProps> = ({ currentUser 
             </span>
           </div>
 
-          {activeTab === 'drivers' ? (
+          {activeTab === 'owners' ? (
+            <div className="p-6 space-y-4">
+              <div className="p-4 rounded-xl bg-slate-50 border border-slate-200 text-xs text-slate-700 space-y-2">
+                <p className="font-bold text-slate-900">
+                  Enrôlement &amp; Cycle de vie Propriétaires
+                </p>
+                <p>
+                  Les propriétaires individuels ou entreprises sont enregistrés lors de la création d&apos;un dossier véhicule.
+                  {isITRole
+                    ? ' En tant que rôle IT, vous pouvez également consulter, archiver, restaurer ou supprimer définitivement un propriétaire directement depuis le répertoire à droite.'
+                    : ' Utilisez le répertoire à droite pour consulter les propriétaires enregistrés.'}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setActiveTab('vehicles')}
+                className="w-full py-2.5 px-4 bg-emerald-700 hover:bg-emerald-800 text-white text-xs font-bold rounded-lg transition-colors flex items-center justify-center space-x-2"
+              >
+                <Car className="w-4 h-4" />
+                <span>Aller au formulaire Véhicule / Nouveau Propriétaire</span>
+              </button>
+            </div>
+          ) : activeTab === 'drivers' ? (
             <form onSubmit={handleRegisterDriver} className="p-4 sm:p-6 space-y-4">
               {/* Driver Identity */}
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
@@ -2002,14 +2095,13 @@ export const RegistrationDesk: React.FC<RegistrationDeskProps> = ({ currentUser 
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <div>
                   <label className="block text-xs font-bold text-slate-700 uppercase mb-1">
-                    N° NIN Biométrique *
+                    N° NIM / NIN Biométrique (Optionnel)
                   </label>
                   <input
                     type="text"
-                    required
                     value={driverNin}
                     onChange={(e) => setDriverNin(e.target.value)}
-                    placeholder="GN-1990-XXXXXXX"
+                    placeholder="GN-1990-XXXXXXX (facultatif)"
                     className="w-full px-3.5 py-2 border border-slate-300 rounded-lg text-sm font-mono focus:ring-2 focus:ring-emerald-600 focus:outline-none"
                   />
                 </div>
@@ -2092,14 +2184,13 @@ export const RegistrationDesk: React.FC<RegistrationDeskProps> = ({ currentUser 
               <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
                 <div className="sm:col-span-2">
                   <label className="block text-xs font-bold text-slate-700 uppercase mb-1">
-                    N° Permis de Conduire {licenceStatus === 'VALIDE' ? '*' : '(Optionnel si non valide / indisponible)'}
+                    N° Permis de Conduire (Optionnel)
                   </label>
                   <input
                     type="text"
-                    required={licenceStatus === 'VALIDE'}
                     value={driverLicense}
                     onChange={(e) => setDriverLicense(e.target.value)}
-                    placeholder="PC-GN-2026-XXXXX"
+                    placeholder="PC-GN-2026-XXXXX (facultatif)"
                     className="w-full px-3.5 py-2 border border-slate-300 rounded-lg text-sm font-mono focus:ring-2 focus:ring-emerald-600 focus:outline-none"
                   />
                 </div>
@@ -2125,11 +2216,10 @@ export const RegistrationDesk: React.FC<RegistrationDeskProps> = ({ currentUser 
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <div>
                   <label className="block text-xs font-bold text-slate-700 uppercase mb-1">
-                    Expiration du Permis *
+                    Expiration du Permis (Optionnel)
                   </label>
                   <input
                     type="date"
-                    required
                     value={driverLicenseExp}
                     onChange={(e) => setDriverLicenseExp(e.target.value)}
                     className="w-full px-3 py-2 border border-slate-300 rounded-lg text-sm focus:ring-2 focus:ring-emerald-600 focus:outline-none"
@@ -2680,14 +2770,13 @@ export const RegistrationDesk: React.FC<RegistrationDeskProps> = ({ currentUser 
                 </div>
                 <div>
                   <label className="block text-xs font-bold text-slate-700 uppercase mb-1">
-                    N° Carte Grise {carteGriseStatus === 'VALIDE' ? '*' : '(Optionnel si non valide / indisponible)'}
+                    N° Carte Grise (Optionnel)
                   </label>
                   <input
                     type="text"
-                    required={carteGriseStatus === 'VALIDE'}
                     value={vehicleRegistrationCard}
                     onChange={(e) => setVehicleRegistrationCard(e.target.value)}
-                    placeholder="CG-2026-XXXXX"
+                    placeholder="CG-2026-XXXXX (facultatif)"
                     className="w-full px-3.5 py-2 border border-slate-300 rounded-lg text-sm font-mono uppercase focus:ring-2 focus:ring-emerald-600 focus:outline-none"
                   />
                 </div>
@@ -2747,22 +2836,21 @@ export const RegistrationDesk: React.FC<RegistrationDeskProps> = ({ currentUser 
                 </div>
               </div>
 
-              {/* Dedicated Identifiers: Numéro ATR (Mandatory) & Auto-Generated AOTUC Licence */}
+              {/* Dedicated Identifiers: Numéro ATR (Optional) & Auto-Generated AOTUC Licence */}
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 p-3.5 rounded-xl bg-amber-50/60 border border-amber-200">
                 <div>
                   <label className="block text-xs font-extrabold text-amber-900 uppercase mb-1">
-                    Numéro ATR *
+                    Numéro ATR (Optionnel)
                   </label>
                   <input
                     type="text"
-                    required
                     value={vehicleAtrNumber}
                     onChange={(e) => setVehicleAtrNumber(e.target.value.toUpperCase())}
-                    placeholder="Ex: ATR-GN-2026-001"
+                    placeholder="Ex: ATR-GN-2026-001 (facultatif)"
                     className="w-full px-3 py-2 border border-amber-300 bg-white rounded-lg text-xs font-mono uppercase focus:ring-2 focus:ring-emerald-600 focus:outline-none"
                   />
                   <span className="text-[10px] text-amber-800/80 mt-0.5 block">
-                    Obligatoire • Numéro officiel d'autorisation du transporteur en Guinée
+                    Facultatif • Numéro d'autorisation du transporteur en Guinée
                   </span>
                 </div>
                 <div className="p-2.5 rounded-lg bg-emerald-50/90 border border-emerald-200 flex flex-col justify-center">
@@ -2902,10 +2990,9 @@ export const RegistrationDesk: React.FC<RegistrationDeskProps> = ({ currentUser 
                     <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
                       <input
                         type="text"
-                        required
                         value={newOwnerNin}
                         onChange={(e) => setNewOwnerNin(e.target.value)}
-                        placeholder="NIN propriétaire *"
+                        placeholder="NIM / NIN propriétaire (optionnel)"
                         className="w-full px-3 py-1.5 border border-slate-300 bg-white rounded-lg text-xs font-mono"
                       />
                       <input
@@ -3218,12 +3305,16 @@ export const RegistrationDesk: React.FC<RegistrationDeskProps> = ({ currentUser 
               <h3 className="font-extrabold text-slate-800 text-base">
                 {activeTab === 'drivers'
                   ? 'Répertoire des Conducteurs Enregistrés (PostgreSQL)'
-                  : 'Répertoire du Parc Véhicules Enregistré (PostgreSQL)'}
+                  : activeTab === 'vehicles'
+                  ? 'Répertoire du Parc Véhicules Enregistré (PostgreSQL)'
+                  : 'Répertoire des Propriétaires Enregistrés (PostgreSQL)'}
               </h3>
               <p className="text-xs text-slate-500">
                 {activeTab === 'drivers'
                   ? `${filteredDrivers.length} affiché(s) sur ${driversPagination.total || filteredDrivers.length} dossier(s) conducteur en base centrale`
-                  : `${filteredVehicles.length} affiché(s) sur ${vehiclesPagination.total || filteredVehicles.length} dossier(s) véhicule en base centrale`}
+                  : activeTab === 'vehicles'
+                  ? `${filteredVehicles.length} affiché(s) sur ${vehiclesPagination.total || filteredVehicles.length} dossier(s) véhicule en base centrale`
+                  : `${filteredOwners.length} affiché(s) sur ${owners.length} propriétaire(s) en base centrale`}
               </p>
             </div>
 
@@ -3278,6 +3369,23 @@ export const RegistrationDesk: React.FC<RegistrationDeskProps> = ({ currentUser 
                       {comm}
                     </option>
                   ))}
+                </select>
+              )}
+
+              {isITRole && (
+                <select
+                  value={archiveFilter}
+                  onChange={(e) => {
+                    setArchiveFilter(e.target.value as 'ACTIVE' | 'ARCHIVED' | 'ALL');
+                    setDriversPage(1);
+                    setVehiclesPage(1);
+                  }}
+                  aria-label="Filtre archivage IT"
+                  className="px-2.5 py-1.5 border border-indigo-300 bg-indigo-50/70 text-indigo-900 rounded-lg text-xs font-bold focus:outline-none w-full sm:w-auto"
+                >
+                  <option value="ACTIVE">Actifs uniquement</option>
+                  <option value="ARCHIVED">Archivés uniquement</option>
+                  <option value="ALL">Tous (Actifs + Archivés)</option>
                 </select>
               )}
             </div>
@@ -3432,7 +3540,16 @@ export const RegistrationDesk: React.FC<RegistrationDeskProps> = ({ currentUser 
                                   </div>
                                 )}
                               </td>
-                              <td className="py-3.5 px-4">{renderStatusBadge(d.status, d.rejectionReason)}</td>
+                              <td className="py-3.5 px-4">
+                                <div className="flex flex-wrap items-center gap-1.5">
+                                  {renderStatusBadge(d.status, d.rejectionReason)}
+                                  {d.isArchived && (
+                                    <span className="px-2 py-0.5 bg-slate-200 text-slate-700 text-[10px] font-bold rounded-full">
+                                      ARCHIVÉ
+                                    </span>
+                                  )}
+                                </div>
+                              </td>
                               <td className="py-3.5 px-4 text-right space-x-1.5 whitespace-nowrap">
                                 <button
                                   type="button"
@@ -3453,6 +3570,64 @@ export const RegistrationDesk: React.FC<RegistrationDeskProps> = ({ currentUser 
                                     Corriger
                                   </button>
                                 )}
+                                {(canArchiveRecords || canDeleteRecords) && (
+                                  <>
+                                    {!d.isArchived && canArchiveRecords && (
+                                      <button
+                                        type="button"
+                                        onClick={() =>
+                                          setLifecycleTarget({
+                                            entityType: 'driver',
+                                            entityId: d.id,
+                                            entityLabel: `${d.person?.firstName || ''} ${d.person?.lastName || ''}`.trim() || d.id,
+                                            entitySubtitle: `NIN: ${d.person?.nin || '—'} • Permis: ${d.drivingLicenseNumber || '—'}`,
+                                            initialMode: 'archive',
+                                          })
+                                        }
+                                        className="inline-flex items-center text-xs font-bold text-amber-800 hover:text-amber-950 bg-amber-50 hover:bg-amber-100 px-2 py-1.5 rounded-lg transition-colors"
+                                        title="Archiver ce conducteur"
+                                      >
+                                        <Archive className="w-3.5 h-3.5" />
+                                      </button>
+                                    )}
+                                    {d.isArchived && canArchiveRecords && (
+                                      <button
+                                        type="button"
+                                        onClick={() =>
+                                          setLifecycleTarget({
+                                            entityType: 'driver',
+                                            entityId: d.id,
+                                            entityLabel: `${d.person?.firstName || ''} ${d.person?.lastName || ''}`.trim() || d.id,
+                                            entitySubtitle: `NIN: ${d.person?.nin || '—'}`,
+                                            initialMode: 'restore',
+                                          })
+                                        }
+                                        className="inline-flex items-center text-xs font-bold text-emerald-800 hover:text-emerald-950 bg-emerald-50 hover:bg-emerald-100 px-2 py-1.5 rounded-lg transition-colors"
+                                        title="Restaurer ce conducteur"
+                                      >
+                                        <RotateCcw className="w-3.5 h-3.5" />
+                                      </button>
+                                    )}
+                                    {canDeleteRecords && (
+                                      <button
+                                        type="button"
+                                        onClick={() =>
+                                          setLifecycleTarget({
+                                            entityType: 'driver',
+                                            entityId: d.id,
+                                            entityLabel: `${d.person?.firstName || ''} ${d.person?.lastName || ''}`.trim() || d.id,
+                                            entitySubtitle: `NIN: ${d.person?.nin || '—'}`,
+                                            initialMode: 'delete',
+                                          })
+                                        }
+                                        className="inline-flex items-center text-xs font-bold text-rose-700 hover:text-rose-950 bg-rose-50 hover:bg-rose-100 px-2 py-1.5 rounded-lg transition-colors"
+                                        title="Supprimer définitivement ce conducteur"
+                                      >
+                                        <Trash2 className="w-3.5 h-3.5" />
+                                      </button>
+                                    )}
+                                  </>
+                                )}
                               </td>
                             </tr>
                           );
@@ -3462,11 +3637,12 @@ export const RegistrationDesk: React.FC<RegistrationDeskProps> = ({ currentUser 
                   </div>
                 </>
               )
-            ) : filteredVehicles.length === 0 ? (
-              <div className="p-10 text-center text-slate-500 text-sm">
-                Aucun véhicule trouvé. Utilisez le formulaire à gauche pour enregistrer un véhicule.
-              </div>
-            ) : (
+            ) : activeTab === 'vehicles' ? (
+              filteredVehicles.length === 0 ? (
+                <div className="p-10 text-center text-slate-500 text-sm">
+                  Aucun véhicule trouvé. Utilisez le formulaire à gauche pour enregistrer un véhicule.
+                </div>
+              ) : (
               <>
                 {/* Mobile Card List for Vehicles (< sm screens) */}
                 <div className="sm:hidden divide-y divide-slate-100">
@@ -3597,7 +3773,16 @@ export const RegistrationDesk: React.FC<RegistrationDeskProps> = ({ currentUser 
                                 </div>
                               )}
                             </td>
-                            <td className="py-3.5 px-4">{renderStatusBadge(v.status, v.rejectionReason)}</td>
+                            <td className="py-3.5 px-4">
+                              <div className="flex flex-wrap items-center gap-1.5">
+                                {renderStatusBadge(v.status, v.rejectionReason)}
+                                {v.isArchived && (
+                                  <span className="px-2 py-0.5 bg-slate-200 text-slate-700 text-[10px] font-bold rounded-full">
+                                    ARCHIVÉ
+                                  </span>
+                                )}
+                              </div>
+                            </td>
                             <td className="py-3.5 px-4 text-right space-x-1.5 whitespace-nowrap">
                               <button
                                 type="button"
@@ -3618,6 +3803,64 @@ export const RegistrationDesk: React.FC<RegistrationDeskProps> = ({ currentUser 
                                   Corriger
                                 </button>
                               )}
+                              {(canArchiveRecords || canDeleteRecords) && (
+                                <>
+                                  {!v.isArchived && canArchiveRecords && (
+                                    <button
+                                      type="button"
+                                      onClick={() =>
+                                        setLifecycleTarget({
+                                          entityType: 'vehicle',
+                                          entityId: v.id,
+                                          entityLabel: `${v.plateNumber} (${v.make} ${v.model})`.trim(),
+                                          entitySubtitle: `VIN: ${v.chassisVin || '—'}`,
+                                          initialMode: 'archive',
+                                        })
+                                      }
+                                      className="inline-flex items-center text-xs font-bold text-amber-800 hover:text-amber-950 bg-amber-50 hover:bg-amber-100 px-2 py-1.5 rounded-lg transition-colors"
+                                      title="Archiver ce véhicule"
+                                    >
+                                      <Archive className="w-3.5 h-3.5" />
+                                    </button>
+                                  )}
+                                  {v.isArchived && canArchiveRecords && (
+                                    <button
+                                      type="button"
+                                      onClick={() =>
+                                        setLifecycleTarget({
+                                          entityType: 'vehicle',
+                                          entityId: v.id,
+                                          entityLabel: `${v.plateNumber} (${v.make} ${v.model})`.trim(),
+                                          entitySubtitle: `VIN: ${v.chassisVin || '—'}`,
+                                          initialMode: 'restore',
+                                        })
+                                      }
+                                      className="inline-flex items-center text-xs font-bold text-emerald-800 hover:text-emerald-950 bg-emerald-50 hover:bg-emerald-100 px-2 py-1.5 rounded-lg transition-colors"
+                                      title="Restaurer ce véhicule"
+                                    >
+                                      <RotateCcw className="w-3.5 h-3.5" />
+                                    </button>
+                                  )}
+                                  {canDeleteRecords && (
+                                    <button
+                                      type="button"
+                                      onClick={() =>
+                                        setLifecycleTarget({
+                                          entityType: 'vehicle',
+                                          entityId: v.id,
+                                          entityLabel: `${v.plateNumber} (${v.make} ${v.model})`.trim(),
+                                          entitySubtitle: `VIN: ${v.chassisVin || '—'}`,
+                                          initialMode: 'delete',
+                                        })
+                                      }
+                                      className="inline-flex items-center text-xs font-bold text-rose-700 hover:text-rose-950 bg-rose-50 hover:bg-rose-100 px-2 py-1.5 rounded-lg transition-colors"
+                                      title="Supprimer définitivement ce véhicule"
+                                    >
+                                      <Trash2 className="w-3.5 h-3.5" />
+                                    </button>
+                                  )}
+                                </>
+                              )}
                             </td>
                           </tr>
                         );
@@ -3626,6 +3869,123 @@ export const RegistrationDesk: React.FC<RegistrationDeskProps> = ({ currentUser 
                   </table>
                 </div>
               </>
+              )
+            ) : filteredOwners.length === 0 ? (
+              <div className="p-10 text-center text-slate-500 text-sm">
+                Aucun propriétaire trouvé.
+              </div>
+            ) : (
+              <div className="overflow-x-auto">
+                <table className="w-full text-left border-collapse">
+                  <thead>
+                    <tr className="bg-slate-50 text-slate-500 text-[11px] font-bold uppercase border-b border-slate-200">
+                      <th className="py-3 px-4">Propriétaire / Raison sociale</th>
+                      <th className="py-3 px-4">Type &amp; NIF</th>
+                      <th className="py-3 px-4">Contact &amp; Commune</th>
+                      <th className="py-3 px-4">État</th>
+                      <th className="py-3 px-4 text-right">Actions IT</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-200 text-sm">
+                    {filteredOwners.map((o) => {
+                      const label = o.businessName
+                        ? `${o.businessName} (${o.person?.firstName || ''} ${o.person?.lastName || ''})`.trim()
+                        : `${o.person?.firstName || ''} ${o.person?.lastName || ''}`.trim() || o.id;
+                      return (
+                        <tr key={o.id} className="hover:bg-slate-50/80 transition-colors">
+                          <td className="py-3.5 px-4">
+                            <div className="font-bold text-slate-900">{label}</div>
+                            <div className="text-xs text-slate-500 font-mono">NIN: {o.person?.nin || '—'}</div>
+                          </td>
+                          <td className="py-3.5 px-4 text-xs">
+                            <span className="px-2 py-0.5 bg-slate-100 text-slate-700 font-bold rounded">
+                              {o.ownerType}
+                            </span>
+                            {o.taxNumber && <div className="text-slate-500 font-mono mt-1">NIF: {o.taxNumber}</div>}
+                          </td>
+                          <td className="py-3.5 px-4 text-xs">
+                            <div className="font-semibold text-slate-800">{o.person?.phoneNumber || '—'}</div>
+                            <div className="text-slate-500">{o.person?.commune?.name || 'Conakry'}</div>
+                          </td>
+                          <td className="py-3.5 px-4">
+                            {o.isArchived ? (
+                              <span className="px-2.5 py-1 bg-slate-200 text-slate-700 text-xs font-bold rounded-full">
+                                ARCHIVÉ
+                              </span>
+                            ) : (
+                              <span className="px-2.5 py-1 bg-emerald-100 text-emerald-800 text-xs font-bold rounded-full">
+                                ACTIF
+                              </span>
+                            )}
+                          </td>
+                          <td className="py-3.5 px-4 text-right space-x-1.5 whitespace-nowrap">
+                            {(canArchiveRecords || canDeleteRecords) ? (
+                              <>
+                                {!o.isArchived && canArchiveRecords && (
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      setLifecycleTarget({
+                                        entityType: 'owner',
+                                        entityId: o.id,
+                                        entityLabel: label,
+                                        entitySubtitle: `NIN: ${o.person?.nin || '—'} • Type: ${o.ownerType}`,
+                                        initialMode: 'archive',
+                                      })
+                                    }
+                                    className="inline-flex items-center text-xs font-bold text-amber-800 hover:text-amber-950 bg-amber-50 hover:bg-amber-100 px-2.5 py-1.5 rounded-lg transition-colors"
+                                  >
+                                    <Archive className="w-3.5 h-3.5 mr-1" />
+                                    Archiver
+                                  </button>
+                                )}
+                                {o.isArchived && canArchiveRecords && (
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      setLifecycleTarget({
+                                        entityType: 'owner',
+                                        entityId: o.id,
+                                        entityLabel: label,
+                                        entitySubtitle: `NIN: ${o.person?.nin || '—'}`,
+                                        initialMode: 'restore',
+                                      })
+                                    }
+                                    className="inline-flex items-center text-xs font-bold text-emerald-800 hover:text-emerald-950 bg-emerald-50 hover:bg-emerald-100 px-2.5 py-1.5 rounded-lg transition-colors"
+                                  >
+                                    <RotateCcw className="w-3.5 h-3.5 mr-1" />
+                                    Restaurer
+                                  </button>
+                                )}
+                                {canDeleteRecords && (
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      setLifecycleTarget({
+                                        entityType: 'owner',
+                                        entityId: o.id,
+                                        entityLabel: label,
+                                        entitySubtitle: `NIN: ${o.person?.nin || '—'}`,
+                                        initialMode: 'delete',
+                                      })
+                                    }
+                                    className="inline-flex items-center text-xs font-bold text-rose-700 hover:text-rose-950 bg-rose-50 hover:bg-rose-100 px-2.5 py-1.5 rounded-lg transition-colors"
+                                  >
+                                    <Trash2 className="w-3.5 h-3.5 mr-1" />
+                                    Supprimer définitivement
+                                  </button>
+                                )}
+                              </>
+                            ) : (
+                              <span className="text-xs text-slate-400 italic">Lecture seule</span>
+                            )}
+                          </td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
             )}
 
             {/* Pagination Footer */}
@@ -3657,7 +4017,7 @@ export const RegistrationDesk: React.FC<RegistrationDeskProps> = ({ currentUser 
                       </button>
                     </div>
                   </>
-                ) : (
+                ) : activeTab === 'vehicles' ? (
                   <>
                     <span className="text-slate-600 font-medium">
                       Page <strong>{vehiclesPagination.page}</strong> / <strong>{vehiclesPagination.totalPages}</strong> ({vehiclesPagination.total} véhicule{vehiclesPagination.total > 1 ? 's' : ''})
@@ -3683,6 +4043,10 @@ export const RegistrationDesk: React.FC<RegistrationDeskProps> = ({ currentUser 
                       </button>
                     </div>
                   </>
+                ) : (
+                  <span className="text-slate-600 font-medium">
+                    <strong>{filteredOwners.length}</strong> propriétaire{filteredOwners.length > 1 ? 's' : ''} affiché{filteredOwners.length > 1 ? 's' : ''}
+                  </span>
                 )}
               </div>
             )}
@@ -3953,7 +4317,65 @@ export const RegistrationDesk: React.FC<RegistrationDeskProps> = ({ currentUser 
                 </div>
               )}
 
-              <div className="flex justify-end space-x-2">
+              <div className="flex flex-wrap justify-end gap-2">
+                {(canArchiveRecords || canDeleteRecords) && (
+                  <>
+                    {!selectedDriver.isArchived && canArchiveRecords && (
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setLifecycleTarget({
+                            entityType: 'driver',
+                            entityId: selectedDriver.id,
+                            entityLabel: `${selectedDriver.person?.firstName || ''} ${selectedDriver.person?.lastName || ''}`.trim() || selectedDriver.id,
+                            entitySubtitle: `NIN: ${selectedDriver.person?.nin || '—'}`,
+                            initialMode: 'archive',
+                          })
+                        }
+                        className="px-3.5 py-2 bg-amber-100 hover:bg-amber-200 text-amber-900 text-xs font-bold rounded-lg inline-flex items-center space-x-1.5"
+                      >
+                        <Archive className="w-3.5 h-3.5" />
+                        <span>Archiver</span>
+                      </button>
+                    )}
+                    {selectedDriver.isArchived && canArchiveRecords && (
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setLifecycleTarget({
+                            entityType: 'driver',
+                            entityId: selectedDriver.id,
+                            entityLabel: `${selectedDriver.person?.firstName || ''} ${selectedDriver.person?.lastName || ''}`.trim() || selectedDriver.id,
+                            entitySubtitle: `NIN: ${selectedDriver.person?.nin || '—'}`,
+                            initialMode: 'restore',
+                          })
+                        }
+                        className="px-3.5 py-2 bg-emerald-100 hover:bg-emerald-200 text-emerald-900 text-xs font-bold rounded-lg inline-flex items-center space-x-1.5"
+                      >
+                        <RotateCcw className="w-3.5 h-3.5" />
+                        <span>Restaurer</span>
+                      </button>
+                    )}
+                    {canDeleteRecords && (
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setLifecycleTarget({
+                            entityType: 'driver',
+                            entityId: selectedDriver.id,
+                            entityLabel: `${selectedDriver.person?.firstName || ''} ${selectedDriver.person?.lastName || ''}`.trim() || selectedDriver.id,
+                            entitySubtitle: `NIN: ${selectedDriver.person?.nin || '—'}`,
+                            initialMode: 'delete',
+                          })
+                        }
+                        className="px-3.5 py-2 bg-rose-600 hover:bg-rose-700 text-white text-xs font-bold rounded-lg inline-flex items-center space-x-1.5"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                        <span>Supprimer définitivement</span>
+                      </button>
+                    )}
+                  </>
+                )}
                 {canEditRecords && (
                   <button
                     type="button"
@@ -4227,7 +4649,65 @@ export const RegistrationDesk: React.FC<RegistrationDeskProps> = ({ currentUser 
                 </div>
               )}
 
-              <div className="flex justify-end space-x-2 pt-2">
+              <div className="flex flex-wrap justify-end gap-2 pt-2">
+                {(canArchiveRecords || canDeleteRecords) && (
+                  <>
+                    {!selectedVehicle.isArchived && canArchiveRecords && (
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setLifecycleTarget({
+                            entityType: 'vehicle',
+                            entityId: selectedVehicle.id,
+                            entityLabel: `${selectedVehicle.plateNumber} (${selectedVehicle.make} ${selectedVehicle.model})`.trim(),
+                            entitySubtitle: `VIN: ${selectedVehicle.chassisVin || '—'}`,
+                            initialMode: 'archive',
+                          })
+                        }
+                        className="px-3.5 py-2 bg-amber-100 hover:bg-amber-200 text-amber-900 text-xs font-bold rounded-lg inline-flex items-center space-x-1.5"
+                      >
+                        <Archive className="w-3.5 h-3.5" />
+                        <span>Archiver</span>
+                      </button>
+                    )}
+                    {selectedVehicle.isArchived && canArchiveRecords && (
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setLifecycleTarget({
+                            entityType: 'vehicle',
+                            entityId: selectedVehicle.id,
+                            entityLabel: `${selectedVehicle.plateNumber} (${selectedVehicle.make} ${selectedVehicle.model})`.trim(),
+                            entitySubtitle: `VIN: ${selectedVehicle.chassisVin || '—'}`,
+                            initialMode: 'restore',
+                          })
+                        }
+                        className="px-3.5 py-2 bg-emerald-100 hover:bg-emerald-200 text-emerald-900 text-xs font-bold rounded-lg inline-flex items-center space-x-1.5"
+                      >
+                        <RotateCcw className="w-3.5 h-3.5" />
+                        <span>Restaurer</span>
+                      </button>
+                    )}
+                    {canDeleteRecords && (
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setLifecycleTarget({
+                            entityType: 'vehicle',
+                            entityId: selectedVehicle.id,
+                            entityLabel: `${selectedVehicle.plateNumber} (${selectedVehicle.make} ${selectedVehicle.model})`.trim(),
+                            entitySubtitle: `VIN: ${selectedVehicle.chassisVin || '—'}`,
+                            initialMode: 'delete',
+                          })
+                        }
+                        className="px-3.5 py-2 bg-rose-600 hover:bg-rose-700 text-white text-xs font-bold rounded-lg inline-flex items-center space-x-1.5"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                        <span>Supprimer définitivement</span>
+                      </button>
+                    )}
+                  </>
+                )}
                 {canEditRecords && (
                   <button
                     type="button"
@@ -4468,10 +4948,9 @@ export const RegistrationDesk: React.FC<RegistrationDeskProps> = ({ currentUser 
                     />
                   </div>
                   <div>
-                    <label className="font-bold text-slate-700 block mb-1">Numéro ATR</label>
+                    <label className="font-bold text-slate-700 block mb-1">Numéro ATR (Optionnel)</label>
                     <input
                       type="text"
-                      required
                       value={editModal.form.atrNumber || ''}
                       onChange={(e) =>
                         setEditModal((p) =>
@@ -4608,6 +5087,25 @@ export const RegistrationDesk: React.FC<RegistrationDeskProps> = ({ currentUser 
           setAgentDrafts(updated);
         }}
       />
+
+      {lifecycleTarget && (
+        <ITLifecycleModal
+          isOpen={Boolean(lifecycleTarget)}
+          entityType={lifecycleTarget.entityType}
+          entityId={lifecycleTarget.entityId}
+          entityLabel={lifecycleTarget.entityLabel}
+          entitySubtitle={lifecycleTarget.entitySubtitle}
+          initialMode={lifecycleTarget.initialMode}
+          onClose={() => setLifecycleTarget(null)}
+          onSuccess={(message) => {
+            setLifecycleTarget(null);
+            setSelectedDriver(null);
+            setSelectedVehicle(null);
+            setShowSuccessBanner(message);
+            fetchAllRegistrationData();
+          }}
+        />
+      )}
     </div>
   );
 };

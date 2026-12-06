@@ -292,6 +292,7 @@ class _EnrolmentFormViewState extends State<EnrolmentFormView> {
         agentUserId: user.id,
         deviceId: devId,
         httpClient: widget.authService.httpClient,
+        authService: widget.authService,
       );
       final summary = await syncManager.synchronizePendingDrafts(devId);
       await _refreshOutboxAndCatalog();
@@ -359,7 +360,7 @@ class _EnrolmentFormViewState extends State<EnrolmentFormView> {
     final payload = <String, dynamic>{
       'firstName': _drvFirstNameCtrl.text.trim(),
       'lastName': _drvLastNameCtrl.text.trim(),
-      'nin': _drvNinCtrl.text.trim().toUpperCase(),
+      'nin': _drvNinCtrl.text.trim().isEmpty ? null : _drvNinCtrl.text.trim().toUpperCase(),
       'phoneNumber': _drvPhoneCtrl.text.trim(),
       'emergencyContactPhone': cleanedEmergencyPhone,
       'emergencyContactName': _drvEmergencyNameCtrl.text.trim().isEmpty
@@ -376,7 +377,9 @@ class _EnrolmentFormViewState extends State<EnrolmentFormView> {
           ? null
           : _drvLicenseCtrl.text.trim().toUpperCase(),
       'licenseCategory': _drvLicenseCategory,
-      'licenseExpirationDate': _drvLicenseExpCtrl.text.trim(),
+      'licenseExpirationDate': _drvLicenseExpCtrl.text.trim().isEmpty
+          ? null
+          : _drvLicenseExpCtrl.text.trim(),
       'unionId': _drvSelectedUnionId ?? user.unionId,
       'registeredByUserId': user.id,
       if (_currentGps?.hasCoordinates == true) ...{
@@ -439,7 +442,7 @@ class _EnrolmentFormViewState extends State<EnrolmentFormView> {
       'businessName':
           _ownerType == 'ENTREPRISE' ? _ownBusinessNameCtrl.text.trim() : null,
       'taxNumber': _ownerType == 'ENTREPRISE' ? _ownTaxNumberCtrl.text.trim() : null,
-      'nin': _ownNinCtrl.text.trim().toUpperCase(),
+      'nin': _ownNinCtrl.text.trim().isEmpty ? null : _ownNinCtrl.text.trim().toUpperCase(),
       'phoneNumber': _ownPhoneCtrl.text.trim(),
       'email': _ownEmailCtrl.text.trim().isEmpty ? null : _ownEmailCtrl.text.trim(),
       'address': _ownAddressCtrl.text.trim().isEmpty ? null : _ownAddressCtrl.text.trim(),
@@ -938,6 +941,7 @@ class _EnrolmentFormViewState extends State<EnrolmentFormView> {
 
     return DropdownButtonFormField<String>(
       key: const Key('commune_dropdown'),
+      isExpanded: true,
       initialValue: _drvSelectedCommune ?? _allCommunes.first,
       decoration: const InputDecoration(
         labelText: 'Commune d Affectation Terrain *',
@@ -1218,11 +1222,15 @@ class _EnrolmentFormViewState extends State<EnrolmentFormView> {
                   key: const Key('driver_nin_input'),
                   controller: _drvNinCtrl,
                   decoration: const InputDecoration(
-                    labelText: 'N° NIN *',
+                    labelText: 'N° NIM / NIN (optionnel)',
                     border: OutlineInputBorder(),
                     contentPadding: EdgeInsets.symmetric(horizontal: 10, vertical: 8),
                   ),
-                  validator: (v) => v == null || v.trim().length < 5 ? 'NIN requis' : null,
+                  validator: (v) {
+                    final clean = (v ?? '').trim();
+                    if (clean.isEmpty) return null;
+                    return clean.length < 5 ? 'Min. 5 caractères si saisi' : null;
+                  },
                 ),
               ),
               const SizedBox(width: 8),
@@ -1361,16 +1369,15 @@ class _EnrolmentFormViewState extends State<EnrolmentFormView> {
                 child: TextFormField(
                   key: const Key('driver_license_input'),
                   controller: _drvLicenseCtrl,
-                  decoration: InputDecoration(
-                    labelText: _drvLicenseStatus == 'VALIDE'
-                        ? 'N° Permis de Conduire *'
-                        : 'N° Permis de Conduire (Optionnel)',
-                    border: const OutlineInputBorder(),
-                    contentPadding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+                  decoration: const InputDecoration(
+                    labelText: 'N° Permis de Conduire (optionnel)',
+                    border: OutlineInputBorder(),
+                    contentPadding: EdgeInsets.symmetric(horizontal: 10, vertical: 8),
                   ),
                   validator: (v) {
-                    if (_drvLicenseStatus != 'VALIDE') return null;
-                    return v == null || v.trim().length < 4 ? 'Requis' : null;
+                    final clean = (v ?? '').trim();
+                    if (clean.isEmpty) return null;
+                    return clean.length < 4 ? 'Min. 4 caractères si saisi' : null;
                   },
                 ),
               ),
@@ -1403,11 +1410,10 @@ class _EnrolmentFormViewState extends State<EnrolmentFormView> {
                   key: const Key('driver_license_exp_input'),
                   controller: _drvLicenseExpCtrl,
                   decoration: const InputDecoration(
-                    labelText: 'Expiration Permis (AAAA-MM-JJ) *',
+                    labelText: 'Expiration Permis (AAAA-MM-JJ, optionnel)',
                     border: OutlineInputBorder(),
                     contentPadding: EdgeInsets.symmetric(horizontal: 10, vertical: 8),
                   ),
-                  validator: (v) => v == null || v.trim().isEmpty ? 'Requis' : null,
                 ),
               ),
               const SizedBox(width: 8),
@@ -1547,6 +1553,7 @@ class _EnrolmentFormViewState extends State<EnrolmentFormView> {
           const SizedBox(height: 10),
           DropdownButtonFormField<String>(
             key: const Key('owner_type_dropdown'),
+            isExpanded: true,
             initialValue: _ownerType,
             decoration: const InputDecoration(
               labelText: 'Type de Propriétaire *',
@@ -1556,11 +1563,17 @@ class _EnrolmentFormViewState extends State<EnrolmentFormView> {
             items: const [
               DropdownMenuItem(
                 value: 'INDIVIDU',
-                child: Text('Propriétaire Individuel (Personne physique)'),
+                child: Text(
+                  'Propriétaire Individuel (Personne physique)',
+                  overflow: TextOverflow.ellipsis,
+                ),
               ),
               DropdownMenuItem(
                 value: 'ENTREPRISE',
-                child: Text('Entreprise / Société de Transport (Personne morale)'),
+                child: Text(
+                  'Entreprise / Société de Transport (Personne morale)',
+                  overflow: TextOverflow.ellipsis,
+                ),
               ),
             ],
             onChanged: (v) => setState(() => _ownerType = v!),
@@ -1640,11 +1653,15 @@ class _EnrolmentFormViewState extends State<EnrolmentFormView> {
                   key: const Key('owner_nin_input'),
                   controller: _ownNinCtrl,
                   decoration: const InputDecoration(
-                    labelText: 'N° NIN / Identifiant National *',
+                    labelText: 'N° NIM / NIN (optionnel)',
                     border: OutlineInputBorder(),
                     contentPadding: EdgeInsets.symmetric(horizontal: 10, vertical: 8),
                   ),
-                  validator: (v) => v == null || v.trim().length < 5 ? 'NIN requis' : null,
+                  validator: (v) {
+                    final clean = (v ?? '').trim();
+                    if (clean.isEmpty) return null;
+                    return clean.length < 5 ? 'Min. 5 caractères si saisi' : null;
+                  },
                 ),
               ),
               const SizedBox(width: 8),
@@ -1852,6 +1869,7 @@ class _EnrolmentFormViewState extends State<EnrolmentFormView> {
               Expanded(
                 child: DropdownButtonFormField<String>(
                   key: const Key('vehicle_type_dropdown'),
+                  isExpanded: true,
                   initialValue: _vehType,
                   decoration: const InputDecoration(
                     labelText: 'Type de Véhicule *',
@@ -1878,16 +1896,15 @@ class _EnrolmentFormViewState extends State<EnrolmentFormView> {
                 child: TextFormField(
                   key: const Key('vehicle_card_input'),
                   controller: _vehCardCtrl,
-                  decoration: InputDecoration(
-                    labelText: _vehCardStatus == 'VALIDE'
-                        ? 'N° Carte Grise *'
-                        : 'N° Carte Grise (Optionnel)',
-                    border: const OutlineInputBorder(),
-                    contentPadding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+                  decoration: const InputDecoration(
+                    labelText: 'N° Carte Grise (optionnel)',
+                    border: OutlineInputBorder(),
+                    contentPadding: EdgeInsets.symmetric(horizontal: 10, vertical: 8),
                   ),
                   validator: (v) {
-                    if (_vehCardStatus != 'VALIDE') return null;
-                    return v == null || v.trim().length < 4 ? 'Carte grise requise' : null;
+                    final clean = (v ?? '').trim();
+                    if (clean.isEmpty) return null;
+                    return clean.length < 4 ? 'Min. 4 caractères si saisi' : null;
                   },
                 ),
               ),
@@ -1896,13 +1913,20 @@ class _EnrolmentFormViewState extends State<EnrolmentFormView> {
                 child: TextFormField(
                   key: const Key('vehicle_vin_input'),
                   controller: _vehVinCtrl,
+                  maxLength: 17,
                   decoration: const InputDecoration(
-                    labelText: 'N° Châssis (VIN) *',
+                    labelText: 'N° Châssis (VIN 17 car.) *',
+                    counterText: '',
                     border: OutlineInputBorder(),
                     contentPadding: EdgeInsets.symmetric(horizontal: 10, vertical: 8),
                   ),
-                  validator: (v) =>
-                      v == null || v.trim().length < 6 ? 'VIN requis (min 6)' : null,
+                  validator: (v) {
+                    final clean = (v ?? '').replaceAll(RegExp(r'\s+'), '').trim().toUpperCase();
+                    if (clean.length != 17) return 'VIN requis (17 car. exacts)';
+                    if (RegExp(r'[IOQ]').hasMatch(clean)) return 'I, O, Q interdits';
+                    if (!RegExp(r'^[A-HJ-NPR-Z0-9]{17}$').hasMatch(clean)) return 'Format VIN invalide';
+                    return null;
+                  },
                 ),
               ),
             ],
@@ -2005,6 +2029,7 @@ class _EnrolmentFormViewState extends State<EnrolmentFormView> {
 
           DropdownButtonFormField<String?>(
             key: const Key('vehicle_line_dropdown'),
+            isExpanded: true,
             initialValue: _selectedLineId,
             decoration: const InputDecoration(
               labelText: 'Ligne de Transport (optionnel)',
@@ -2014,12 +2039,16 @@ class _EnrolmentFormViewState extends State<EnrolmentFormView> {
             items: [
               const DropdownMenuItem<String?>(
                 value: null,
-                child: Text('Non affecté à une ligne fixe'),
+                child: Text('Non affecté à une ligne fixe', overflow: TextOverflow.ellipsis),
               ),
               ..._catalog.lines.map(
                 (l) => DropdownMenuItem<String?>(
                   value: l['id']?.toString(),
-                  child: Text('${l['code']} — ${l['name']}', style: const TextStyle(fontSize: 11)),
+                  child: Text(
+                    '${l['code']} — ${l['name']}',
+                    overflow: TextOverflow.ellipsis,
+                    style: const TextStyle(fontSize: 11),
+                  ),
                 ),
               ),
             ],

@@ -280,10 +280,10 @@ describe('AOTUC — IT Role (Full Technical Administrator) Test Suite (Section 1
       },
     });
 
-    // Execute safe user deletion via IT service
-    const deleteRes = await ITService.deleteUserSafely({
+    // Execute lossless user archiving via IT service
+    const deleteRes = await ITService.archiveUser({
       userId: tempUser.id,
-      reason: 'Suppression test avec préservation des références historiques',
+      reason: 'Archivage test avec préservation des références historiques',
       actorId: 'usr-it-test-001',
     });
 
@@ -295,14 +295,14 @@ describe('AOTUC — IT Role (Full Technical Administrator) Test Suite (Section 1
     });
     expect(auditAfter).toBeDefined();
 
-    // Verify user is deactivated and archived, not physically dropped
+    // Verify user is deactivated and archived losslessly, not physically dropped
     const archivedUser = await prisma.user.findUnique({
       where: { id: tempUser.id },
     });
     expect(archivedUser).toBeDefined();
     expect(archivedUser.isActive).toBe(false);
+    expect(archivedUser.isArchived).toBe(true);
     expect(archivedUser.accountStatus).toBe('INACTIVE');
-    expect(archivedUser.firstName).toContain('[ARCHIVÉ]');
 
     // Clean up test audit log and temp user
     await prisma.auditLog.delete({ where: { id: userAudit.id } });
@@ -310,18 +310,19 @@ describe('AOTUC — IT Role (Full Technical Administrator) Test Suite (Section 1
   }, 45000);
 
   // ---------------------------------------------------------------------------
-  // TEST 10: IT cannot bypass the existing administrative validation hierarchy
+  // TEST 10: Extended IT validation & credential authority preserves hierarchy for standard roles
   // ---------------------------------------------------------------------------
-  test('10. IT cannot bypass the 3-level administrative validation hierarchy', () => {
-    // IT must NOT have Level 2 or Level 3 approval permissions
-    expect(hasPermission(['IT'], PERMISSIONS.APPLICATIONS_APPROVE_L2)).toBe(false);
-    expect(hasPermission(['IT'], PERMISSIONS.APPLICATIONS_APPROVE_L3)).toBe(false);
-    expect(hasPermission(['IT'], PERMISSIONS.CREDENTIALS_ISSUE)).toBe(false);
+  test('10. Extended IT authority supports L2/L3 validations & badges while other roles preserve hierarchy', () => {
+    expect(hasPermission(['IT'], PERMISSIONS.APPLICATIONS_APPROVE_L2)).toBe(true);
+    expect(hasPermission(['IT'], PERMISSIONS.APPLICATIONS_APPROVE_L3)).toBe(true);
+    expect(hasPermission(['IT'], PERMISSIONS.CREDENTIALS_ISSUE)).toBe(true);
 
-    // Only CHEF_SERVICE has Level 2 approval
+    // CHEF_SERVICE keeps Level 2 approval without L3 or badge issuance
     expect(hasPermission(['CHEF_SERVICE'], PERMISSIONS.APPLICATIONS_APPROVE_L2)).toBe(true);
+    expect(hasPermission(['CHEF_SERVICE'], PERMISSIONS.APPLICATIONS_APPROVE_L3)).toBe(false);
+    expect(hasPermission(['CHEF_SERVICE'], PERMISSIONS.CREDENTIALS_ISSUE)).toBe(false);
 
-    // Only DIRECTOR has Level 3 approval and credential issuance
+    // DIRECTOR keeps Level 3 approval and credential issuance
     expect(hasPermission(['DIRECTOR'], PERMISSIONS.APPLICATIONS_APPROVE_L3)).toBe(true);
     expect(hasPermission(['DIRECTOR'], PERMISSIONS.CREDENTIALS_ISSUE)).toBe(true);
   });
