@@ -523,6 +523,7 @@ export class BadgeService {
     const trimmedSearch = search ? String(search).trim() : '';
 
     const where = {
+      isArchived: false,
       ...(effectiveCommuneId
         ? {
             person: {
@@ -911,6 +912,14 @@ export class BadgeService {
       throw new AppError('Chauffeur introuvable.', 404, 'DRIVER_NOT_FOUND');
     }
 
+    if (driver.isArchived) {
+      throw new AppError(
+        'Délivrance impossible : ce conducteur est archivé et doit être restauré par IT avant toute émission de badge.',
+        400,
+        'RECORD_ARCHIVED'
+      );
+    }
+
     // Enforce role & commune scope
     this.enforceBadgeValidationScope(actorUser, driver);
 
@@ -1148,6 +1157,14 @@ export class BadgeService {
       throw new AppError('Chauffeur ou badge introuvable.', 404, 'DRIVER_NOT_FOUND');
     }
 
+    if (driver.isArchived) {
+      throw new AppError(
+        'Opération impossible : ce conducteur est archivé et doit être restauré par IT au préalable.',
+        400,
+        'RECORD_ARCHIVED'
+      );
+    }
+
     // Enforce role and commune scope
     this.enforceBadgeValidationScope(actorUser, driver);
 
@@ -1248,6 +1265,14 @@ export class BadgeService {
 
       if (!badge) throw new AppError('Badge introuvable.', 404, 'BADGE_NOT_FOUND');
 
+      if (badge.driver?.isArchived) {
+        throw new AppError(
+          'Opération impossible : ce conducteur est archivé et doit être restauré par IT au préalable.',
+          400,
+          'RECORD_ARCHIVED'
+        );
+      }
+
       this.enforceBadgeValidationScope(actorUser, badge.driver);
 
       const updatedBadge = await tx.driverBadge.update({
@@ -1318,6 +1343,14 @@ export class BadgeService {
 
     if (!driver || !driver.personId) {
       throw new AppError('Chauffeur introuvable.', 404, 'DRIVER_NOT_FOUND');
+    }
+
+    if (driver.isArchived) {
+      throw new AppError(
+        'Opération impossible : ce conducteur est archivé et doit être restauré par IT au préalable.',
+        400,
+        'RECORD_ARCHIVED'
+      );
     }
 
     const userRoles = actorUser?.roles || [];
@@ -1402,6 +1435,14 @@ export class BadgeService {
 
     if (!driver) {
       throw new AppError('Chauffeur introuvable.', 404, 'DRIVER_NOT_FOUND');
+    }
+
+    if (driver.isArchived) {
+      throw new AppError(
+        'Opération impossible : ce conducteur est archivé et doit être restauré par IT au préalable.',
+        400,
+        'RECORD_ARCHIVED'
+      );
     }
 
     const userRoles = actorUser?.roles || [];
@@ -1765,6 +1806,14 @@ export class BadgeService {
       }
 
       if (!driver) throw new AppError('Chauffeur introuvable.', 404, 'DRIVER_NOT_FOUND');
+
+      if (driver.isArchived) {
+        throw new AppError(
+          'Confirmation de paiement impossible : ce conducteur est archivé et doit être restauré par IT.',
+          400,
+          'RECORD_ARCHIVED'
+        );
+      }
 
       const updatedDriver = await tx.driver.update({
         where: { id: driver.id },

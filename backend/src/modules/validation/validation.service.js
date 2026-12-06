@@ -208,13 +208,20 @@ export class ValidationService {
    * Creates a new validation request dossier for an enrolled driver, vehicle, or owner.
    */
   static async createRequest({ entityType, targetEntityId, communeId }, actorUser) {
-    // 1. Verify target entity exists
+    // 1. Verify target entity exists and is not archived
     if (entityType === 'DRIVER_ENROLMENT') {
       const driver = await prisma.driver.findUnique({
         where: { id: targetEntityId },
         include: { person: true },
       });
       if (!driver) throw new AppError('Chauffeur introuvable.', 404, 'ENTITY_NOT_FOUND');
+      if (driver.isArchived) {
+        throw new AppError(
+          'Opération impossible : ce conducteur est archivé et doit être restauré par IT avant toute validation.',
+          400,
+          'RECORD_ARCHIVED'
+        );
+      }
       communeId = communeId || driver.person.communeId || actorUser.communeId;
     } else if (entityType === 'VEHICLE_ENROLMENT') {
       const vehicle = await prisma.vehicle.findUnique({
@@ -222,7 +229,28 @@ export class ValidationService {
         include: { owner: { include: { person: true } } },
       });
       if (!vehicle) throw new AppError('Véhicule introuvable.', 404, 'ENTITY_NOT_FOUND');
+      if (vehicle.isArchived || vehicle.owner?.isArchived) {
+        throw new AppError(
+          'Opération impossible : ce véhicule (ou son propriétaire) est archivé et doit être restauré par IT avant toute validation.',
+          400,
+          'RECORD_ARCHIVED'
+        );
+      }
       communeId = communeId || vehicle.owner?.person?.communeId || actorUser.communeId;
+    } else if (entityType === 'OWNER_ENROLMENT') {
+      const owner = await prisma.owner.findUnique({
+        where: { id: targetEntityId },
+        include: { person: true },
+      });
+      if (!owner) throw new AppError('Propriétaire introuvable.', 404, 'ENTITY_NOT_FOUND');
+      if (owner.isArchived) {
+        throw new AppError(
+          'Opération impossible : ce propriétaire est archivé et doit être restauré par IT avant toute validation.',
+          400,
+          'RECORD_ARCHIVED'
+        );
+      }
+      communeId = communeId || owner.person?.communeId || actorUser.communeId;
     }
 
     // 2. Prevent duplicate pending requests for the same entity
@@ -303,28 +331,47 @@ export class ValidationService {
         throw new AppError('Dossier de validation introuvable.', 404, 'REQUEST_NOT_FOUND');
       }
 
-      // 1b. Resolve effective communeId from underlying entity if missing on ValidationRequest
+      // 1b. Verify underlying target is not archived and resolve effective communeId
       let effectiveRequestCommuneId = request.communeId || null;
-      if (!effectiveRequestCommuneId) {
-        if (request.entityType === 'DRIVER_ENROLMENT' && typeof tx.driver?.findUnique === 'function') {
-          const drv = await tx.driver.findUnique({
-            where: { id: request.targetEntityId },
-            select: { person: { select: { communeId: true } } },
-          });
-          effectiveRequestCommuneId = drv?.person?.communeId || null;
-        } else if (request.entityType === 'VEHICLE_ENROLMENT' && typeof tx.vehicle?.findUnique === 'function') {
-          const veh = await tx.vehicle.findUnique({
-            where: { id: request.targetEntityId },
-            select: { owner: { select: { person: { select: { communeId: true } } } } },
-          });
-          effectiveRequestCommuneId = veh?.owner?.person?.communeId || null;
-        } else if (request.entityType === 'OWNER_ENROLMENT' && typeof tx.owner?.findUnique === 'function') {
-          const own = await tx.owner.findUnique({
-            where: { id: request.targetEntityId },
-            select: { person: { select: { communeId: true } } },
-          });
-          effectiveRequestCommuneId = own?.person?.communeId || null;
+      if (request.entityType === 'DRIVER_ENROLMENT' && typeof tx.driver?.findUnique === 'function') {
+        const drv = await tx.driver.findUnique({
+          where: { id: request.targetEntityId },
+          select: { isArchived: true, person: { select: { communeId: true } } },
+        });
+        if (drv?.isArchived) {
+          throw new AppError(
+            'Transition impossible : ce conducteur est archivé et doit être restauré par IT au préalable.',
+            400,
+            'RECORD_ARCHIVED'
+          );
         }
+        effectiveRequestCommuneId = effectiveRequestCommuneId || drv?.person?.communeId || null;
+      } else if (request.entityType === 'VEHICLE_ENROLMENT' && typeof tx.vehicle?.findUnique === 'function') {
+        const veh = await tx.vehicle.findUnique({
+          where: { id: request.targetEntityId },
+          select: { isArchived: true, owner: { select: { isArchived: true, person: { select: { communeId: true } } } } },
+        });
+        if (veh?.isArchived || veh?.owner?.isArchived) {
+          throw new AppError(
+            'Transition impossible : ce véhicule est archivé et doit être restauré par IT au préalable.',
+            400,
+            'RECORD_ARCHIVED'
+          );
+        }
+        effectiveRequestCommuneId = effectiveRequestCommuneId || veh?.owner?.person?.communeId || null;
+      } else if (request.entityType === 'OWNER_ENROLMENT' && typeof tx.owner?.findUnique === 'function') {
+        const own = await tx.owner.findUnique({
+          where: { id: request.targetEntityId },
+          select: { isArchived: true, person: { select: { communeId: true } } },
+        });
+        if (own?.isArchived) {
+          throw new AppError(
+            'Transition impossible : ce propriétaire est archivé et doit être restauré par IT au préalable.',
+            400,
+            'RECORD_ARCHIVED'
+          );
+        }
+        effectiveRequestCommuneId = effectiveRequestCommuneId || own?.person?.communeId || null;
       }
 
       // 2. Evaluate State Machine rules (Role, Scope, Self-Approval, Comment, Entity Type)
@@ -597,7 +644,7 @@ export class ValidationService {
     const [drivers, vehicles, owners] = await Promise.all([
       driverIds.length > 0 && typeof prisma.driver?.findMany === 'function'
         ? prisma.driver.findMany({
-            where: { id: { in: driverIds } },
+            where: { id: { in: driverIds }, isArchived: false },
             include: {
               person: { include: { commune: true, documents: { select: DOCUMENT_METADATA_SELECT } } },
               union: true,
@@ -606,7 +653,7 @@ export class ValidationService {
         : Promise.resolve([]),
       vehicleIds.length > 0 && typeof prisma.vehicle?.findMany === 'function'
         ? prisma.vehicle.findMany({
-            where: { id: { in: vehicleIds } },
+            where: { id: { in: vehicleIds }, isArchived: false },
             include: {
               owner: { include: { person: { include: { commune: true } } } },
               documents: { select: DOCUMENT_METADATA_SELECT },
@@ -616,7 +663,7 @@ export class ValidationService {
         : Promise.resolve([]),
       ownerIds.length > 0 && typeof prisma.owner?.findMany === 'function'
         ? prisma.owner.findMany({
-            where: { id: { in: ownerIds } },
+            where: { id: { in: ownerIds }, isArchived: false },
             include: {
               person: { include: { commune: true, documents: { select: DOCUMENT_METADATA_SELECT } } },
             },

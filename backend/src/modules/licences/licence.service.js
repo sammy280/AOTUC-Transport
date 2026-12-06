@@ -30,6 +30,14 @@ export class LicenceService {
       throw new AppError('Véhicule introuvable.', 404, 'VEHICLE_NOT_FOUND');
     }
 
+    if (vehicle.isArchived) {
+      throw new AppError(
+        'Délivrance de licence impossible : ce véhicule est archivé et doit être restauré par IT.',
+        400,
+        'RECORD_ARCHIVED'
+      );
+    }
+
     if (vehicle.status !== 'ACTIF') {
       throw new AppError(
         'Délivrance de licence impossible : le véhicule doit avoir été validé par la Direction Générale (statut ACTIF).',
@@ -217,6 +225,14 @@ export class LicenceService {
         include: { licences: true },
       });
       if (!vehicle) throw new AppError('Véhicule introuvable.', 404, 'VEHICLE_NOT_FOUND');
+
+      if (vehicle.isArchived) {
+        throw new AppError(
+          'Confirmation de paiement impossible : ce véhicule est archivé et doit être restauré par IT.',
+          400,
+          'RECORD_ARCHIVED'
+        );
+      }
 
       const updatedVehicle = await tx.vehicle.update({
         where: { id: vehicleId },

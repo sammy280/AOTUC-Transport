@@ -700,6 +700,28 @@ export class RegistrationService {
       throw new AppError('Propriétaire introuvable.', 404, 'OWNER_NOT_FOUND');
     }
 
+    if (owner.isArchived) {
+      throw new AppError(
+        'Enregistrement impossible : ce propriétaire est archivé et doit être restauré par IT avant de lui rattacher un véhicule.',
+        400,
+        'RECORD_ARCHIVED'
+      );
+    }
+
+    if (data.driverId && prisma.driver?.findUnique) {
+      const assignedDrv = await prisma.driver.findUnique({ where: { id: data.driverId } });
+      if (!assignedDrv) {
+        throw new AppError('Conducteur désigné introuvable.', 404, 'DRIVER_NOT_FOUND');
+      }
+      if (assignedDrv.isArchived) {
+        throw new AppError(
+          'Affectation impossible : ce conducteur est archivé et doit être restauré par IT au préalable.',
+          400,
+          'RECORD_ARCHIVED'
+        );
+      }
+    }
+
     // 2. Scope check: If agent is restricted, owner must belong to agent's commune
     if (
       actorUser.communeId &&
@@ -1423,6 +1445,14 @@ export class RegistrationService {
       throw new AppError('Conducteur introuvable.', 404, 'DRIVER_NOT_FOUND');
     }
 
+    if (existing.isArchived) {
+      throw new AppError(
+        'Modification impossible : ce conducteur est archivé et doit être restauré par IT au préalable.',
+        400,
+        'RECORD_ARCHIVED'
+      );
+    }
+
     assertRegistrationScope(actorUser, existing.person?.communeId, 'dossier conducteur');
 
     if (Array.isArray(data.documents) && data.documents.length > 0) {
@@ -1664,6 +1694,14 @@ export class RegistrationService {
       throw new AppError('Propriétaire introuvable.', 404, 'OWNER_NOT_FOUND');
     }
 
+    if (existing.isArchived) {
+      throw new AppError(
+        'Modification impossible : ce propriétaire est archivé et doit être restauré par IT au préalable.',
+        400,
+        'RECORD_ARCHIVED'
+      );
+    }
+
     assertRegistrationScope(actorUser, existing.person?.communeId, 'dossier propriétaire');
 
     if (data.unionId) {
@@ -1774,6 +1812,14 @@ export class RegistrationService {
     });
     if (!existing) {
       throw new AppError('Véhicule introuvable.', 404, 'VEHICLE_NOT_FOUND');
+    }
+
+    if (existing.isArchived) {
+      throw new AppError(
+        'Modification impossible : ce véhicule est archivé et doit être restauré par IT au préalable.',
+        400,
+        'RECORD_ARCHIVED'
+      );
     }
 
     assertRegistrationScope(actorUser, existing.owner?.person?.communeId, 'dossier véhicule');
