@@ -300,6 +300,10 @@ export class ITService {
       'TRUNCATE TABLE',
       'TRUNCATE ',
       'DROP TABLE',
+      'DROP TRIGGER',
+      'DROP FUNCTION',
+      'ALTER SYSTEM',
+      'ALTER SCHEMA',
     ];
 
     for (const kw of blockedKeywords) {
@@ -317,9 +321,19 @@ export class ITService {
     const isSelect = upperQuery.startsWith('SELECT') || upperQuery.startsWith('EXPLAIN') || upperQuery.startsWith('SHOW') || upperQuery.startsWith('WITH');
     const isMutation = upperQuery.startsWith('INSERT') || upperQuery.startsWith('UPDATE') || upperQuery.startsWith('DELETE') || upperQuery.startsWith('ALTER');
 
-    if (isMutation && (upperQuery.includes('AUDIT_LOGS') || upperQuery.includes('FINANCIAL_LEDGER_ENTRIES'))) {
+    if (
+      isMutation &&
+      (
+        upperQuery.includes('AUDIT_LOGS') ||
+        upperQuery.includes('FINANCIAL_LEDGER_ENTRIES') ||
+        upperQuery.includes('IT_SECURITY_TRACES') ||
+        upperQuery.includes('_PRISMA_MIGRATIONS') ||
+        upperQuery.includes('PG_CATALOG') ||
+        upperQuery.includes('INFORMATION_SCHEMA')
+      )
+    ) {
       throw new AppError(
-        'Action formellement interdite : les journaux d audit et les écritures du grand livre comptable sont strictement append-only et inaltérables, même par IT.',
+        'Action formellement interdite : les traces de sécurité IT, tables techniques Prisma, journaux d audit SQL brut et écritures comptables sont strictement protégés et inaltérables.',
         403,
         'IMMUTABLE_AUDIT_OR_LEDGER_PROTECTED'
       );

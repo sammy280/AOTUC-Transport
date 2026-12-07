@@ -1364,3 +1364,37 @@ model MissionReportVersion {
   @@index([submittedByUserId])
   @@map("mission_report_versions")
 }
+
+// ============================================================================
+// 11. INDEPENDENT IMMUTABLE IT SECURITY TRACES (Protected Governance Trail)
+// ============================================================================
+
+model ItSecurityTrace {
+  id               String   @id @default(uuid())
+  traceNumber      String   @unique @map("trace_number")
+  actorId          String?  @map("actor_id")
+  actorEmail       String?  @map("actor_email")
+  actorName        String?  @map("actor_name")
+  actorRole        String   @default("IT") @map("actor_role")
+  action           String
+  targetModule     String   @map("target_module")
+  targetEntityType String?  @map("target_entity_type")
+  targetRecordId   String?  @map("target_record_id")
+  strategy         String?
+  reason           String
+  snapshotBefore   Json?    @map("snapshot_before")
+  changesAfter     Json?    @map("changes_after")
+  dependencyReport Json?    @map("dependency_report")
+  outcome          String   @default("SUCCESS")
+  ipAddress        String?  @map("ip_address")
+  userAgent        String?  @map("user_agent")
+  integrityHash    String?  @map("integrity_hash")
+  createdAt        DateTime @default(now()) @map("created_at")
+
+  @@index([actorId])
+  @@index([action])
+  @@index([targetModule])
+  @@index([targetRecordId])
+  @@index([createdAt])
+  @@map("it_security_traces")
+}

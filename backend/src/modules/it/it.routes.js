@@ -48,4 +48,14 @@ router.post('/records/:entityType/:id/archive', ITController.archiveRecord);
 router.post('/records/:entityType/:id/restore', ITController.restoreRecord);
 router.delete('/records/:entityType/:id', ITController.deleteRecord);
 
+// 10. Global IT Governance Engine (ALL 39 Modules: Inspect, Edit, Single/Bulk Delete + Security Traces)
+router.get('/global-data/modules', ITController.listGlobalModules);
+router.get('/global-data/security-traces', ITController.listSecurityTraces);
+router.all('/global-data/security-traces*', ITController.rejectSecurityTraceMutation);
+router.get('/global-data/:moduleKey/records', ITController.searchGlobalRecords);
+router.post('/global-data/:moduleKey/inspect', ITController.inspectGlobalDependencies);
+router.patch('/global-data/:moduleKey/records/:id', ITController.editGlobalRecord);
+router.post('/global-data/:moduleKey/delete', ITController.bulkDeleteGlobalRecords);
+router.delete('/global-data/:moduleKey/records/:id', ITController.deleteSingleGlobalRecord);
+
 export default router;

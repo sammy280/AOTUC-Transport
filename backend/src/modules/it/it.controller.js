@@ -1,5 +1,6 @@
 import ITService from './it.service.js';
 import MaintenanceService from './maintenance.service.js';
+import ITGlobalDataService from './itGlobalData.service.js';
 
 export class ITController {
   static async getOverview(req, res, next) {
@@ -348,6 +349,123 @@ export class ITController {
     } catch (err) {
       next(err);
     }
+  }
+
+  // =========================================================================
+  // 10. Global IT Governance Engine (ALL 39 Modules: Search, Inspect, Edit, Delete)
+  // =========================================================================
+
+  static async listGlobalModules(req, res, next) {
+    try {
+      const data = await ITGlobalDataService.listModules();
+      return res.status(200).json({ status: 'success', success: true, data });
+    } catch (err) {
+      next(err);
+    }
+  }
+
+  static async searchGlobalRecords(req, res, next) {
+    try {
+      const { moduleKey } = req.params;
+      const { search, page, limit } = req.query;
+      const data = await ITGlobalDataService.searchRecords({ moduleKey, search, page, limit });
+      return res.status(200).json({ status: 'success', success: true, data });
+    } catch (err) {
+      next(err);
+    }
+  }
+
+  static async inspectGlobalDependencies(req, res, next) {
+    try {
+      const { moduleKey } = req.params;
+      const { id, ids } = req.body || {};
+      const targetIds = Array.isArray(ids) ? ids : id ? [id] : [];
+      const data = await ITGlobalDataService.inspectDependencies({
+        moduleKey,
+        ids: targetIds,
+        actorId: req.user?.id,
+      });
+      return res.status(200).json({ status: 'success', success: true, data });
+    } catch (err) {
+      next(err);
+    }
+  }
+
+  static async editGlobalRecord(req, res, next) {
+    try {
+      const { moduleKey, id } = req.params;
+      const { updates, reason } = req.body || {};
+      const data = await ITGlobalDataService.editRecord({
+        moduleKey,
+        id,
+        updates,
+        reason,
+        actor: req.user,
+        ipAddress: req.ip || req.connection?.remoteAddress,
+        userAgent: req.headers['user-agent'],
+      });
+      return res.status(200).json({ status: 'success', success: true, data });
+    } catch (err) {
+      next(err);
+    }
+  }
+
+  static async bulkDeleteGlobalRecords(req, res, next) {
+    try {
+      const { moduleKey } = req.params;
+      const { ids, strategy, reason, confirmText } = req.body || {};
+      const data = await ITGlobalDataService.deleteRecords({
+        moduleKey,
+        ids,
+        strategy,
+        reason,
+        confirmText,
+        actor: req.user,
+        ipAddress: req.ip || req.connection?.remoteAddress,
+        userAgent: req.headers['user-agent'],
+      });
+      return res.status(200).json({ status: 'success', success: true, data });
+    } catch (err) {
+      next(err);
+    }
+  }
+
+  static async deleteSingleGlobalRecord(req, res, next) {
+    try {
+      const { moduleKey, id } = req.params;
+      const { strategy, reason, confirmText } = req.body || {};
+      const data = await ITGlobalDataService.deleteRecords({
+        moduleKey,
+        ids: [id],
+        strategy,
+        reason,
+        confirmText,
+        actor: req.user,
+        ipAddress: req.ip || req.connection?.remoteAddress,
+        userAgent: req.headers['user-agent'],
+      });
+      return res.status(200).json({ status: 'success', success: true, data });
+    } catch (err) {
+      next(err);
+    }
+  }
+
+  static async listSecurityTraces(req, res, next) {
+    try {
+      const { page, limit, moduleKey, action, search } = req.query;
+      const data = await ITGlobalDataService.listSecurityTraces({ page, limit, moduleKey, action, search });
+      return res.status(200).json({ status: 'success', success: true, data });
+    } catch (err) {
+      next(err);
+    }
+  }
+
+  static rejectSecurityTraceMutation(req, res) {
+    return res.status(405).json({
+      status: 'error',
+      code: 'SECURITY_TRACE_IMMUTABLE',
+      message: 'Les traces de sécurité IT sont strictement immuables et ne peuvent être ni modifiées ni supprimées.',
+    });
   }
 }
 

@@ -89,6 +89,9 @@ export const PERMISSIONS = {
   RECORDS_ARCHIVE: 'records.archive',
   RECORDS_RESTORE: 'records.restore',
   MAINTENANCE_MANAGE: 'maintenance.manage',
+  GLOBAL_DATA_MANAGE: 'it.global_data.manage',
+  RECORDS_EDIT_ANY: 'records.edit_any',
+  AUDIT_LOGS_DELETE: 'audit_logs.delete',
 };
 
 /**
@@ -185,6 +188,9 @@ export const ROLE_PERMISSIONS = {
     PERMISSIONS.SYSTEM_SETTINGS_MANAGE,
     PERMISSIONS.SYSTEM_HEALTH_READ,
     PERMISSIONS.MAINTENANCE_MANAGE,
+    PERMISSIONS.GLOBAL_DATA_MANAGE,
+    PERMISSIONS.RECORDS_EDIT_ANY,
+    PERMISSIONS.AUDIT_LOGS_DELETE,
 
     // 3. Audit & Security Trail Monitoring (Read & Export ONLY — immutable)
     PERMISSIONS.AUDIT_READ,

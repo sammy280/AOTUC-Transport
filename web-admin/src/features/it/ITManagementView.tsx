@@ -26,13 +26,14 @@ import {
 } from 'lucide-react';
 import { UserContext } from '../../types';
 import { buildApiUrl, getStoredAuthToken, parseApiResponse } from '../../utils/api';
+import ITGlobalDataTab from './ITGlobalDataTab';
 
 interface ITManagementViewProps {
   currentUser: UserContext;
 }
 
 export const ITManagementView: React.FC<ITManagementViewProps> = ({ currentUser }) => {
-  const [activeTab, setActiveTab] = useState<'overview' | 'maintenance' | 'tables' | 'sql' | 'backups' | 'migrations' | 'diagnostics'>('overview');
+  const [activeTab, setActiveTab] = useState<'overview' | 'global-data' | 'maintenance' | 'tables' | 'sql' | 'backups' | 'migrations' | 'diagnostics'>('overview');
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [successMsg, setSuccessMsg] = useState<string | null>(null);
@@ -495,6 +496,7 @@ export const ITManagementView: React.FC<ITManagementViewProps> = ({ currentUser 
       <div className="flex items-center space-x-1 bg-white dark:bg-slate-900 p-1.5 rounded-xl border border-slate-200 dark:border-slate-800 overflow-x-auto">
         {[
           { id: 'overview', label: 'Vue d Ensemble', icon: Activity },
+          { id: 'global-data', label: 'Suppression & Édition Globale', icon: Shield },
           { id: 'maintenance', label: 'Gestion Système & Maintenance', icon: Wrench },
           { id: 'tables', label: 'Explorateur de Données & Tables', icon: Table },
           { id: 'sql', label: 'Console SQL Sécurisée', icon: Terminal },
@@ -522,6 +524,9 @@ export const ITManagementView: React.FC<ITManagementViewProps> = ({ currentUser 
       </div>
 
       {/* 3. TAB CONTENT */}
+
+      {/* TAB 1A: GLOBAL IT DELETE & EDIT ACROSS ALL MODULES */}
+      {activeTab === 'global-data' && <ITGlobalDataTab currentUser={currentUser} />}
 
       {/* TAB 1B: GESTION DU SYSTÈME — MODE MAINTENANCE */}
       {activeTab === 'maintenance' && (
