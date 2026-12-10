@@ -37,6 +37,20 @@ interface UnionManagementViewProps {
   currentUser: UserContext;
 }
 
+const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+function formatUnionApiError(body: any, fallback: string): string {
+  if (Array.isArray(body?.errors) && body.errors.length > 0) {
+    const detailed = body.errors
+      .map((item: any) => (typeof item === 'string' ? item : item?.message))
+      .filter((msg: any) => typeof msg === 'string' && msg.trim().length > 0);
+    if (detailed.length > 0) {
+      return detailed.join(' • ');
+    }
+  }
+  return body?.message || fallback;
+}
+
 const OFFICIAL_FONCTIONS = [
   'Président',
   'Vice-président',
@@ -59,6 +73,7 @@ export const UnionManagementView: React.FC<UnionManagementViewProps> = ({ curren
   const [searchTerm, setSearchTerm] = useState<string>('');
   const [statusFilter, setStatusFilter] = useState<string>('ALL');
   const [communeFilter, setCommuneFilter] = useState<string>('ALL');
+  const [communeOptions, setCommuneOptions] = useState<Array<{ id: string; code: string; name: string }>>([]);
 
   // Modals state
   const [isRegisterModalOpen, setIsRegisterModalOpen] = useState<boolean>(false);
@@ -126,6 +141,26 @@ export const UnionManagementView: React.FC<UnionManagementViewProps> = ({ curren
   const [detailsTab, setDetailsTab] = useState<'info' | 'docs' | 'drivers' | 'owners'>('info');
 
   const canManageUnions = hasRolePermission(currentUser.role, PERMISSIONS.UNIONS_MANAGE);
+  const canCreateUnions =
+    canManageUnions || hasRolePermission(currentUser.role, PERMISSIONS.UNIONS_CREATE);
+
+  // Load official Conakry communes with UUIDs for accurate communeId mapping
+  const fetchCommunes = useCallback(async () => {
+    try {
+      const token = getStoredAuthToken();
+      if (!token) return;
+      const res = await fetch(buildApiUrl('/api/v1/users/communes'), {
+        headers: {
+          Authorization: `Bearer ${token}`,
+          Accept: 'application/json',
+        },
+      });
+      const body = await parseApiResponse<any>(res);
+      if (res.ok && body?.success && Array.isArray(body.data)) {
+        setCommuneOptions(body.data);
+      }
+    } catch (_) {}
+  }, []);
 
   // Fetch list of unions from backend
   const fetchUnions = useCallback(async () => {
@@ -159,7 +194,8 @@ export const UnionManagementView: React.FC<UnionManagementViewProps> = ({ curren
 
   useEffect(() => {
     fetchUnions();
-  }, [fetchUnions]);
+    fetchCommunes();
+  }, [fetchUnions, fetchCommunes]);
 
   // Fetch detailed union with member drivers, owners, and documents
   const fetchUnionDetails = async (id: string) => {
@@ -460,6 +496,7 @@ export const UnionManagementView: React.FC<UnionManagementViewProps> = ({ curren
       const token = getStoredAuthToken();
       const inlineDocs = buildInlineDocuments();
 
+      const trimmedCommune = formCommuneId.trim();
       const payload: any = {
         name: formName.trim(),
         code: formCode.trim().toUpperCase(),
@@ -470,9 +507,10 @@ export const UnionManagementView: React.FC<UnionManagementViewProps> = ({ curren
         contactPhone: formPhone.trim() || null,
         contactEmail: formEmail.trim() || null,
         headquartersAddress: formAddress.trim() || null,
-        communeId: formCommuneId || null,
+        communeId: trimmedCommune && UUID_REGEX.test(trimmedCommune) ? trimmedCommune : null,
+        commune: trimmedCommune && !UUID_REGEX.test(trimmedCommune) ? trimmedCommune : undefined,
         logoUrl: formLogoUrl.trim() || null,
-        status: formStatus,
+        status: canManageUnions ? formStatus : 'EN_ATTENTE_VALIDATION',
         documents: inlineDocs.length > 0 ? inlineDocs : undefined,
       };
 
@@ -487,11 +525,16 @@ export const UnionManagementView: React.FC<UnionManagementViewProps> = ({ curren
 
       const body = await parseApiResponse<any>(res);
       if (!res.ok || !body?.success) {
-        throw new Error(body?.message || `Erreur lors de l'enregistrement (HTTP ${res.status}).`);
+        throw new Error(
+          formatUnionApiError(body, `Erreur lors de l'enregistrement (HTTP ${res.status}).`)
+        );
       }
 
+      const assignedStatus = body?.data?.status;
       setSuccessMessage(
-        `Le syndicat « ${body.data.code} — ${body.data.name} » a été enregistré avec succès avec sa gouvernance et ses pièces d'identité.`
+        assignedStatus === 'EN_ATTENTE_VALIDATION'
+          ? `Le syndicat « ${body.data.code} — ${body.data.name} » a été soumis pour validation (statut : ${assignedStatus}).`
+          : `Le syndicat « ${body.data.code} — ${body.data.name} » a été enregistré avec succès avec sa gouvernance et ses pièces d'identité.`
       );
       setIsRegisterModalOpen(false);
       resetFormState();
@@ -522,6 +565,7 @@ export const UnionManagementView: React.FC<UnionManagementViewProps> = ({ curren
       if (removeCniRecto) removeDocCategories.push('CNI_RECTO');
       if (removeCniVerso) removeDocCategories.push('CNI_VERSO');
 
+      const trimmedCommune = formCommuneId.trim();
       const payload: any = {
         name: formName.trim(),
         code: formCode.trim().toUpperCase(),
@@ -532,7 +576,8 @@ export const UnionManagementView: React.FC<UnionManagementViewProps> = ({ curren
         contactPhone: formPhone.trim() || null,
         contactEmail: formEmail.trim() || null,
         headquartersAddress: formAddress.trim() || null,
-        communeId: formCommuneId || null,
+        communeId: trimmedCommune && UUID_REGEX.test(trimmedCommune) ? trimmedCommune : null,
+        commune: trimmedCommune && !UUID_REGEX.test(trimmedCommune) ? trimmedCommune : undefined,
         logoUrl: formLogoUrl.trim() || null,
         status: formStatus,
         removePhoto: removePhoto || undefined,
@@ -551,7 +596,9 @@ export const UnionManagementView: React.FC<UnionManagementViewProps> = ({ curren
 
       const body = await parseApiResponse<any>(res);
       if (!res.ok || !body?.success) {
-        throw new Error(body?.message || `Erreur lors de la mise à jour (HTTP ${res.status}).`);
+        throw new Error(
+          formatUnionApiError(body, `Erreur lors de la mise à jour (HTTP ${res.status}).`)
+        );
       }
 
       setSuccessMessage(`Syndicat « ${body.data.code} » actualisé avec succès.`);
@@ -590,7 +637,9 @@ export const UnionManagementView: React.FC<UnionManagementViewProps> = ({ curren
 
       const body = await parseApiResponse<any>(res);
       if (!res.ok || !body?.success) {
-        throw new Error(body?.message || `Erreur lors de la mise à jour du statut (HTTP ${res.status}).`);
+        throw new Error(
+          formatUnionApiError(body, `Erreur lors de la mise à jour du statut (HTTP ${res.status}).`)
+        );
       }
 
       setSuccessMessage(`Statut du syndicat actualisé à « ${formStatus} » avec traçabilité d'audit.`);
@@ -696,7 +745,7 @@ export const UnionManagementView: React.FC<UnionManagementViewProps> = ({ curren
             <RefreshCw className={`w-4 h-4 ${isLoading ? 'animate-spin' : ''}`} />
           </button>
 
-          {canManageUnions && (
+          {canCreateUnions && (
             <button
               onClick={handleOpenRegister}
               className="inline-flex items-center space-x-1.5 px-3.5 py-2 text-xs font-semibold text-white bg-emerald-600 hover:bg-emerald-700 rounded-lg shadow-sm transition"
@@ -791,7 +840,7 @@ export const UnionManagementView: React.FC<UnionManagementViewProps> = ({ curren
                 ? "Aucune organisation professionnelle enregistrée pour l'instant."
                 : "Aucun résultat ne correspond aux filtres de recherche."}
             </p>
-            {canManageUnions && unions.length === 0 && (
+            {canCreateUnions && unions.length === 0 && (
               <button
                 onClick={handleOpenRegister}
                 className="mt-3 inline-flex items-center space-x-1.5 px-3 py-1.5 text-xs font-semibold text-white bg-emerald-600 hover:bg-emerald-700 rounded-lg shadow-sm transition"
@@ -1172,9 +1221,17 @@ export const UnionManagementView: React.FC<UnionManagementViewProps> = ({ curren
                       className="w-full px-3 py-2 bg-slate-50 dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-lg text-xs"
                     >
                       <option value="">National / Toutes les communes</option>
-                      {CONAKRY_COMMUNES.map((c) => (
-                        <option key={c} value={c}>{c}</option>
-                      ))}
+                      {communeOptions.length > 0
+                        ? communeOptions.map((c) => (
+                            <option key={c.id} value={c.id}>
+                              {c.name} ({c.code})
+                            </option>
+                          ))
+                        : CONAKRY_COMMUNES.map((c) => (
+                            <option key={c} value={c}>
+                              {c}
+                            </option>
+                          ))}
                     </select>
                   </div>
                 </div>
@@ -1184,7 +1241,7 @@ export const UnionManagementView: React.FC<UnionManagementViewProps> = ({ curren
               <div className="space-y-3 pt-2">
                 <div className="text-[11px] font-bold uppercase tracking-wider text-slate-500 border-b pb-1 flex items-center justify-between">
                   <span>2. Gouvernance & Représentant Légal</span>
-                  <span className="text-[10px] text-emerald-600 font-semibold lowercase">3 nouveaux champs requis</span>
+                  <span className="text-[10px] text-slate-500 font-semibold lowercase">champs optionnels</span>
                 </div>
 
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
@@ -1204,7 +1261,7 @@ export const UnionManagementView: React.FC<UnionManagementViewProps> = ({ curren
                   {/* FIELD A: FONCTION */}
                   <div className="space-y-1">
                     <label className="text-xs font-semibold text-slate-700 dark:text-slate-300 flex items-center justify-between">
-                      <span>Fonction au sein du syndicat *</span>
+                      <span>Fonction au sein du syndicat</span>
                       <Briefcase className="w-3.5 h-3.5 text-emerald-600" />
                     </label>
                     <select
@@ -1223,11 +1280,10 @@ export const UnionManagementView: React.FC<UnionManagementViewProps> = ({ curren
                 {formFonction === 'Autre' && (
                   <div className="space-y-1 p-2.5 bg-emerald-50/50 dark:bg-emerald-950/20 border border-emerald-200 dark:border-emerald-800 rounded-lg">
                     <label className="text-xs font-semibold text-emerald-900 dark:text-emerald-300">
-                      Précisez la fonction officielle du représentant
+                      Précisez la fonction officielle du représentant (optionnel)
                     </label>
                     <input
                       type="text"
-                      required
                       value={formCustomFonction}
                       onChange={(e) => setFormCustomFonction(e.target.value)}
                       placeholder="ex: Délégué syndical communal, Secrétaire aux conflits..."
@@ -1475,15 +1531,21 @@ export const UnionManagementView: React.FC<UnionManagementViewProps> = ({ curren
                     <label className="text-xs font-semibold text-slate-700 dark:text-slate-300">
                       Statut Initial
                     </label>
-                    <select
-                      value={formStatus}
-                      onChange={(e) => setFormStatus(e.target.value as UnionStatus)}
-                      className="w-full px-3 py-2 bg-slate-50 dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-lg text-xs"
-                    >
-                      <option value="ACTIF">ACTIF (Habilité immédiatement)</option>
-                      <option value="EN_ATTENTE_VALIDATION">EN_ATTENTE_VALIDATION (Vérification pièces)</option>
-                      <option value="SUSPENDU">SUSPENDU (Temporairement inactif)</option>
-                    </select>
+                    {canManageUnions ? (
+                      <select
+                        value={formStatus}
+                        onChange={(e) => setFormStatus(e.target.value as UnionStatus)}
+                        className="w-full px-3 py-2 bg-slate-50 dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-lg text-xs"
+                      >
+                        <option value="ACTIF">ACTIF (Habilité immédiatement)</option>
+                        <option value="EN_ATTENTE_VALIDATION">EN_ATTENTE_VALIDATION (Vérification pièces)</option>
+                        <option value="SUSPENDU">SUSPENDU (Temporairement inactif)</option>
+                      </select>
+                    ) : (
+                      <div className="w-full px-3 py-2 bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-800 rounded-lg text-xs text-amber-800 dark:text-amber-200 font-medium">
+                        EN_ATTENTE_VALIDATION (Validation hiérarchique requise)
+                      </div>
+                    )}
                   </div>
                 </div>
 
@@ -1609,7 +1671,7 @@ export const UnionManagementView: React.FC<UnionManagementViewProps> = ({ curren
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <div className="space-y-1">
                   <label className="text-xs font-semibold text-slate-700 dark:text-slate-300 flex items-center justify-between">
-                    <span>Fonction au sein du syndicat *</span>
+                    <span>Fonction au sein du syndicat</span>
                     <Briefcase className="w-3.5 h-3.5 text-emerald-600" />
                   </label>
                   <select
@@ -1640,11 +1702,10 @@ export const UnionManagementView: React.FC<UnionManagementViewProps> = ({ curren
               {formFonction === 'Autre' && (
                 <div className="space-y-1 p-2.5 bg-emerald-50/50 dark:bg-emerald-950/20 border border-emerald-200 dark:border-emerald-800 rounded-lg">
                   <label className="text-xs font-semibold text-emerald-900 dark:text-emerald-300">
-                    Précisez la fonction officielle
+                    Précisez la fonction officielle (optionnel)
                   </label>
                   <input
                     type="text"
-                    required
                     value={formCustomFonction}
                     onChange={(e) => setFormCustomFonction(e.target.value)}
                     className="w-full px-3 py-2 bg-white dark:bg-slate-900 border border-emerald-300 dark:border-emerald-700 rounded-lg text-xs"
@@ -1817,16 +1878,42 @@ export const UnionManagementView: React.FC<UnionManagementViewProps> = ({ curren
                 </div>
               </div>
 
-              <div className="space-y-1">
-                <label className="text-xs font-semibold text-slate-700 dark:text-slate-300">
-                  Adresse / Siège Social
-                </label>
-                <input
-                  type="text"
-                  value={formAddress}
-                  onChange={(e) => setFormAddress(e.target.value)}
-                  className="w-full px-3 py-2 bg-slate-50 dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-lg text-xs"
-                />
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div className="space-y-1">
+                  <label className="text-xs font-semibold text-slate-700 dark:text-slate-300">
+                    Commune de Rattachement (Optionnel)
+                  </label>
+                  <select
+                    value={formCommuneId}
+                    onChange={(e) => setFormCommuneId(e.target.value)}
+                    className="w-full px-3 py-2 bg-slate-50 dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-lg text-xs"
+                  >
+                    <option value="">National / Toutes les communes</option>
+                    {communeOptions.length > 0
+                      ? communeOptions.map((c) => (
+                          <option key={c.id} value={c.id}>
+                            {c.name} ({c.code})
+                          </option>
+                        ))
+                      : CONAKRY_COMMUNES.map((c) => (
+                          <option key={c} value={c}>
+                            {c}
+                          </option>
+                        ))}
+                  </select>
+                </div>
+
+                <div className="space-y-1">
+                  <label className="text-xs font-semibold text-slate-700 dark:text-slate-300">
+                    Adresse / Siège Social
+                  </label>
+                  <input
+                    type="text"
+                    value={formAddress}
+                    onChange={(e) => setFormAddress(e.target.value)}
+                    className="w-full px-3 py-2 bg-slate-50 dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-lg text-xs"
+                  />
+                </div>
               </div>
 
               <div className="pt-3 border-t border-slate-200 dark:border-slate-800 flex items-center justify-end space-x-2">

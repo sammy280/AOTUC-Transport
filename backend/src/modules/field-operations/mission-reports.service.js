@@ -546,7 +546,7 @@ export class MissionReportsService {
       });
 
       return report;
-    });
+    }, { maxWait: 10000, timeout: 25000 });
 
     if (isSubmit) {
       SocketService.emitNotification(

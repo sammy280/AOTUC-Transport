@@ -2,6 +2,38 @@ import prisma from '../../utils/prisma.js';
 import { AppError } from '../../middlewares/errorHandler.js';
 import logger from '../../utils/logger.js';
 import DocumentStorageService from '../../services/documentStorageService.js';
+import { PERMISSIONS, hasPermission } from '../../config/permissions.js';
+import { normalizeUnionPhone } from './union.schemas.js';
+
+const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+async function resolveUnionCommuneId(rawCommune) {
+  if (!rawCommune) return null;
+  const trimmed = String(rawCommune).trim();
+  if (!trimmed || trimmed.toUpperCase() === 'ALL') return null;
+  if (UUID_REGEX.test(trimmed)) {
+    const foundById = await prisma.commune.findUnique({
+      where: { id: trimmed },
+      select: { id: true },
+    });
+    return foundById ? foundById.id : null;
+  }
+
+  const upper = trimmed.toUpperCase();
+  const slugStripped = upper.replace(/^(COMM-|CM-)/, '');
+  const found = await prisma.commune.findFirst({
+    where: {
+      OR: [
+        { code: { equals: trimmed, mode: 'insensitive' } },
+        { code: { equals: slugStripped, mode: 'insensitive' } },
+        { name: { equals: trimmed, mode: 'insensitive' } },
+        { name: { equals: slugStripped, mode: 'insensitive' } },
+      ],
+    },
+    select: { id: true },
+  });
+  return found ? found.id : null;
+}
 
 function validateInlineDocuments(documents, actorUserId) {
   if (!Array.isArray(documents) || documents.length === 0) return;
@@ -50,6 +82,27 @@ export class UnionService {
     const trimmedName = data.name.trim();
     const trimmedCode = data.code.trim().toUpperCase();
     const trimmedRegNum = data.registrationNumber ? data.registrationNumber.trim() : null;
+    const clientMutationId = data.clientGeneratedId ? String(data.clientGeneratedId).trim() : null;
+
+    // 0. Idempotency check if clientGeneratedId / Idempotency-Key provided
+    if (clientMutationId && prisma.offlineSyncMutation) {
+      const existingMutation = await prisma.offlineSyncMutation.findUnique({
+        where: { clientMutationId },
+      });
+      if (existingMutation && (existingMutation.entityType === 'UNION' || existingMutation.entityType === 'TRANSPORT_UNION')) {
+        const existingRecord = await prisma.transportUnion.findUnique({
+          where: { id: existingMutation.serverRecordId },
+          include: {
+            commune: { select: { id: true, code: true, name: true } },
+            _count: { select: { members: true, owners: true, users: true } },
+            documents: true,
+          },
+        });
+        if (existingRecord) {
+          return existingRecord;
+        }
+      }
+    }
 
     // Validate documents if provided inline
     if (data.documents && Array.isArray(data.documents)) {
@@ -100,50 +153,77 @@ export class UnionService {
       }
     }
 
-    // 4. Validate commune if specified
-    if (data.communeId) {
-      const communeExists = await prisma.commune.findUnique({
-        where: { id: data.communeId },
-      });
-      if (!communeExists) {
+    // 4. Resolve and validate commune if specified (supports UUID or commune name/code)
+    const rawCommuneInput = data.communeId || data.commune || null;
+    let resolvedCommuneId = null;
+    if (rawCommuneInput && String(rawCommuneInput).trim() && String(rawCommuneInput).trim().toUpperCase() !== 'ALL') {
+      resolvedCommuneId = await resolveUnionCommuneId(rawCommuneInput);
+      if (!resolvedCommuneId) {
         throw new AppError('La commune de rattachement spécifiée est introuvable.', 404, 'COMMUNE_NOT_FOUND');
       }
     }
 
-    // 5. Create Union record
+    // 5. Approval guard: AGENT_TERRAIN submitting without UNIONS_MANAGE cannot self-activate to ACTIF
+    const canManageUnions = hasPermission(actorUser?.roles || [], PERMISSIONS.UNIONS_MANAGE);
+    const effectiveStatus = canManageUnions ? (data.status || 'ACTIF') : 'EN_ATTENTE_VALIDATION';
+
+    // 6. Create Union record atomically with idempotency tracking
     const hasGps = data.latitude !== undefined && data.latitude !== null && data.longitude !== undefined && data.longitude !== null;
-
     let initialPhotoUrl = data.photoUrl ? data.photoUrl.trim() : null;
+    const normalizedPhone = data.contactPhone ? normalizeUnionPhone(data.contactPhone) || data.contactPhone.trim() : null;
 
-    const union = await prisma.transportUnion.create({
-      data: {
-        name: trimmedName,
-        code: trimmedCode,
-        registrationNumber: trimmedRegNum,
-        presidentName: data.presidentName ? data.presidentName.trim() : null,
-        fonction: data.fonction ? data.fonction.trim() : null,
-        contactPhone: data.contactPhone ? data.contactPhone.trim() : null,
-        contactEmail: data.contactEmail ? data.contactEmail.trim().toLowerCase() : null,
-        headquartersAddress: data.headquartersAddress ? data.headquartersAddress.trim() : null,
-        communeId: data.communeId || null,
-        logoUrl: data.logoUrl ? data.logoUrl.trim() : null,
-        photoUrl: initialPhotoUrl,
-        cniNumber: data.cniNumber ? data.cniNumber.trim() : null,
-        latitude: hasGps ? Number(data.latitude) : null,
-        longitude: hasGps ? Number(data.longitude) : null,
-        gpsCapturedAt: hasGps ? new Date() : null,
-        registeredByUserId: actorUser.id,
-        status: data.status || 'ACTIF',
-      },
-      include: {
-        commune: { select: { id: true, code: true, name: true } },
-        _count: {
-          select: { members: true, owners: true, users: true },
+    const union = await prisma.$transaction(async (tx) => {
+      const created = await tx.transportUnion.create({
+        data: {
+          name: trimmedName,
+          code: trimmedCode,
+          registrationNumber: trimmedRegNum,
+          presidentName: data.presidentName ? data.presidentName.trim() : null,
+          fonction: data.fonction ? data.fonction.trim() : null,
+          contactPhone: normalizedPhone,
+          contactEmail: data.contactEmail ? data.contactEmail.trim().toLowerCase() : null,
+          headquartersAddress: data.headquartersAddress ? data.headquartersAddress.trim() : null,
+          communeId: resolvedCommuneId,
+          logoUrl: data.logoUrl ? data.logoUrl.trim() : null,
+          photoUrl: initialPhotoUrl,
+          cniNumber: data.cniNumber ? data.cniNumber.trim() : null,
+          latitude: hasGps ? Number(data.latitude) : null,
+          longitude: hasGps ? Number(data.longitude) : null,
+          gpsCapturedAt: hasGps ? new Date() : null,
+          registeredByUserId: actorUser.id,
+          status: effectiveStatus,
         },
-      },
+        include: {
+          commune: { select: { id: true, code: true, name: true } },
+          _count: {
+            select: { members: true, owners: true, users: true },
+          },
+        },
+      });
+
+      if (clientMutationId && tx.offlineSyncMutation) {
+        await tx.offlineSyncMutation.upsert({
+          where: { clientMutationId },
+          update: {
+            serverRecordId: created.id,
+            status: 'SUCCEEDED',
+            documentsSynced: !(Array.isArray(data.documents) && data.documents.length > 0),
+          },
+          create: {
+            clientMutationId,
+            agentUserId: actorUser.id,
+            entityType: 'UNION',
+            serverRecordId: created.id,
+            status: 'SUCCEEDED',
+            documentsSynced: !(Array.isArray(data.documents) && data.documents.length > 0),
+          },
+        });
+      }
+
+      return created;
     });
 
-    // 6. Save attached documents (Photo Portrait, CNI Recto/Verso)
+    // 7. Save attached documents (Photo Portrait, CNI Recto/Verso)
     let savedDocuments = [];
     if (data.documents && Array.isArray(data.documents) && data.documents.length > 0) {
       savedDocuments = await saveInlineDocuments(data.documents, {
@@ -151,7 +231,13 @@ export class UnionService {
         unionId: union.id,
       });
 
-      // If photoUrl was not explicitly provided but a portrait photo was uploaded, point to stream endpoint
+      if (clientMutationId && prisma.offlineSyncMutation) {
+        await prisma.offlineSyncMutation.updateMany({
+          where: { clientMutationId },
+          data: { documentsSynced: true },
+        });
+      }
+
       const portraitDoc = savedDocuments.find((d) => d.category === 'PHOTO_PORTRAIT');
       if (portraitDoc && !initialPhotoUrl) {
         const streamUrl = `/api/v1/documents/${portraitDoc.id}/stream`;
@@ -376,12 +462,16 @@ export class UnionService {
       }
     }
 
-    if (data.communeId) {
-      const communeExists = await prisma.commune.findUnique({
-        where: { id: data.communeId },
-      });
-      if (!communeExists) {
-        throw new AppError('La commune spécifiée est introuvable.', 404, 'COMMUNE_NOT_FOUND');
+    let resolvedUpdateCommuneId = undefined;
+    if (data.communeId !== undefined || data.commune !== undefined) {
+      const rawUpdCommune = data.communeId !== undefined ? data.communeId : data.commune;
+      if (rawUpdCommune === null || String(rawUpdCommune).trim() === '') {
+        resolvedUpdateCommuneId = null;
+      } else {
+        resolvedUpdateCommuneId = await resolveUnionCommuneId(rawUpdCommune);
+        if (!resolvedUpdateCommuneId) {
+          throw new AppError('La commune spécifiée est introuvable.', 404, 'COMMUNE_NOT_FOUND');
+        }
       }
     }
 
@@ -424,7 +514,7 @@ export class UnionService {
     if (data.contactPhone !== undefined) updatePayload.contactPhone = data.contactPhone ? data.contactPhone.trim() : null;
     if (data.contactEmail !== undefined) updatePayload.contactEmail = data.contactEmail ? data.contactEmail.trim().toLowerCase() : null;
     if (data.headquartersAddress !== undefined) updatePayload.headquartersAddress = data.headquartersAddress ? data.headquartersAddress.trim() : null;
-    if (data.communeId !== undefined) updatePayload.communeId = data.communeId || null;
+    if (resolvedUpdateCommuneId !== undefined) updatePayload.communeId = resolvedUpdateCommuneId;
     if (data.logoUrl !== undefined) updatePayload.logoUrl = data.logoUrl ? data.logoUrl.trim() : null;
     if (data.latitude !== undefined) updatePayload.latitude = data.latitude !== null ? Number(data.latitude) : null;
     if (data.longitude !== undefined) updatePayload.longitude = data.longitude !== null ? Number(data.longitude) : null;

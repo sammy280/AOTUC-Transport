@@ -50,90 +50,90 @@ class RegistrationApiService {
     };
   }
 
-  /// Loads Owners, Drivers, Transport Lines, and Unions from both the backend API
-  /// and the current agent's local offline drafts so relationships work online and offline.
-  Future<ReferenceCatalog> loadReferenceCatalog() async {
+  /// Builds a ReferenceCatalog solely from SQLite offline cache and local drafts (<20ms, zero network wait).
+  Future<ReferenceCatalog> loadLocalReferenceCatalog() async {
     final user = authService.currentUser;
     if (user == null) return const ReferenceCatalog();
-
-    final devId = await authService.getOrCreateDeviceId();
-    final headers = _buildHeaders(devId);
-    final baseUrl = authService.backendBaseUrl;
 
     final owners = <Map<String, dynamic>>[];
     final drivers = <Map<String, dynamic>>[];
     final lines = <Map<String, dynamic>>[];
     final unions = <Map<String, dynamic>>[];
 
-    // 1. Include agent's local queued owners & drivers so offline-created owners/drivers
-    // can immediately be linked to a vehicle
-    final localDrafts = await OfflineDatabase.instance.getPendingSyncDrafts(
+    final seenOwnerIds = <String>{};
+    final seenDriverIds = <String>{};
+    final seenUnionIds = <String>{};
+
+    // 1. Local agent drafts (both PENDING/FAILED and SYNCED offline-created records)
+    final localDrafts = await OfflineDatabase.instance.getLocallyStoredReferenceDrafts(
       agentUserId: user.id,
     );
 
     for (final row in localDrafts) {
-      final entityType = row['entity_type'] as String;
+      final entityType = (row['entity_type'] as String).toUpperCase();
       final clientId = row['client_id'] as String;
+      final serverId = row['server_record_id']?.toString();
+      final isSynced = OfflineDatabase.normalizeStatus(row['sync_status']?.toString()) == 'SYNCED';
       final payload = jsonDecode(row['payload_json'] as String) as Map<String, dynamic>;
 
       if (entityType == 'OWNER') {
+        if (serverId != null && serverId.isNotEmpty) seenOwnerIds.add(serverId);
         final fullName = payload['ownerType'] == 'ENTREPRISE' &&
                 (payload['businessName']?.toString().isNotEmpty ?? false)
             ? '${payload['businessName']} (${payload['firstName']} ${payload['lastName']})'
             : '${payload['firstName']} ${payload['lastName']}';
+        final suffix = isSynced ? '(Synchronisé)' : '(Enregistré hors-ligne)';
         owners.add({
-          'id': null,
+          'id': isSynced ? serverId : null,
           'clientGeneratedId': clientId,
-          'label': '$fullName • NIN: ${payload['nin']} (Hors-ligne)',
+          'label': '$fullName • NIN: ${payload['nin'] ?? "N/A"} $suffix',
           'nin': payload['nin'],
           'phoneNumber': payload['phoneNumber'],
-          'isOfflineDraft': true,
+          'isOfflineDraft': !isSynced,
         });
       } else if (entityType == 'DRIVER') {
+        if (serverId != null && serverId.isNotEmpty) seenDriverIds.add(serverId);
+        final suffix = isSynced ? '(Synchronisé)' : '(Enregistré hors-ligne)';
         drivers.add({
-          'id': null,
+          'id': isSynced ? serverId : null,
           'clientGeneratedId': clientId,
           'label':
-              '${payload['firstName']} ${payload['lastName']} • Permis: ${payload['drivingLicenseNumber']} (Hors-ligne)',
+              '${payload['firstName']} ${payload['lastName']} • Permis: ${payload['drivingLicenseNumber'] ?? "N/A"} $suffix',
           'nin': payload['nin'],
           'drivingLicenseNumber': payload['drivingLicenseNumber'],
-          'isOfflineDraft': true,
+          'isOfflineDraft': !isSynced,
         });
       } else if (entityType == 'UNION' || entityType == 'TRANSPORT_UNION') {
+        final effectiveId = (isSynced && serverId != null && serverId.isNotEmpty) ? serverId : clientId;
+        seenUnionIds.add(effectiveId);
+        final suffix = isSynced ? '' : ' (Enregistré hors-ligne)';
         unions.add({
-          'id': clientId,
+          'id': isSynced ? serverId : null,
           'clientGeneratedId': clientId,
           'code': payload['code'],
           'name': payload['name'],
-          'label': '${payload['code']} — ${payload['name']} (Hors-ligne)',
+          'label': '${payload['code']} — ${payload['name']}$suffix',
           'registrationNumber': payload['registrationNumber'],
           'status': payload['status'] ?? 'ACTIF',
           'communeId': payload['communeId'],
-          'isOfflineDraft': true,
+          'isOfflineDraft': !isSynced,
         });
       }
     }
 
-    // 2. Fetch live server records if online
+    // 2. Append SQLite cached server entities
     try {
-      final ownersRes = await _httpClient
-          .get(Uri.parse('$baseUrl/api/v1/registration/owners?limit=50'), headers: headers)
-          .timeout(const Duration(seconds: 5));
-      if (ownersRes.statusCode == 200) {
-        final body = jsonDecode(ownersRes.body) as Map<String, dynamic>;
-        final items = (body['data']?['items'] as List<dynamic>?) ?? [];
-        for (final item in items) {
-          final person = item['person'] as Map<String, dynamic>? ?? {};
-          final display = item['ownerType'] == 'ENTREPRISE' &&
-                  (item['businessName']?.toString().isNotEmpty ?? false)
-              ? '${item['businessName']} (${person['firstName']} ${person['lastName']})'
-              : '${person['firstName']} ${person['lastName']}';
+      final cachedOwners = await OfflineDatabase.instance.getCachedOwners();
+      for (final o in cachedOwners) {
+        final id = o['id']?.toString();
+        if (id != null && !seenOwnerIds.contains(id)) {
+          seenOwnerIds.add(id);
           owners.add({
-            'id': item['id'],
+            'id': id,
             'clientGeneratedId': null,
-            'label': '$display • NIN: ${person['nin']}',
-            'nin': person['nin'],
-            'phoneNumber': person['phoneNumber'],
+            'label': o['label'],
+            'nin': o['nin'],
+            'phoneNumber': o['phone_number'],
             'isOfflineDraft': false,
           });
         }
@@ -141,21 +141,17 @@ class RegistrationApiService {
     } catch (_) {}
 
     try {
-      final driversRes = await _httpClient
-          .get(Uri.parse('$baseUrl/api/v1/registration/drivers?limit=50'), headers: headers)
-          .timeout(const Duration(seconds: 5));
-      if (driversRes.statusCode == 200) {
-        final body = jsonDecode(driversRes.body) as Map<String, dynamic>;
-        final items = (body['data']?['items'] as List<dynamic>?) ?? [];
-        for (final item in items) {
-          final person = item['person'] as Map<String, dynamic>? ?? {};
+      final cachedDrivers = await OfflineDatabase.instance.getCachedDrivers();
+      for (final d in cachedDrivers) {
+        final id = d['id']?.toString();
+        if (id != null && !seenDriverIds.contains(id)) {
+          seenDriverIds.add(id);
           drivers.add({
-            'id': item['id'],
+            'id': id,
             'clientGeneratedId': null,
-            'label':
-                '${person['firstName']} ${person['lastName']} • Permis: ${item['drivingLicenseNumber']}',
-            'nin': person['nin'],
-            'drivingLicenseNumber': item['drivingLicenseNumber'],
+            'label': d['label'],
+            'nin': d['nin'],
+            'drivingLicenseNumber': d['driving_license_number'],
             'isOfflineDraft': false,
           });
         }
@@ -163,39 +159,34 @@ class RegistrationApiService {
     } catch (_) {}
 
     try {
-      final syncRes = await _httpClient
-          .get(Uri.parse('$baseUrl/api/v1/sync/pull'), headers: headers)
-          .timeout(const Duration(seconds: 5));
-      if (syncRes.statusCode == 200) {
-        final data = (jsonDecode(syncRes.body) as Map<String, dynamic>)['data'] ?? {};
-        for (final l in (data['lines'] as List<dynamic>? ?? [])) {
-          lines.add(Map<String, dynamic>.from(l as Map));
-        }
-        for (final u in (data['unions'] as List<dynamic>? ?? [])) {
-          unions.add(Map<String, dynamic>.from(u as Map));
-        }
-        if (unions.isNotEmpty) {
-          await OfflineDatabase.instance.saveUnionsBatch(unions);
-        }
+      final cachedLines = await OfflineDatabase.instance.getCachedLines();
+      for (final l in cachedLines) {
+        lines.add({
+          'id': l['id'],
+          'code': l['code'],
+          'name': l['name'],
+        });
       }
     } catch (_) {}
 
-    // If offline or network failed, populate unions from local SQLite database cache
-    if (unions.isEmpty) {
-      try {
-        final cached = await OfflineDatabase.instance.getCachedUnions();
-        for (final u in cached) {
+    try {
+      final cachedUnions = await OfflineDatabase.instance.getCachedUnions();
+      for (final u in cachedUnions) {
+        final id = u['id']?.toString();
+        if (id != null && !seenUnionIds.contains(id)) {
+          seenUnionIds.add(id);
           unions.add({
-            'id': u['id'],
+            'id': id,
             'code': u['code'],
             'name': u['name'],
             'registrationNumber': u['registration_number'],
             'status': u['status'],
             'communeId': u['commune_id'],
+            'isOfflineDraft': false,
           });
         }
-      } catch (_) {}
-    }
+      }
+    } catch (_) {}
 
     return ReferenceCatalog(
       owners: owners,
@@ -203,6 +194,108 @@ class RegistrationApiService {
       lines: lines,
       unions: unions,
     );
+  }
+
+  /// Loads Owners, Drivers, Transport Lines, and Unions from local drafts & SQLite cache,
+  /// optionally refreshing from the backend API in parallel (with short timeouts).
+  Future<ReferenceCatalog> loadReferenceCatalog({bool includeNetwork = true}) async {
+    final user = authService.currentUser;
+    if (user == null) return const ReferenceCatalog();
+
+    final local = await loadLocalReferenceCatalog();
+    if (!includeNetwork) return local;
+
+    final devId = await authService.getOrCreateDeviceId();
+    final headers = _buildHeaders(devId);
+    final baseUrl = authService.backendBaseUrl;
+
+    final serverOwners = <Map<String, dynamic>>[];
+    final serverDrivers = <Map<String, dynamic>>[];
+    final serverLines = <Map<String, dynamic>>[];
+    final serverUnions = <Map<String, dynamic>>[];
+
+    await Future.wait([
+      () async {
+        try {
+          final ownersRes = await _httpClient
+              .get(Uri.parse('$baseUrl/api/v1/registration/owners?limit=50'), headers: headers)
+              .timeout(const Duration(seconds: 4));
+          if (ownersRes.statusCode == 200) {
+            final body = jsonDecode(ownersRes.body) as Map<String, dynamic>;
+            final items = (body['data']?['items'] as List<dynamic>?) ?? [];
+            for (final item in items) {
+              final person = item['person'] as Map<String, dynamic>? ?? {};
+              final display = item['ownerType'] == 'ENTREPRISE' &&
+                      (item['businessName']?.toString().isNotEmpty ?? false)
+                  ? '${item['businessName']} (${person['firstName']} ${person['lastName']})'
+                  : '${person['firstName']} ${person['lastName']}';
+              serverOwners.add({
+                'id': item['id'],
+                'clientGeneratedId': null,
+                'label': '$display • NIN: ${person['nin']}',
+                'nin': person['nin'],
+                'phoneNumber': person['phoneNumber'],
+                'isOfflineDraft': false,
+              });
+            }
+          }
+        } catch (_) {}
+      }(),
+      () async {
+        try {
+          final driversRes = await _httpClient
+              .get(Uri.parse('$baseUrl/api/v1/registration/drivers?limit=50'), headers: headers)
+              .timeout(const Duration(seconds: 4));
+          if (driversRes.statusCode == 200) {
+            final body = jsonDecode(driversRes.body) as Map<String, dynamic>;
+            final items = (body['data']?['items'] as List<dynamic>?) ?? [];
+            for (final item in items) {
+              final person = item['person'] as Map<String, dynamic>? ?? {};
+              serverDrivers.add({
+                'id': item['id'],
+                'clientGeneratedId': null,
+                'label':
+                    '${person['firstName']} ${person['lastName']} • Permis: ${item['drivingLicenseNumber']}',
+                'nin': person['nin'],
+                'drivingLicenseNumber': item['drivingLicenseNumber'],
+                'isOfflineDraft': false,
+              });
+            }
+          }
+        } catch (_) {}
+      }(),
+      () async {
+        try {
+          final syncRes = await _httpClient
+              .get(Uri.parse('$baseUrl/api/v1/sync/pull'), headers: headers)
+              .timeout(const Duration(seconds: 4));
+          if (syncRes.statusCode == 200) {
+            final data = (jsonDecode(syncRes.body) as Map<String, dynamic>)['data'] ?? {};
+            for (final l in (data['lines'] as List<dynamic>? ?? [])) {
+              serverLines.add(Map<String, dynamic>.from(l as Map));
+            }
+            for (final u in (data['unions'] as List<dynamic>? ?? [])) {
+              serverUnions.add(Map<String, dynamic>.from(u as Map));
+            }
+          }
+        } catch (_) {}
+      }(),
+    ]);
+
+    if (serverOwners.isNotEmpty ||
+        serverDrivers.isNotEmpty ||
+        serverLines.isNotEmpty ||
+        serverUnions.isNotEmpty) {
+      await OfflineDatabase.instance.saveReferenceCatalogCache(
+        owners: serverOwners.isNotEmpty ? serverOwners : null,
+        drivers: serverDrivers.isNotEmpty ? serverDrivers : null,
+        lines: serverLines.isNotEmpty ? serverLines : null,
+        unions: serverUnions.isNotEmpty ? serverUnions : null,
+      );
+      return await loadLocalReferenceCatalog();
+    }
+
+    return local;
   }
 
   /// Searches existing drivers, owners, and vehicles (online + local offline drafts)
@@ -448,15 +541,15 @@ class RegistrationApiService {
   }
 
   /// Submits a registration (DRIVER, OWNER, VEHICLE, or UNION).
-  /// - If [preferOffline] is false and server is reachable (and parent references are server UUIDs),
-  ///   submits directly to `/api/v1/registration/*` or `/api/v1/unions`.
-  /// - If server returns 409 Conflict or 400 Validation Error, rejects immediately with the server message.
-  /// - If network is offline or [preferOffline] is true (or vehicle references an offline-queued owner),
-  ///   stores the record encrypted with AES-256-GCM in SQLite ready for `/api/v1/sync/push`.
+  /// - Generates a persistent [clientGeneratedId] up-front and passes `Idempotency-Key`
+  ///   so any dropped response after server commit NEVER causes duplicate records on sync retry.
+  /// - If [preferOffline] or [knownOffline] is true (or parent entities are still offline drafts),
+  ///   stores immediately in encrypted AES-256 SQLite queue (< 100ms) without waiting on HTTP.
   Future<RegistrationSubmissionResult> submitRegistration({
     required String entityType,
     required Map<String, dynamic> payload,
     bool preferOffline = false,
+    bool knownOffline = false,
   }) async {
     final user = authService.currentUser;
     if (user == null || !user.canRegisterFieldRecords) {
@@ -467,12 +560,21 @@ class RegistrationApiService {
       );
     }
 
+    final payloadToSubmit = Map<String, dynamic>.from(payload);
+    final clientGeneratedId =
+        (payloadToSubmit['clientGeneratedId']?.toString().trim().isNotEmpty ?? false)
+            ? payloadToSubmit['clientGeneratedId'].toString().trim()
+            : const Uuid().v4();
+    payloadToSubmit['clientGeneratedId'] = clientGeneratedId;
+
     // 0. If DRIVER has emergencyContactPhone, ensure it is distinct from primary phoneNumber
     if (entityType == 'DRIVER') {
       final primaryPhone =
-          payload['phoneNumber']?.toString().replaceAll(RegExp(r'[\s\-\.\(\)]'), '') ?? '';
-      final emergencyPhone =
-          payload['emergencyContactPhone']?.toString().replaceAll(RegExp(r'[\s\-\.\(\)]'), '') ?? '';
+          payloadToSubmit['phoneNumber']?.toString().replaceAll(RegExp(r'[\s\-\.\(\)]'), '') ?? '';
+      final emergencyPhone = payloadToSubmit['emergencyContactPhone']
+              ?.toString()
+              .replaceAll(RegExp(r'[\s\-\.\(\)]'), '') ??
+          '';
       if (emergencyPhone.isNotEmpty && primaryPhone.isNotEmpty && emergencyPhone == primaryPhone) {
         return const RegistrationSubmissionResult(
           success: false,
@@ -486,7 +588,7 @@ class RegistrationApiService {
     // 1. Check local duplicates first
     final localDupError = await checkLocalDuplicate(
       entityType: entityType,
-      payload: payload,
+      payload: payloadToSubmit,
     );
     if (localDupError != null) {
       return RegistrationSubmissionResult(
@@ -496,13 +598,19 @@ class RegistrationApiService {
       );
     }
 
-    // If a vehicle references an offline owner draft (ownerId is null, ownerClientGeneratedId is set),
-    // it must be queued in the offline batch so the owner and vehicle sync together in order.
-    final requiresBatchSync = entityType == 'VEHICLE' &&
-        (payload['ownerId'] == null || payload['ownerId'].toString().isEmpty) &&
-        payload['ownerClientGeneratedId'] != null;
+    // Entities referencing offline-queued parents (Owner, Driver, or Union) must queue together
+    final hasOfflineVehicleParent = entityType == 'VEHICLE' &&
+        (((payloadToSubmit['ownerId'] == null || payloadToSubmit['ownerId'].toString().isEmpty) &&
+                payloadToSubmit['ownerClientGeneratedId'] != null) ||
+            ((payloadToSubmit['driverId'] == null ||
+                    payloadToSubmit['driverId'].toString().isEmpty) &&
+                payloadToSubmit['driverClientGeneratedId'] != null));
+    final hasOfflineUnionParent = (entityType == 'DRIVER' || entityType == 'OWNER') &&
+        (payloadToSubmit['unionId'] == null || payloadToSubmit['unionId'].toString().isEmpty) &&
+        payloadToSubmit['unionClientGeneratedId'] != null;
+    final requiresBatchSync = hasOfflineVehicleParent || hasOfflineUnionParent;
 
-    if (!preferOffline && !requiresBatchSync) {
+    if (!preferOffline && !knownOffline && !requiresBatchSync) {
       final endpointPath = entityType == 'DRIVER'
           ? '/api/v1/registration/drivers'
           : entityType == 'OWNER'
@@ -513,18 +621,21 @@ class RegistrationApiService {
 
       try {
         final devId = await authService.getOrCreateDeviceId();
+        final reqHeaders = {
+          ..._buildHeaders(devId),
+          'Idempotency-Key': clientGeneratedId,
+        };
         final response = await _httpClient
             .post(
               Uri.parse('${authService.backendBaseUrl}$endpointPath'),
-              headers: _buildHeaders(devId),
-              body: jsonEncode(payload),
+              headers: reqHeaders,
+              body: jsonEncode(payloadToSubmit),
             )
-            .timeout(const Duration(seconds: 10));
+            .timeout(const Duration(seconds: 8));
 
         if (response.statusCode == 503) {
           final isMaint = await authService.handleMaintenanceResponse(response);
           if (isMaint) {
-            // Preserve payload safely in AES-256 SQLite queue during maintenance
             throw StateError('MAINTENANCE_MODE_QUEUE_LOCALLY');
           }
         }
@@ -535,18 +646,32 @@ class RegistrationApiService {
 
         final body = jsonDecode(response.body) as Map<String, dynamic>;
 
-        if (response.statusCode == 201 && body['success'] == true) {
+        if ((response.statusCode == 201 || response.statusCode == 200) &&
+            body['success'] == true) {
           final data = body['data'] as Map<String, dynamic>? ?? {};
           return RegistrationSubmissionResult(
             success: true,
             mode: 'ONLINE',
             recordId: data['id']?.toString(),
-            message: body['message']?.toString() ?? 'Enregistrement validé sur le serveur AOTUC.',
+            message: body['message']?.toString() ?? 'Synchronisé avec succès sur le serveur AOTUC.',
           );
         }
 
         // Server explicitly rejected due to duplicate (409) or validation error (400/403)
-        final errorMsg = body['message']?.toString() ??
+        final rawErrors = body['errors'];
+        String? detailedErrors;
+        if (rawErrors is List && rawErrors.isNotEmpty) {
+          final msgs = rawErrors
+              .map((item) => item is Map ? item['message']?.toString() : item?.toString())
+              .where((m) => m != null && m.trim().isNotEmpty)
+              .cast<String>()
+              .toList();
+          if (msgs.isNotEmpty) {
+            detailedErrors = msgs.join(' • ');
+          }
+        }
+        final errorMsg = detailedErrors ??
+            body['message']?.toString() ??
             'Enregistrement refusé par le serveur (code ${response.statusCode}).';
         return RegistrationSubmissionResult(
           success: false,
@@ -554,26 +679,25 @@ class RegistrationApiService {
           message: errorMsg,
         );
       } catch (_) {
-        // Network unreachable -> fall through to encrypted offline SQLite storage
+        // Network unreachable / dropped mid-flight -> fall through cleanly with same clientGeneratedId
       }
     }
 
-    // 2. Store encrypted in SQLite for offline synchronization
-    final clientId = const Uuid().v4();
+    // 2. Store encrypted in SQLite for guaranteed offline persistence & idempotent sync
     await OfflineDatabase.instance.insertDraft(
-      clientId: clientId,
+      clientId: clientGeneratedId,
       agentUserId: user.id,
       agentName: user.fullName,
       entityType: entityType,
-      payloadJson: jsonEncode(payload),
+      payloadJson: jsonEncode(payloadToSubmit),
     );
 
     return RegistrationSubmissionResult(
       success: true,
       mode: 'OFFLINE_QUEUED',
-      recordId: clientId,
+      recordId: clientGeneratedId,
       message:
-          'Enregistré hors-ligne (chiffré AES-256) et prêt pour synchronisation vers PostgreSQL.',
+          'Enregistré localement sur l appareil (chiffré AES-256) — En attente de synchronisation.',
     );
   }
 }

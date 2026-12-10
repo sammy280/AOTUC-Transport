@@ -25,6 +25,10 @@ export class RegistrationController {
   static async registerDriver(req, res, next) {
     try {
       const validatedData = registerDriverSchema.parse(req.body);
+      const idemHeader = req.headers['idempotency-key'];
+      if (!validatedData.clientGeneratedId && typeof idemHeader === 'string' && /^[0-9a-f-]{36}$/i.test(idemHeader.trim())) {
+        validatedData.clientGeneratedId = idemHeader.trim();
+      }
       const driver = await RegistrationService.registerDriver(validatedData, req.user);
 
       return res.status(201).json({
@@ -40,6 +44,10 @@ export class RegistrationController {
   static async registerOwner(req, res, next) {
     try {
       const validatedData = registerOwnerSchema.parse(req.body);
+      const idemHeader = req.headers['idempotency-key'];
+      if (!validatedData.clientGeneratedId && typeof idemHeader === 'string' && /^[0-9a-f-]{36}$/i.test(idemHeader.trim())) {
+        validatedData.clientGeneratedId = idemHeader.trim();
+      }
       const owner = await RegistrationService.registerOwner(validatedData, req.user);
 
       return res.status(201).json({
@@ -55,6 +63,10 @@ export class RegistrationController {
   static async registerVehicle(req, res, next) {
     try {
       const validatedData = registerVehicleSchema.parse(req.body);
+      const idemHeader = req.headers['idempotency-key'];
+      if (!validatedData.clientGeneratedId && typeof idemHeader === 'string' && /^[0-9a-f-]{36}$/i.test(idemHeader.trim())) {
+        validatedData.clientGeneratedId = idemHeader.trim();
+      }
       const vehicle = await RegistrationService.registerVehicle(validatedData, req.user);
 
       return res.status(201).json({

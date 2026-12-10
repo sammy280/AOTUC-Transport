@@ -42,15 +42,48 @@ class SyncManager extends ChangeNotifier {
 
   // Mutex / In-flight lock to prevent simultaneous duplicate synchronization
   static final Map<String, Future<SyncBatchSummary>> _activeSyncByAgent = {};
+  static final Map<String, SyncManager> _sharedByAgent = {};
+
+  static SyncManager sharedFor(AuthService authService) {
+    final user = authService.currentUser;
+    final agentId = user?.id ?? '_anon';
+    final token = authService.accessToken ?? '';
+    final existing = _sharedByAgent[agentId];
+    if (existing != null &&
+        existing.backendBaseUrl == authService.backendBaseUrl &&
+        existing.authToken == token) {
+      return existing;
+    }
+    existing?.dispose();
+    final created = SyncManager(
+      backendBaseUrl: authService.backendBaseUrl,
+      authToken: token,
+      agentUserId: agentId,
+      deviceId: authService.deviceId,
+      httpClient: authService.httpClient,
+      authService: authService,
+    );
+    _sharedByAgent[agentId] = created;
+    return created;
+  }
+
+  static void clearSharedInstances() {
+    for (final m in _sharedByAgent.values) {
+      m.dispose();
+    }
+    _sharedByAgent.clear();
+  }
 
   bool _isSyncing = false;
-  bool _isOnline = true;
+  bool _isOnline = false;
+  bool _hasVerifiedConnectivity = false;
   int _totalInBatch = 0;
   int _processedInBatch = 0;
   String? _lastSyncedAt;
   String? _lastSummaryMessage;
   bool _lastSyncHadError = false;
   int _httpPushCallCount = 0;
+  Timer? _autoSyncTimer;
 
   SyncManager({
     required this.backendBaseUrl,
@@ -59,16 +92,45 @@ class SyncManager extends ChangeNotifier {
     this.deviceId,
     http.Client? httpClient,
     this.authService,
-  }) : _httpClient = httpClient ?? http.Client();
+    bool initialIsOnline = false,
+  })  : _httpClient = httpClient ?? http.Client(),
+        _isOnline = initialIsOnline;
 
   bool get isSyncing => _isSyncing || _activeSyncByAgent.containsKey(agentUserId);
   bool get isOnline => _isOnline;
+  bool get hasVerifiedConnectivity => _hasVerifiedConnectivity;
   int get totalInBatch => _totalInBatch;
   int get processedInBatch => _processedInBatch;
   String? get lastSyncedAt => _lastSyncedAt;
   String? get lastSummaryMessage => _lastSummaryMessage;
   bool get lastSyncHadError => _lastSyncHadError;
   int get httpPushCallCount => _httpPushCallCount;
+
+  static int computeBackoffDelaySeconds(int attemptCount) {
+    return OfflineDatabase.computeBackoffSeconds(attemptCount);
+  }
+
+  /// Starts periodic connectivity probing and automatic synchronization when connection returns.
+  void startBackgroundMonitor(
+    String syncDeviceId, {
+    Duration interval = const Duration(seconds: 20),
+  }) {
+    _autoSyncTimer?.cancel();
+    _autoSyncTimer = Timer.periodic(interval, (_) {
+      checkConnectivityAndAutoSync(syncDeviceId);
+    });
+  }
+
+  void stopBackgroundMonitor() {
+    _autoSyncTimer?.cancel();
+    _autoSyncTimer = null;
+  }
+
+  @override
+  void dispose() {
+    stopBackgroundMonitor();
+    super.dispose();
+  }
 
   /// Loads persisted sync metadata and recovers any records interrupted during a previous crash.
   Future<void> initialize() async {
@@ -81,34 +143,81 @@ class SyncManager extends ChangeNotifier {
     notifyListeners();
   }
 
-  /// Probes server connectivity and automatically synchronizes pending records when online.
+  /// Probes server connectivity and automatically synchronizes pending/due-retry records when online.
   Future<bool> checkConnectivityAndAutoSync(String syncDeviceId) async {
-    final wasOffline = !_isOnline;
+    final wasOfflineOrUnverified = !_isOnline || !_hasVerifiedConnectivity;
     try {
       final uri = Uri.parse('$backendBaseUrl/api/v1/health');
       final response = await _httpClient
           .get(
             uri,
             headers: {
-              'Authorization': 'Bearer $authToken',
+              if (authToken.isNotEmpty) 'Authorization': 'Bearer $authToken',
               'X-Device-Id': syncDeviceId,
             },
           )
-          .timeout(const Duration(seconds: 5));
+          .timeout(const Duration(seconds: 4));
 
       _isOnline = response.statusCode >= 200 && response.statusCode < 500;
+      _hasVerifiedConnectivity = true;
     } catch (_) {
       _isOnline = false;
+      _hasVerifiedConnectivity = true;
     }
     notifyListeners();
 
-    if (_isOnline && wasOffline) {
-      await onConnectivityChanged(
-        isConnected: true,
-        syncDeviceId: syncDeviceId,
-      );
+    if (_isOnline) {
+      if (wasOfflineOrUnverified) {
+        await onConnectivityChanged(
+          isConnected: true,
+          syncDeviceId: syncDeviceId,
+        );
+      } else {
+        // Also retry any due-backoff drafts when already online
+        final pendingOrDue = await _hasPendingOrDueRetries();
+        if (pendingOrDue && !isSyncing) {
+          await synchronizePendingDrafts(
+            syncDeviceId,
+            trigger: 'AUTO_BACKOFF_RETRY',
+          );
+        }
+      }
     }
     return _isOnline;
+  }
+
+  Future<bool> _hasPendingOrDueRetries() async {
+    final meta = await OfflineDatabase.instance.getDraftsMetadataForAgent(
+      agentUserId: agentUserId,
+    );
+    final now = DateTime.now();
+    for (final row in meta) {
+      final status = OfflineDatabase.normalizeStatus(row['sync_status']?.toString());
+      if (status == 'PENDING') return true;
+      if (status == 'FAILED' && _isRetryableErrorCode(row['error_code']?.toString())) {
+        final nextRetryRaw = row['next_retry_at']?.toString();
+        final nextRetry = nextRetryRaw != null ? DateTime.tryParse(nextRetryRaw) : null;
+        if (nextRetry == null || !nextRetry.isAfter(now)) {
+          return true;
+        }
+      }
+    }
+    return false;
+  }
+
+  static bool _isRetryableErrorCode(String? errorCode) {
+    if (errorCode == null || errorCode.isEmpty) return true;
+    const nonAutoRetryCodes = {
+      'DOCUMENT_INTEGRITY_MISMATCH',
+      'SYNC_CONFLICT',
+      'HTTP_400',
+      'HTTP_401',
+      'HTTP_403',
+      'HTTP_404',
+      'HTTP_409',
+      'HTTP_422',
+    };
+    return !nonAutoRetryCodes.contains(errorCode.toUpperCase());
   }
 
   /// Called when network connectivity state changes.
@@ -119,6 +228,7 @@ class SyncManager extends ChangeNotifier {
     required String syncDeviceId,
   }) async {
     _isOnline = isConnected;
+    _hasVerifiedConnectivity = true;
     notifyListeners();
 
     if (!isConnected) return null;
@@ -393,19 +503,40 @@ class SyncManager extends ChangeNotifier {
         agentUserId: agentUserId,
       );
 
-      // If triggered by reconnection (or manual sync), re-queue drafts that failed purely due to a dropped connection
-      if (trigger == 'AUTO_RECONNECT' || trigger == 'MANUAL') {
-        final allDrafts = await OfflineDatabase.instance.getAllDraftsForAgent(
+      // 2. Retry eligible FAILED drafts:
+      // - MANUAL / BATCH_RETRY: reset all retryable FAILED drafts immediately
+      // - AUTO_RECONNECT / AUTO_BACKOFF_RETRY: reset retryable FAILED drafts whose backoff delay has elapsed
+      final now = DateTime.now();
+      final isAutoTrigger =
+          trigger == 'AUTO_RECONNECT' || trigger == 'AUTO_BACKOFF_RETRY';
+      if (trigger == 'AUTO_RECONNECT' ||
+          trigger == 'AUTO_BACKOFF_RETRY' ||
+          trigger == 'MANUAL' ||
+          trigger == 'BATCH_RETRY') {
+        final metaRows = await OfflineDatabase.instance.getDraftsMetadataForAgent(
           agentUserId: agentUserId,
         );
-        for (final row in allDrafts) {
-          if (row['sync_status'] == 'FAILED' &&
-              row['error_code'] == 'NETWORK_INTERRUPTED') {
-            await OfflineDatabase.instance.resetDraftForRetry(
-              clientId: row['client_id'] as String,
-              agentUserId: agentUserId,
-            );
+        for (final row in metaRows) {
+          if (row['sync_status'] != 'FAILED') continue;
+          final errCode = row['error_code']?.toString();
+          final retryable = isAutoTrigger
+              ? _isRetryableErrorCode(errCode)
+              : errCode == 'NETWORK_INTERRUPTED' || _isRetryableErrorCode(errCode);
+          if (!retryable) continue;
+
+          if (isAutoTrigger && errCode != 'NETWORK_INTERRUPTED') {
+            final nextRetryRaw = row['next_retry_at']?.toString();
+            final nextRetry =
+                nextRetryRaw != null ? DateTime.tryParse(nextRetryRaw) : null;
+            if (nextRetry != null && nextRetry.isAfter(now)) {
+              continue; // Respect exponential backoff
+            }
           }
+
+          await OfflineDatabase.instance.resetDraftForRetry(
+            clientId: row['client_id'] as String,
+            agentUserId: agentUserId,
+          );
         }
       }
 
@@ -438,10 +569,10 @@ class SyncManager extends ChangeNotifier {
       _totalInBatch = pending.length;
       notifyListeners();
 
-      final validItemsToPush = <Map<String, dynamic>>[];
+      final validRows = <Map<String, dynamic>>[];
       int localIntegrityFailures = 0;
 
-      // Validate document integrity and transition valid items to SYNCING
+      // Validate document integrity first (no HTTP push for locally corrupted attachments)
       for (final row in pending) {
         final clientId = row['client_id'] as String;
         final entityType = (row['entity_type'] as String).toUpperCase();
@@ -457,6 +588,7 @@ class SyncManager extends ChangeNotifier {
             clientId: clientId,
             errorCode: 'DOCUMENT_INTEGRITY_MISMATCH',
             message: integrityError,
+            scheduleBackoff: false,
           );
           localIntegrityFailures++;
           _processedInBatch++;
@@ -464,22 +596,15 @@ class SyncManager extends ChangeNotifier {
           continue;
         }
 
-        final preparedPayload = await _preparePayloadWithResolvedRelationships(
-          entityType,
-          rawPayload,
-        );
-
-        await OfflineDatabase.instance.markDraftSyncing(clientId);
-
-        validItemsToPush.add({
+        validRows.add({
           'clientGeneratedId': clientId,
           'entityType': entityType,
-          'payload': preparedPayload,
+          'rawPayload': rawPayload,
           'createdOfflineAt': row['created_at'],
         });
       }
 
-      if (validItemsToPush.isEmpty) {
+      if (validRows.isEmpty) {
         final msg =
             'Échec de vérification d intégrité sur $localIntegrityFailures dossier(s).';
         _lastSummaryMessage = msg;
@@ -495,166 +620,271 @@ class SyncManager extends ChangeNotifier {
         );
       }
 
-      _httpPushCallCount++;
+      // Build chunks: if total encoded payload <= 3MB and <= 5 items, send as a single batch;
+      // otherwise split by <= 2.5MB / max 3 items per chunk in dependency order so large photo queues
+      // never fail with HTTP 413 or Render timeouts, and partial progress is preserved cleanly.
+      const int singleBatchMaxBytes = 3 * 1024 * 1024;
+      const int chunkMaxBytes = 2500 * 1024;
+      const int chunkMaxItems = 3;
+
+      final estimatedTotalBytes = validRows.fold<int>(
+        0,
+        (acc, r) => acc + jsonEncode(r['rawPayload']).length,
+      );
+
+      final List<List<Map<String, dynamic>>> chunks = [];
+      if (validRows.length <= 5 && estimatedTotalBytes <= singleBatchMaxBytes) {
+        chunks.add(validRows);
+      } else {
+        var currentChunk = <Map<String, dynamic>>[];
+        int currentBytes = 0;
+        for (final row in validRows) {
+          final itemBytes = jsonEncode(row['rawPayload']).length;
+          if (currentChunk.isNotEmpty &&
+              (currentChunk.length >= chunkMaxItems ||
+                  currentBytes + itemBytes > chunkMaxBytes)) {
+            chunks.add(currentChunk);
+            currentChunk = <Map<String, dynamic>>[];
+            currentBytes = 0;
+          }
+          currentChunk.add(row);
+          currentBytes += itemBytes;
+        }
+        if (currentChunk.isNotEmpty) {
+          chunks.add(currentChunk);
+        }
+      }
+
+      int acceptedCount = 0;
+      int duplicateCount = 0;
+      int conflictCount = 0;
+      int failedCount = localIntegrityFailures;
+      String? lastSyncedAtIso;
+      bool maintenanceBlocked = false;
+      bool networkFailed = false;
+      String? abortMessage;
+
       final uri = Uri.parse('$backendBaseUrl/api/v1/sync/push');
-      final response = await _httpClient
-          .post(
-            uri,
-            headers: {
-              'Authorization': 'Bearer $authToken',
-              'X-Device-Id': syncDeviceId,
-              'Content-Type': 'application/json',
-            },
-            body: jsonEncode({
-              'deviceId': syncDeviceId,
-              'items': validItemsToPush,
-            }),
-          )
-          .timeout(const Duration(seconds: 25));
 
-      if (response.statusCode == 200) {
-        _isOnline = true;
-        final report = jsonDecode(response.body)['data'] as Map<String, dynamic>;
-        final results = (report['results'] as List<dynamic>?) ?? [];
-        final syncedAtIso =
-            report['syncedAt']?.toString() ?? DateTime.now().toIso8601String();
+      for (final chunk in chunks) {
+        final chunkItems = <Map<String, dynamic>>[];
+        for (final r in chunk) {
+          final clientId = r['clientGeneratedId'] as String;
+          final entityType = r['entityType'] as String;
+          final rawPayload = r['rawPayload'] as Map<String, dynamic>;
+          final preparedPayload = await _preparePayloadWithResolvedRelationships(
+            entityType,
+            rawPayload,
+          );
+          await OfflineDatabase.instance.markDraftSyncing(clientId);
+          chunkItems.add({
+            'clientGeneratedId': clientId,
+            'entityType': entityType,
+            'payload': preparedPayload,
+            'createdOfflineAt': r['createdOfflineAt'],
+          });
+        }
 
-        int acceptedCount = 0;
-        int duplicateCount = 0;
-        int conflictCount = 0;
-        int failedCount = localIntegrityFailures;
+        try {
+          _httpPushCallCount++;
+          final response = await _httpClient
+              .post(
+                uri,
+                headers: {
+                  if (authToken.isNotEmpty) 'Authorization': 'Bearer $authToken',
+                  'X-Device-Id': syncDeviceId,
+                  'Content-Type': 'application/json',
+                },
+                body: jsonEncode({
+                  'deviceId': syncDeviceId,
+                  'items': chunkItems,
+                }),
+              )
+              .timeout(const Duration(seconds: 45));
 
-        for (final rawRes in results) {
-          final res = rawRes as Map<String, dynamic>;
-          final clientId = res['clientGeneratedId'] as String;
-          final status = (res['status'] ?? '').toString().toUpperCase();
-          final serverId = res['serverRecordId']?.toString();
-          final personId = res['personId']?.toString();
+          if (response.statusCode == 200) {
+            _isOnline = true;
+            _hasVerifiedConnectivity = true;
+            final report =
+                jsonDecode(response.body)['data'] as Map<String, dynamic>;
+            final results = (report['results'] as List<dynamic>?) ?? [];
+            final syncedAtIso =
+                report['syncedAt']?.toString() ?? DateTime.now().toIso8601String();
+            lastSyncedAtIso = syncedAtIso;
 
-          if (status == 'SUCCESS') {
-            await OfflineDatabase.instance.markDraftSynced(
-              clientId,
-              serverRecordId: serverId,
-              personRecordId: personId,
-              syncedAt: syncedAtIso,
-            );
-            acceptedCount++;
-          } else if (status == 'ALREADY_SYNCED' || status == 'DUPLICATE') {
-            await OfflineDatabase.instance.markDraftSynced(
-              clientId,
-              serverRecordId: serverId,
-              personRecordId: personId,
-              syncedAt: syncedAtIso,
-            );
-            duplicateCount++;
-          } else if (status == 'CONFLICT') {
-            await OfflineDatabase.instance.markDraftConflict(
-              clientId: clientId,
-              conflictCode:
-                  (res['conflictCode'] ?? 'SYNC_CONFLICT').toString(),
-              message: (res['message'] ??
-                      'Conflit détecté sur le serveur AOTUC.')
-                  .toString(),
-              serverRecordId: serverId,
-            );
-            conflictCount++;
+            final processedClientIds = <String>{};
+            for (final rawRes in results) {
+              final res = rawRes as Map<String, dynamic>;
+              final clientId = res['clientGeneratedId'] as String;
+              processedClientIds.add(clientId);
+              final status = (res['status'] ?? '').toString().toUpperCase();
+              final serverId = res['serverRecordId']?.toString();
+              final personId = res['personId']?.toString();
+              final docsPending = res['documentsPending'] == true;
+
+              if ((status == 'SUCCESS' ||
+                      status == 'ALREADY_SYNCED' ||
+                      status == 'DUPLICATE') &&
+                  serverId != null &&
+                  serverId.isNotEmpty &&
+                  !docsPending) {
+                await OfflineDatabase.instance.markDraftSynced(
+                  clientId,
+                  serverRecordId: serverId,
+                  personRecordId: personId,
+                  syncedAt: syncedAtIso,
+                );
+                if (status == 'SUCCESS') {
+                  acceptedCount++;
+                } else {
+                  duplicateCount++;
+                }
+              } else if (status == 'CONFLICT') {
+                await OfflineDatabase.instance.markDraftConflict(
+                  clientId: clientId,
+                  conflictCode:
+                      (res['conflictCode'] ?? 'SYNC_CONFLICT').toString(),
+                  message: (res['message'] ??
+                          'Conflit détecté sur le serveur AOTUC.')
+                      .toString(),
+                  serverRecordId: serverId,
+                );
+                conflictCount++;
+              } else {
+                await OfflineDatabase.instance.markDraftFailed(
+                  clientId: clientId,
+                  errorCode: (res['errorCode'] ??
+                          (docsPending ? 'DOCUMENTS_INCOMPLETE' : 'SYNC_ERROR'))
+                      .toString(),
+                  message: (res['error'] ??
+                          res['message'] ??
+                          'Erreur lors de la validation du dossier.')
+                      .toString(),
+                );
+                failedCount++;
+              }
+              _processedInBatch++;
+              notifyListeners();
+            }
+
+            // Safety net: any item in chunkItems omitted from server response stays FAILED (not synced)
+            for (final item in chunkItems) {
+              final cid = item['clientGeneratedId'] as String;
+              if (!processedClientIds.contains(cid)) {
+                await OfflineDatabase.instance.markDraftFailed(
+                  clientId: cid,
+                  errorCode: 'MISSING_SERVER_ACK',
+                  message:
+                      'Aucune confirmation reçue du serveur pour ce dossier. Il reste conservé localement.',
+                );
+                failedCount++;
+                _processedInBatch++;
+              }
+            }
+          } else if (response.statusCode == 503) {
+            await authService?.handleMaintenanceResponse(response);
+            const maintMsg =
+                'Maintenance système en cours : vos dossiers et photos restent en file locale (PENDING) et synchroniseront après rétablissement.';
+            for (final item in chunkItems) {
+              await OfflineDatabase.instance.resetDraftForRetry(
+                clientId: item['clientGeneratedId'] as String,
+                agentUserId: agentUserId,
+              );
+            }
+            maintenanceBlocked = true;
+            abortMessage = maintMsg;
+            break;
           } else {
+            if (response.statusCode == 401 || response.statusCode == 403) {
+              await authService?.handleHttpStatusRejection(response);
+            }
+            final serverMsg =
+                'Le serveur AOTUC a répondu avec le code ${response.statusCode}. Vos dossiers restent protégés hors-ligne.';
+            for (final item in chunkItems) {
+              await OfflineDatabase.instance.markDraftFailed(
+                clientId: item['clientGeneratedId'] as String,
+                errorCode: 'HTTP_${response.statusCode}',
+                message: serverMsg,
+              );
+              failedCount++;
+              _processedInBatch++;
+            }
+            networkFailed = response.statusCode >= 500 || response.statusCode == 408 || response.statusCode == 429;
+            abortMessage = serverMsg;
+            if (response.statusCode == 401 || response.statusCode == 403 || networkFailed) {
+              break;
+            }
+          }
+        } catch (_) {
+          _isOnline = false;
+          _hasVerifiedConnectivity = true;
+          const netMsg =
+              'Connexion interrompue pendant la synchronisation. Tous les dossiers non confirmés restent enregistrés hors-ligne.';
+          for (final item in chunkItems) {
             await OfflineDatabase.instance.markDraftFailed(
-              clientId: clientId,
-              errorCode: (res['errorCode'] ?? 'SYNC_ERROR').toString(),
-              message: (res['error'] ??
-                      res['message'] ??
-                      'Erreur lors de la validation du dossier.')
-                  .toString(),
+              clientId: item['clientGeneratedId'] as String,
+              errorCode: 'NETWORK_INTERRUPTED',
+              message: netMsg,
             );
             failedCount++;
+            _processedInBatch++;
           }
-          _processedInBatch++;
-          notifyListeners();
+          networkFailed = true;
+          abortMessage = netMsg;
+          break;
         }
+      }
 
-        if (acceptedCount > 0 || duplicateCount > 0) {
-          _lastSyncedAt = syncedAtIso;
-          await OfflineDatabase.instance.setLastSyncTimestamp(
-            agentUserId: agentUserId,
-            timestampIso: syncedAtIso,
-          );
-        }
-
-        final hasIssues = conflictCount > 0 || failedCount > 0;
-        _lastSyncHadError = hasIssues;
-        final summaryMsg = _buildSummaryMessage(
-          accepted: acceptedCount,
-          duplicates: duplicateCount,
-          conflicts: conflictCount,
-          failed: failedCount,
-        );
-        _lastSummaryMessage = summaryMsg;
-
-        return SyncBatchSummary(
-          totalItems: pending.length,
-          accepted: acceptedCount,
-          duplicates: duplicateCount,
-          conflicts: conflictCount,
-          failed: failedCount,
-          message: summaryMsg,
-          timestamp: DateTime.now(),
-        );
-      } else if (response.statusCode == 503) {
-        await authService?.handleMaintenanceResponse(response);
-        const maintMsg =
-            'Maintenance système en cours : vos dossiers et photos restent en file locale (PENDING) et synchroniseront après rétablissement.';
-        for (final item in validItemsToPush) {
+      // Reset any leftover SYNCING records from remaining unpushed chunks cleanly
+      final allAfter = await OfflineDatabase.instance.getDraftsMetadataForAgent(
+        agentUserId: agentUserId,
+      );
+      for (final row in allAfter) {
+        if (row['sync_status'] == 'SYNCING') {
           await OfflineDatabase.instance.resetDraftForRetry(
-            clientId: item['clientGeneratedId'] as String,
+            clientId: row['client_id'] as String,
             agentUserId: agentUserId,
           );
         }
-        _lastSyncHadError = true;
-        _lastSummaryMessage = maintMsg;
-        return SyncBatchSummary(
-          totalItems: pending.length,
-          accepted: 0,
-          duplicates: 0,
-          conflicts: 0,
-          failed: 0,
-          maintenanceBlocked: true,
-          message: maintMsg,
-          timestamp: DateTime.now(),
-        );
-      } else {
-        if (response.statusCode == 401 || response.statusCode == 403) {
-          await authService?.handleHttpStatusRejection(response);
-        }
-        // Non-200 HTTP response -> preserve all items safely as FAILED for retry
-        final serverMsg =
-            'Le serveur AOTUC a répondu avec le code ${response.statusCode}. Vos dossiers restent protégés hors-ligne.';
-        for (final item in validItemsToPush) {
-          await OfflineDatabase.instance.markDraftFailed(
-            clientId: item['clientGeneratedId'] as String,
-            errorCode: 'HTTP_${response.statusCode}',
-            message: serverMsg,
-          );
-        }
-        _lastSyncHadError = true;
-        _lastSummaryMessage = serverMsg;
-        return SyncBatchSummary(
-          totalItems: pending.length,
-          accepted: 0,
-          duplicates: 0,
-          conflicts: 0,
-          failed: pending.length,
-          networkFailed: true,
-          message: serverMsg,
-          timestamp: DateTime.now(),
+      }
+
+      if ((acceptedCount > 0 || duplicateCount > 0) && lastSyncedAtIso != null) {
+        _lastSyncedAt = lastSyncedAtIso;
+        await OfflineDatabase.instance.setLastSyncTimestamp(
+          agentUserId: agentUserId,
+          timestampIso: lastSyncedAtIso,
         );
       }
+
+      final hasIssues =
+          conflictCount > 0 || failedCount > 0 || networkFailed || maintenanceBlocked;
+      _lastSyncHadError = hasIssues;
+      final summaryMsg = abortMessage != null && (acceptedCount == 0 && duplicateCount == 0)
+          ? abortMessage
+          : _buildSummaryMessage(
+              accepted: acceptedCount,
+              duplicates: duplicateCount,
+              conflicts: conflictCount,
+              failed: failedCount,
+            );
+      _lastSummaryMessage = summaryMsg;
+
+      return SyncBatchSummary(
+        totalItems: pending.length,
+        accepted: acceptedCount,
+        duplicates: duplicateCount,
+        conflicts: conflictCount,
+        failed: failedCount,
+        networkFailed: networkFailed,
+        maintenanceBlocked: maintenanceBlocked,
+        message: summaryMsg,
+        timestamp: DateTime.now(),
+      );
     } catch (_) {
-      // Interrupted upload or network drop -> preserve all SYNCING records with NETWORK_INTERRUPTED
       _isOnline = false;
       const netMsg =
           'Connexion interrompue pendant la synchronisation. Tous les dossiers et documents restent enregistrés hors-ligne.';
-      final allRows = await OfflineDatabase.instance.getAllDraftsForAgent(
+      final allRows = await OfflineDatabase.instance.getDraftsMetadataForAgent(
         agentUserId: agentUserId,
       );
       int interruptedCount = 0;
@@ -713,8 +943,9 @@ class SyncManager extends ChangeNotifier {
     final payload =
         jsonDecode(targetRow['payload_json'] as String) as Map<String, dynamic>;
 
-    // Include any unsynchronized parent dependency (OWNER / DRIVER / VEHICLE)
+    // Include any unsynchronized parent dependency (UNION / OWNER / DRIVER / VEHICLE)
     for (final depKey in [
+      'unionClientGeneratedId',
       'ownerClientGeneratedId',
       'driverClientGeneratedId',
       'personClientGeneratedId',

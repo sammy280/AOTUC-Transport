@@ -26,7 +26,10 @@ async function resolveCommuneId(rawCommune, fallbackCommuneId = null) {
     if (!val) return null;
     const trimmed = String(val).trim();
     if (!trimmed || trimmed.toUpperCase() === 'ALL') return null;
-    if (UUID_REGEX.test(trimmed)) return trimmed;
+    if (UUID_REGEX.test(trimmed)) {
+      const byId = await prisma.commune.findUnique({ where: { id: trimmed }, select: { id: true } });
+      return byId ? byId.id : null;
+    }
 
     const upper = trimmed.toUpperCase();
     const slugStripped = upper.replace(/^(COMM-|CM-)/, '');
@@ -34,7 +37,6 @@ async function resolveCommuneId(rawCommune, fallbackCommuneId = null) {
     const found = await prisma.commune.findFirst({
       where: {
         OR: [
-          { id: trimmed },
           { code: { equals: trimmed, mode: 'insensitive' } },
           { code: { equals: slugStripped, mode: 'insensitive' } },
           { name: { equals: trimmed, mode: 'insensitive' } },
@@ -115,16 +117,23 @@ function validateInlineDocuments(documents, actorUserId) {
 
 async function saveInlineDocuments(documents, { actorUserId, personId = null, vehicleId = null, db = prisma }) {
   if (!Array.isArray(documents) || documents.length === 0) return [];
-  const saved = [];
+  // Deduplicate by uppercase category (last entry wins) so concurrent upserts never collide on one category
+  const byCategory = new Map();
   for (const doc of documents) {
     if (!doc || !doc.category) continue;
+    byCategory.set(String(doc.category).trim().toUpperCase(), doc);
+  }
+  const uniqueDocs = Array.from(byCategory.values());
+  if (uniqueDocs.length === 0) return [];
+
+  const upsertOne = async (doc) => {
     const hasPhoto = Boolean(doc.base64Data && String(doc.base64Data).trim());
     let fileBuffer = null;
     if (hasPhoto) {
       const cleanBase64 = doc.base64Data.replace(/^data:[^;]+;base64,/, '');
       fileBuffer = Buffer.from(cleanBase64, 'base64');
     }
-    const record = await DocumentStorageService.upsertEntityDocumentStatus({
+    return DocumentStorageService.upsertEntityDocumentStatus({
       category: doc.category,
       status: normalizeDocumentStatus(doc.status, 'VALIDE'),
       statusNote: doc.statusNote !== undefined ? doc.statusNote : null,
@@ -138,9 +147,18 @@ async function saveInlineDocuments(documents, { actorUserId, personId = null, ve
       vehicleId,
       db,
     });
-    saved.push(record);
+  };
+
+  // Run sequentially if sharing an interactive transaction (`db !== prisma`), in parallel otherwise
+  if (db !== prisma) {
+    const saved = [];
+    for (const doc of uniqueDocs) {
+      saved.push(await upsertOne(doc));
+    }
+    return saved;
   }
-  return saved;
+
+  return Promise.all(uniqueDocs.map(upsertOne));
 }
 
 /**
@@ -289,6 +307,37 @@ export class RegistrationService {
    * Enrol a Driver (Chauffeur professionnel)
    */
   static async registerDriver(data, actorUser) {
+    // 0a. Atomic idempotency check when clientGeneratedId / Idempotency-Key is supplied
+    const clientMutationId = data.clientGeneratedId ? String(data.clientGeneratedId).trim() : null;
+    if (clientMutationId && prisma.offlineSyncMutation) {
+      const existingMutation = await prisma.offlineSyncMutation.findUnique({
+        where: { clientMutationId },
+      });
+      if (existingMutation && existingMutation.serverRecordId) {
+        if (!existingMutation.documentsSynced && Array.isArray(data.documents) && data.documents.length > 0 && existingMutation.personId) {
+          await saveInlineDocuments(data.documents, {
+            actorUserId: actorUser.id,
+            personId: existingMutation.personId,
+          });
+          await prisma.offlineSyncMutation.update({
+            where: { id: existingMutation.id },
+            data: { documentsSynced: true },
+          });
+        }
+        const existingDriver = await prisma.driver.findUnique({
+          where: { id: existingMutation.serverRecordId },
+          include: {
+            person: { include: { commune: true, documents: true } },
+            union: true,
+          },
+        });
+        if (existingDriver) {
+          existingDriver.documents = existingDriver.person?.documents || [];
+          return existingDriver;
+        }
+      }
+    }
+
     const normalizedPhone = normalizeGuineanPhone(data.phoneNumber);
     const normalizedEmergencyPhone = data.emergencyContactPhone
       ? normalizeGuineanPhone(data.emergencyContactPhone)
@@ -488,6 +537,27 @@ export class RegistrationService {
         });
       }
 
+      if (clientMutationId && tx.offlineSyncMutation) {
+        await tx.offlineSyncMutation.upsert({
+          where: { clientMutationId },
+          update: {
+            serverRecordId: driver.id,
+            personId: driver.personId,
+            status: 'SUCCEEDED',
+            documentsSynced: !(Array.isArray(data.documents) && data.documents.length > 0),
+          },
+          create: {
+            clientMutationId,
+            agentUserId: actorUser.id,
+            entityType: 'DRIVER',
+            serverRecordId: driver.id,
+            personId: driver.personId,
+            status: 'SUCCEEDED',
+            documentsSynced: !(Array.isArray(data.documents) && data.documents.length > 0),
+          },
+        });
+      }
+
       return driver;
     }, { maxWait: 10000, timeout: 25000 });
 
@@ -498,6 +568,12 @@ export class RegistrationService {
       });
       if (result.person) {
         result.person.documents = result.documents;
+      }
+      if (clientMutationId && prisma.offlineSyncMutation) {
+        await prisma.offlineSyncMutation.updateMany({
+          where: { clientMutationId },
+          data: { documentsSynced: true },
+        });
       }
     } else {
       result.documents = result.person?.documents || [];
@@ -510,6 +586,36 @@ export class RegistrationService {
    * Enrol a Vehicle Owner (Propriétaire)
    */
   static async registerOwner(data, actorUser) {
+    const clientMutationId = data.clientGeneratedId ? String(data.clientGeneratedId).trim() : null;
+    if (clientMutationId && prisma.offlineSyncMutation) {
+      const existingMutation = await prisma.offlineSyncMutation.findUnique({
+        where: { clientMutationId },
+      });
+      if (existingMutation && existingMutation.serverRecordId) {
+        if (!existingMutation.documentsSynced && Array.isArray(data.documents) && data.documents.length > 0 && existingMutation.personId) {
+          await saveInlineDocuments(data.documents, {
+            actorUserId: actorUser.id,
+            personId: existingMutation.personId,
+          });
+          await prisma.offlineSyncMutation.update({
+            where: { id: existingMutation.id },
+            data: { documentsSynced: true },
+          });
+        }
+        const existingOwner = await prisma.owner.findUnique({
+          where: { id: existingMutation.serverRecordId },
+          include: {
+            person: { include: { commune: true, documents: true } },
+            union: true,
+          },
+        });
+        if (existingOwner) {
+          existingOwner.documents = existingOwner.person?.documents || [];
+          return existingOwner;
+        }
+      }
+    }
+
     const normalizedPhone = normalizeGuineanPhone(data.phoneNumber);
     const cleanedNin = data.nin && String(data.nin).trim() ? String(data.nin).trim().toUpperCase() : null;
 
@@ -642,6 +748,27 @@ export class RegistrationService {
         });
       }
 
+      if (clientMutationId && tx.offlineSyncMutation) {
+        await tx.offlineSyncMutation.upsert({
+          where: { clientMutationId },
+          update: {
+            serverRecordId: owner.id,
+            personId: owner.personId,
+            status: 'SUCCEEDED',
+            documentsSynced: !(Array.isArray(data.documents) && data.documents.length > 0),
+          },
+          create: {
+            clientMutationId,
+            agentUserId: actorUser.id,
+            entityType: 'OWNER',
+            serverRecordId: owner.id,
+            personId: owner.personId,
+            status: 'SUCCEEDED',
+            documentsSynced: !(Array.isArray(data.documents) && data.documents.length > 0),
+          },
+        });
+      }
+
       return owner;
     }, { maxWait: 10000, timeout: 25000 });
 
@@ -650,6 +777,12 @@ export class RegistrationService {
         actorUserId: actorUser.id,
         personId: result.personId,
       });
+      if (clientMutationId && prisma.offlineSyncMutation) {
+        await prisma.offlineSyncMutation.updateMany({
+          where: { clientMutationId },
+          data: { documentsSynced: true },
+        });
+      }
     } else {
       result.documents = [];
     }
@@ -661,6 +794,33 @@ export class RegistrationService {
    * Enrol a Vehicle (Véhicule de transport)
    */
   static async registerVehicle(data, actorUser) {
+    const clientMutationId = data.clientGeneratedId ? String(data.clientGeneratedId).trim() : null;
+    if (clientMutationId && prisma.offlineSyncMutation) {
+      const existingMutation = await prisma.offlineSyncMutation.findUnique({
+        where: { clientMutationId },
+      });
+      if (existingMutation && existingMutation.serverRecordId) {
+        if (!existingMutation.documentsSynced && Array.isArray(data.documents) && data.documents.length > 0) {
+          await saveInlineDocuments(data.documents, {
+            actorUserId: actorUser.id,
+            vehicleId: existingMutation.serverRecordId,
+          });
+          await prisma.offlineSyncMutation.update({
+            where: { id: existingMutation.id },
+            data: { documentsSynced: true },
+          });
+        }
+        const existingVehicle = await prisma.vehicle.findUnique({
+          where: { id: existingMutation.serverRecordId },
+          include: {
+            owner: { include: { person: true } },
+            documents: true,
+          },
+        });
+        if (existingVehicle) return existingVehicle;
+      }
+    }
+
     const cleanedPlate = data.plateNumber.trim().toUpperCase();
     const cleanedCard =
       data.registrationCardNumber && String(data.registrationCardNumber).trim()
@@ -790,106 +950,132 @@ export class RegistrationService {
       data.longitude !== undefined &&
       data.longitude !== null;
 
-    // 4. Create Vehicle
-    const vehicle = await prisma.vehicle.create({
-      data: {
-        ownerId: data.ownerId,
-        plateNumber: cleanedPlate,
-        registrationCardNumber: cleanedCard,
-        chassisVin: cleanedVin,
-        atrNumber: cleanedAtr,
-        aotucLicenseNumber: cleanedAotucLicense,
-        vehicleType: data.vehicleType,
-        make: data.make.trim(),
-        model: data.model.trim(),
-        year: data.year || null,
-        seatingCapacity: data.seatingCapacity || null,
-        status: 'EN_ATTENTE_VALIDATION',
-        latitude: hasGps ? Number(data.latitude) : null,
-        longitude: hasGps ? Number(data.longitude) : null,
-        gpsCapturedAt: hasGps
-          ? data.gpsCapturedAt
-            ? new Date(data.gpsCapturedAt)
-            : new Date()
-          : null,
-        registeredByUserId: actorUser.id,
-      },
-      include: {
-        owner: { include: { person: true } },
-      },
-    });
-
-    // Optional driver assignment
-    if (data.driverId && prisma.vehicleAssignment) {
-      await prisma.vehicleAssignment.create({
+    // 4. Create Vehicle atomically with assignment, inspection, validation request, audit log & idempotency
+    const vehicle = await prisma.$transaction(async (tx) => {
+      const created = await tx.vehicle.create({
         data: {
-          vehicleId: vehicle.id,
-          driverId: data.driverId,
-          transportLineId: data.transportLineId || null,
-          assignedBy: actorUser.id,
-          isActive: true,
+          ownerId: data.ownerId,
+          plateNumber: cleanedPlate,
+          registrationCardNumber: cleanedCard,
+          chassisVin: cleanedVin,
+          atrNumber: cleanedAtr,
+          aotucLicenseNumber: cleanedAotucLicense,
+          vehicleType: data.vehicleType,
+          make: data.make.trim(),
+          model: data.model.trim(),
+          year: data.year || null,
+          seatingCapacity: data.seatingCapacity || null,
+          status: 'EN_ATTENTE_VALIDATION',
+          latitude: hasGps ? Number(data.latitude) : null,
+          longitude: hasGps ? Number(data.longitude) : null,
+          gpsCapturedAt: hasGps
+            ? data.gpsCapturedAt
+              ? new Date(data.gpsCapturedAt)
+              : new Date()
+            : null,
+          registeredByUserId: actorUser.id,
+        },
+        include: {
+          owner: { include: { person: true } },
         },
       });
-    }
 
-    // Optional technical inspection record
-    if (data.inspectionCertificateNumber && prisma.vehicleInspection) {
-      await prisma.vehicleInspection.create({
+      if (data.driverId && tx.vehicleAssignment) {
+        await tx.vehicleAssignment.create({
+          data: {
+            vehicleId: created.id,
+            driverId: data.driverId,
+            transportLineId: data.transportLineId || null,
+            assignedBy: actorUser.id,
+            isActive: true,
+          },
+        });
+      }
+
+      if (data.inspectionCertificateNumber && tx.vehicleInspection) {
+        await tx.vehicleInspection.create({
+          data: {
+            vehicleId: created.id,
+            certificateNumber: data.inspectionCertificateNumber.trim().toUpperCase(),
+            inspectionCenter: (data.inspectionCenter || 'Centre Technique Conakry').trim(),
+            inspectionDate: new Date(),
+            expirationDate: data.inspectionExpirationDate
+              ? new Date(data.inspectionExpirationDate)
+              : new Date(Date.now() + 365 * 24 * 3600 * 1000),
+            isConform: true,
+          },
+        });
+      }
+
+      if (tx.validationRequest) {
+        const requestNumber = `VAL-${new Date().getFullYear()}-${crypto.randomBytes(3).toString('hex').toUpperCase()}`;
+        await tx.validationRequest.create({
+          data: {
+            requestNumber,
+            entityType: 'VEHICLE_ENROLMENT',
+            targetEntityId: created.id,
+            submitterId: actorUser.id,
+            currentLevel: 2,
+            currentStatus: 'SOUMIS_NIVEAU2',
+            communeId,
+            submittedAt: new Date(),
+          },
+        });
+      }
+
+      await tx.auditLog.create({
         data: {
-          vehicleId: vehicle.id,
-          certificateNumber: data.inspectionCertificateNumber.trim().toUpperCase(),
-          inspectionCenter: (data.inspectionCenter || 'Centre Technique Conakry').trim(),
-          inspectionDate: new Date(),
-          expirationDate: data.inspectionExpirationDate
-            ? new Date(data.inspectionExpirationDate)
-            : new Date(Date.now() + 365 * 24 * 3600 * 1000),
-          isConform: true,
+          actorId: actorUser.id,
+          action: 'VEHICLE_ENROLLED',
+          targetModule: 'REGISTRATION',
+          targetRecordId: created.id,
+          newValues: {
+            plateNumber: cleanedPlate,
+            chassisVin: cleanedVin,
+            atrNumber: cleanedAtr,
+            aotucLicenseNumber: cleanedAotucLicense,
+            latitude: hasGps ? Number(data.latitude) : null,
+            longitude: hasGps ? Number(data.longitude) : null,
+          },
         },
       });
-    }
 
-    if (prisma.validationRequest) {
-      const requestNumber = `VAL-${new Date().getFullYear()}-${crypto.randomBytes(3).toString('hex').toUpperCase()}`;
-      await prisma.validationRequest.create({
-        data: {
-          requestNumber,
-          entityType: 'VEHICLE_ENROLMENT',
-          targetEntityId: vehicle.id,
-          submitterId: actorUser.id,
-          currentLevel: 2,
-          currentStatus: 'SOUMIS_NIVEAU2',
-          communeId,
-          submittedAt: new Date(),
-        },
-      });
-    }
+      if (clientMutationId && tx.offlineSyncMutation) {
+        await tx.offlineSyncMutation.upsert({
+          where: { clientMutationId },
+          update: {
+            serverRecordId: created.id,
+            status: 'SUCCEEDED',
+            documentsSynced: !(Array.isArray(data.documents) && data.documents.length > 0),
+          },
+          create: {
+            clientMutationId,
+            agentUserId: actorUser.id,
+            entityType: 'VEHICLE',
+            serverRecordId: created.id,
+            status: 'SUCCEEDED',
+            documentsSynced: !(Array.isArray(data.documents) && data.documents.length > 0),
+          },
+        });
+      }
+
+      return created;
+    }, { maxWait: 10000, timeout: 25000 });
 
     if (Array.isArray(data.documents) && data.documents.length > 0) {
       vehicle.documents = await saveInlineDocuments(data.documents, {
         actorUserId: actorUser.id,
         vehicleId: vehicle.id,
       });
+      if (clientMutationId && prisma.offlineSyncMutation) {
+        await prisma.offlineSyncMutation.updateMany({
+          where: { clientMutationId },
+          data: { documentsSynced: true },
+        });
+      }
     } else {
       vehicle.documents = [];
     }
-
-    // 5. Audit Log
-    await prisma.auditLog.create({
-      data: {
-        actorId: actorUser.id,
-        action: 'VEHICLE_ENROLLED',
-        targetModule: 'REGISTRATION',
-        targetRecordId: vehicle.id,
-        newValues: {
-          plateNumber: cleanedPlate,
-          chassisVin: cleanedVin,
-          atrNumber: cleanedAtr,
-          aotucLicenseNumber: cleanedAotucLicense,
-          latitude: hasGps ? Number(data.latitude) : null,
-          longitude: hasGps ? Number(data.longitude) : null,
-        },
-      },
-    });
 
     return vehicle;
   }

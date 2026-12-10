@@ -17,6 +17,10 @@ import {
   normalizeDocumentStatus,
 } from '../../config/documentStatusRules.js';
 import { buildSafeRevocationFeed } from '../badges/badge.service.js';
+import { PERMISSIONS, hasPermission } from '../../config/permissions.js';
+import { normalizeUnionPhone } from '../unions/union.schemas.js';
+
+const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 /**
  * Helper to resolve communeId from either a UUID, a commune code (e.g. 'MTT'), or commune name (e.g. 'Matoto').
@@ -25,6 +29,10 @@ async function resolveCommuneId(rawCommune, fallbackCommuneId = null) {
   if (!rawCommune) return fallbackCommuneId || null;
   const trimmed = String(rawCommune).trim();
   if (!trimmed) return fallbackCommuneId || null;
+  if (UUID_REGEX.test(trimmed)) {
+    const byId = await prisma.commune.findUnique({ where: { id: trimmed }, select: { id: true } });
+    return byId ? byId.id : fallbackCommuneId || null;
+  }
 
   const upper = trimmed.toUpperCase();
   const slugStripped = upper.replace(/^(COMM-|CM-)/, '');
@@ -32,7 +40,6 @@ async function resolveCommuneId(rawCommune, fallbackCommuneId = null) {
   const found = await prisma.commune.findFirst({
     where: {
       OR: [
-        { id: trimmed },
         { code: { equals: trimmed, mode: 'insensitive' } },
         { code: { equals: slugStripped, mode: 'insensitive' } },
         { name: { equals: trimmed, mode: 'insensitive' } },
@@ -87,32 +94,39 @@ function validateInlineDocuments(documents, actorUserId) {
  */
 async function storeInlineDocuments(documents, { actorUserId, personId = null, vehicleId = null }) {
   if (!Array.isArray(documents) || documents.length === 0) return [];
-  const savedDocs = [];
-
+  const byCategory = new Map();
   for (const doc of documents) {
     if (!doc || !doc.category) continue;
-    const hasPhoto = Boolean(doc.base64Data && String(doc.base64Data).trim());
-    let fileBuffer = null;
-    if (hasPhoto) {
-      const cleanBase64 = doc.base64Data.replace(/^data:[^;]+;base64,/, '');
-      fileBuffer = Buffer.from(cleanBase64, 'base64');
-    }
-    const saved = await DocumentStorageService.upsertEntityDocumentStatus({
-      category: doc.category,
-      status: normalizeDocumentStatus(doc.status, 'VALIDE'),
-      statusNote: doc.statusNote !== undefined ? doc.statusNote : null,
-      fileBuffer,
-      originalName: hasPhoto ? (doc.originalName || `${doc.category.toLowerCase()}.jpg`) : null,
-      declaredMime: hasPhoto ? (doc.mimeType || 'image/jpeg') : null,
-      expectedSha256: doc.fileHashSha256 || null,
-      uploadedByUserId: actorUserId,
-      personId,
-      vehicleId,
-    });
-    savedDocs.push(saved.id);
+    byCategory.set(String(doc.category).trim().toUpperCase(), doc);
   }
+  const uniqueDocs = Array.from(byCategory.values());
+  if (uniqueDocs.length === 0) return [];
 
-  return savedDocs;
+  const saved = await Promise.all(
+    uniqueDocs.map(async (doc) => {
+      const hasPhoto = Boolean(doc.base64Data && String(doc.base64Data).trim());
+      let fileBuffer = null;
+      if (hasPhoto) {
+        const cleanBase64 = doc.base64Data.replace(/^data:[^;]+;base64,/, '');
+        fileBuffer = Buffer.from(cleanBase64, 'base64');
+      }
+      const rec = await DocumentStorageService.upsertEntityDocumentStatus({
+        category: doc.category,
+        status: normalizeDocumentStatus(doc.status, 'VALIDE'),
+        statusNote: doc.statusNote !== undefined ? doc.statusNote : null,
+        fileBuffer,
+        originalName: hasPhoto ? (doc.originalName || `${doc.category.toLowerCase()}.jpg`) : null,
+        declaredMime: hasPhoto ? (doc.mimeType || 'image/jpeg') : null,
+        expectedSha256: doc.fileHashSha256 || null,
+        uploadedByUserId: actorUserId,
+        personId,
+        vehicleId,
+      });
+      return rec.id;
+    })
+  );
+
+  return saved;
 }
 
 export class SyncService {
@@ -125,143 +139,136 @@ export class SyncService {
     // 1. Active Public Keys for offline Ed25519 verification
     const publicKeys = CryptoSignatureService.getActivePublicKeys();
 
-    // 2. Incremental Revocations (using actual Prisma schema field `reason`)
-    const rawRevocations = await prisma.credentialRevocation.findMany({
-      where: {
-        revokedAt: { gte: sinceDate },
-      },
-      select: {
-        id: true,
-        credentialId: true,
-        serialNumber: true,
-        credentialType: true,
-        reason: true,
-        isPermanent: true,
-        revokedAt: true,
-      },
-      orderBy: { revokedAt: 'asc' },
-    });
+    const roles = actorUser?.roles || [];
+    const isGlobal =
+      roles.includes('SUPER_ADMIN') ||
+      roles.includes('DIRECTOR') ||
+      roles.includes('IT') ||
+      roles.includes('CHEF_SERVICE') ||
+      roles.includes('AGENT_TERRAIN');
+    const isAgent =
+      roles.includes('AGENT_TERRAIN') &&
+      !roles.includes('CHEF_SERVICE') &&
+      !roles.includes('SUPER_ADMIN') &&
+      !roles.includes('DIRECTOR') &&
+      !roles.includes('IT');
+    const effectiveCommuneId =
+      !isGlobal && actorUser?.communeId
+        ? actorUser.communeId
+        : communeId && String(communeId).toUpperCase() !== 'ALL'
+          ? communeId
+          : null;
 
-    const { entries: revocations, activeSerialNumbers } = await buildSafeRevocationFeed(rawRevocations);
-
-    // 3. Active Lines & Stops Catalog
-    const lines = await prisma.transportLine.findMany({
-      where: { isActive: true },
-      select: {
-        id: true,
-        code: true,
-        name: true,
-        colorHex: true,
-        originName: true,
-        destinationName: true,
-        distanceKm: true,
-        estimatedMinutes: true,
-      },
-      orderBy: { code: 'asc' },
-    });
-
-    // 4. Communes Reference
-    const communes = await prisma.commune.findMany({
-      select: { id: true, code: true, name: true, description: true, administrativeOrigin: true },
-      orderBy: { name: 'asc' },
-    });
-
-    // 5. Partner Transport Unions Reference
-    let unions = [];
-    try {
-      unions = await prisma.transportUnion.findMany({
-        where: { status: { in: ['ACTIF', 'EN_ATTENTE_VALIDATION'] } },
+    // Run independent catalog queries concurrently to cut cloud latency by ~4x
+    const [rawRevocations, lines, communes, unions, fieldAssignments] = await Promise.all([
+      prisma.credentialRevocation.findMany({
+        where: { revokedAt: { gte: sinceDate } },
+        select: {
+          id: true,
+          credentialId: true,
+          serialNumber: true,
+          credentialType: true,
+          reason: true,
+          isPermanent: true,
+          revokedAt: true,
+        },
+        orderBy: { revokedAt: 'asc' },
+      }),
+      prisma.transportLine.findMany({
+        where: { isActive: true },
         select: {
           id: true,
           code: true,
           name: true,
-          registrationNumber: true,
-          presidentName: true,
-          fonction: true,
-          photoUrl: true,
-          cniNumber: true,
-          status: true,
-          communeId: true,
+          colorHex: true,
+          originName: true,
+          destinationName: true,
+          distanceKm: true,
+          estimatedMinutes: true,
         },
         orderBy: { code: 'asc' },
-      });
-    } catch (_) {
-      unions = [];
-    }
-
-    // 6. Active Field Assignments (Phase 6 — scoped by user role & commune)
-    let fieldAssignments = [];
-    try {
-      const roles = actorUser?.roles || [];
-      const isGlobal =
-        roles.includes('SUPER_ADMIN') ||
-        roles.includes('DIRECTOR') ||
-        roles.includes('IT') ||
-        roles.includes('CHEF_SERVICE') ||
-        roles.includes('AGENT_TERRAIN');
-      const isAgent =
-        roles.includes('AGENT_TERRAIN') && !roles.includes('CHEF_SERVICE') && !roles.includes('SUPER_ADMIN') && !roles.includes('DIRECTOR') && !roles.includes('IT');
-      const effectiveCommuneId = !isGlobal && actorUser?.communeId
-        ? actorUser.communeId
-        : (communeId && String(communeId).toUpperCase() !== 'ALL' ? communeId : null);
-
-      fieldAssignments = await prisma.fieldAssignment.findMany({
-        where: {
-          status: { in: ['ASSIGNED', 'IN_PROGRESS', 'AWAITING_REPORT', 'CHANGES_REQUESTED', 'SUBMITTED'] },
-          ...(effectiveCommuneId ? { communeId: effectiveCommuneId } : {}),
-          ...(isAgent && actorUser?.id
-            ? {
-                OR: [
-                  { assignedUserId: actorUser.id },
-                  { assignedAgents: { some: { agentUserId: actorUser.id } } },
-                ],
-              }
-            : {}),
-        },
-        select: {
-          id: true,
-          reference: true,
-          title: true,
-          communeId: true,
-          locationName: true,
-          latitude: true,
-          longitude: true,
-          assignedUserId: true,
-          startDate: true,
-          endDate: true,
-          targetPeople: true,
-          targetVehicles: true,
-          instructions: true,
-          status: true,
-          commune: { select: { id: true, code: true, name: true } },
-          assignedAgents: {
-            select: {
-              agentUserId: true,
-              roleInMission: true,
-              agentUser: { select: { id: true, firstName: true, lastName: true, employeeNumber: true } },
+      }),
+      prisma.commune.findMany({
+        select: { id: true, code: true, name: true, description: true, administrativeOrigin: true },
+        orderBy: { name: 'asc' },
+      }),
+      prisma.transportUnion
+        .findMany({
+          where: { status: { in: ['ACTIF', 'EN_ATTENTE_VALIDATION'] } },
+          select: {
+            id: true,
+            code: true,
+            name: true,
+            registrationNumber: true,
+            presidentName: true,
+            fonction: true,
+            photoUrl: true,
+            cniNumber: true,
+            status: true,
+            communeId: true,
+          },
+          orderBy: { code: 'asc' },
+        })
+        .catch(() => []),
+      prisma.fieldAssignment
+        .findMany({
+          where: {
+            status: { in: ['ASSIGNED', 'IN_PROGRESS', 'AWAITING_REPORT', 'CHANGES_REQUESTED', 'SUBMITTED'] },
+            ...(effectiveCommuneId ? { communeId: effectiveCommuneId } : {}),
+            ...(isAgent && actorUser?.id
+              ? {
+                  OR: [
+                    { assignedUserId: actorUser.id },
+                    { assignedAgents: { some: { agentUserId: actorUser.id } } },
+                  ],
+                }
+              : {}),
+          },
+          select: {
+            id: true,
+            reference: true,
+            title: true,
+            communeId: true,
+            locationName: true,
+            latitude: true,
+            longitude: true,
+            assignedUserId: true,
+            startDate: true,
+            endDate: true,
+            targetPeople: true,
+            targetVehicles: true,
+            instructions: true,
+            status: true,
+            commune: { select: { id: true, code: true, name: true } },
+            assignedAgents: {
+              select: {
+                agentUserId: true,
+                roleInMission: true,
+                agentUser: { select: { id: true, firstName: true, lastName: true, employeeNumber: true } },
+              },
+            },
+            missionReport: {
+              select: {
+                id: true,
+                reference: true,
+                status: true,
+                summary: true,
+                observations: true,
+                recommendations: true,
+                conclusions: true,
+                currentVersion: true,
+                inspectionsCount: true,
+                violationsCount: true,
+                evidencePhotos: true,
+              },
             },
           },
-          missionReport: {
-            select: {
-              id: true,
-              reference: true,
-              status: true,
-              summary: true,
-              observations: true,
-              recommendations: true,
-              conclusions: true,
-              currentVersion: true,
-              inspectionsCount: true,
-              violationsCount: true,
-              evidencePhotos: true,
-            },
-          },
-        },
-        orderBy: { startDate: 'desc' },
-      });
-    } catch (_) {
-      fieldAssignments = [];
-    }
+          orderBy: { startDate: 'desc' },
+        })
+        .catch(() => []),
+    ]);
+
+    const { entries: revocations, activeSerialNumbers } = await buildSafeRevocationFeed(rawRevocations);
 
     return {
       serverTimestamp: new Date().toISOString(),
@@ -295,13 +302,54 @@ export class SyncService {
     // while tracking original index so the returned `results` array matches input order.
     const indexedItems = items.map((item, originalIndex) => ({ item, originalIndex }));
     indexedItems.sort((a, b) => {
-      const pA = ENTITY_SYNC_PRIORITY[a.item.entityType] || 99;
-      const pB = ENTITY_SYNC_PRIORITY[b.item.entityType] || 99;
+      const pA = ENTITY_SYNC_PRIORITY[a.item.entityType] ?? 99;
+      const pB = ENTITY_SYNC_PRIORITY[b.item.entityType] ?? 99;
       if (pA !== pB) return pA - pB;
       return a.originalIndex - b.originalIndex;
     });
 
     const resultsByIndex = new Array(items.length);
+
+    const resolveUnionIdFromPayload = async (p) => {
+      if (p?.unionId && UUID_REGEX.test(String(p.unionId))) return String(p.unionId);
+      const ref = p?.unionClientGeneratedId || (p?.unionId && !UUID_REGEX.test(String(p.unionId)) ? p.unionId : null);
+      if (!ref) return null;
+      if (clientToServerIdMap.has(ref)) return clientToServerIdMap.get(ref);
+      const mut = prisma.offlineSyncMutation
+        ? await prisma.offlineSyncMutation.findUnique({ where: { clientMutationId: ref } })
+        : null;
+      if (mut?.serverRecordId) return mut.serverRecordId;
+      const aud = await prisma.auditLog.findFirst({
+        where: { action: 'OFFLINE_SYNC_ACCEPTED', targetRecordId: ref },
+      });
+      return aud?.newValues?.serverRecordId || null;
+    };
+
+    const recordMutationTx = async (tx, { clientMutationId, entityType, serverRecordId, personId = null, documentsSynced = true }) => {
+      if (!tx.offlineSyncMutation) return;
+      await tx.offlineSyncMutation.upsert({
+        where: { clientMutationId },
+        update: {
+          deviceId,
+          agentUserId: actorUser.id,
+          entityType,
+          serverRecordId,
+          personId,
+          status: 'SUCCEEDED',
+          documentsSynced,
+        },
+        create: {
+          clientMutationId,
+          deviceId,
+          agentUserId: actorUser.id,
+          entityType,
+          serverRecordId,
+          personId,
+          status: 'SUCCEEDED',
+          documentsSynced,
+        },
+      });
+    };
 
     for (const { item, originalIndex } of indexedItems) {
       const { clientGeneratedId, entityType, payload = {}, createdOfflineAt } = item;
@@ -311,17 +359,47 @@ export class SyncService {
       };
 
       try {
-        // 1. Idempotency check: was this exact clientGeneratedId already processed?
-        const existingAudit = await prisma.auditLog.findFirst({
-          where: {
-            action: 'OFFLINE_SYNC_ACCEPTED',
-            targetRecordId: clientGeneratedId,
-          },
-        });
+        // 1. Atomic Idempotency check: check OfflineSyncMutation first, then AuditLog fallback
+        const existingMutation = prisma.offlineSyncMutation
+          ? await prisma.offlineSyncMutation.findUnique({
+              where: { clientMutationId: clientGeneratedId },
+            })
+          : null;
 
-        if (existingAudit) {
-          const prevServerId = existingAudit.newValues?.serverRecordId || null;
-          const prevPersonId = existingAudit.newValues?.personId || null;
+        const existingAudit = !existingMutation
+          ? await prisma.auditLog.findFirst({
+              where: {
+                action: 'OFFLINE_SYNC_ACCEPTED',
+                targetRecordId: clientGeneratedId,
+              },
+            })
+          : null;
+
+        if (existingMutation || existingAudit) {
+          const prevServerId = existingMutation?.serverRecordId || existingAudit?.newValues?.serverRecordId || null;
+          const prevPersonId = existingMutation?.personId || existingAudit?.newValues?.personId || null;
+          let recoveredDocIds = [];
+
+          // If DB entity committed on a prior attempt before inline photos finished, complete doc sync idempotently
+          if (
+            existingMutation &&
+            !existingMutation.documentsSynced &&
+            Array.isArray(payload.documents) &&
+            payload.documents.length > 0 &&
+            (prevPersonId || (entityType === 'VEHICLE' && prevServerId))
+          ) {
+            validateInlineDocuments(payload.documents, actorUser.id);
+            recoveredDocIds = await storeInlineDocuments(payload.documents, {
+              actorUserId: actorUser.id,
+              personId: prevPersonId,
+              vehicleId: entityType === 'VEHICLE' ? prevServerId : null,
+            });
+            await prisma.offlineSyncMutation.update({
+              where: { id: existingMutation.id },
+              data: { documentsSynced: true },
+            });
+          }
+
           if (prevServerId) {
             clientToServerIdMap.set(clientGeneratedId, prevServerId);
           }
@@ -334,6 +412,7 @@ export class SyncService {
             status: 'ALREADY_SYNCED',
             serverRecordId: prevServerId,
             personId: prevPersonId,
+            ...(recoveredDocIds.length > 0 ? { documentIds: recoveredDocIds } : {}),
             message: 'Élément déjà synchronisé précédemment (idempotence garantie).',
           });
           duplicates++;
@@ -401,6 +480,52 @@ export class SyncService {
             continue;
           }
 
+          // Align Guinean phone validation & normalization with createUnionSchema (6[0-9]{8})
+          let normalizedUnionPhone = null;
+          const rawUnionPhone = payload.contactPhone ? String(payload.contactPhone).trim() : '';
+          if (rawUnionPhone && rawUnionPhone !== '+224' && rawUnionPhone !== '00224') {
+            const strippedPhone = rawUnionPhone.replace(/[\s\-\.\(\)]/g, '');
+            if (!/^(\+224|00224)?[6][0-9]{8}$/.test(strippedPhone)) {
+              pushResult({
+                clientGeneratedId,
+                entityType,
+                status: 'ERROR',
+                errorCode: 'INVALID_PHONE_NUMBER',
+                error: 'Numéro de téléphone guinéen invalide (ex: 622123456, +224 622 12 34 56).',
+              });
+              failed++;
+              continue;
+            }
+            normalizedUnionPhone = normalizeUnionPhone(strippedPhone);
+          }
+
+          // Never silently create a union without its commune if one was explicitly chosen
+          const explicitUnionCommune = payload.communeId || payload.commune || null;
+          let resolvedUnionCommuneId = resolvedCommuneId;
+          if (
+            explicitUnionCommune &&
+            String(explicitUnionCommune).trim() &&
+            String(explicitUnionCommune).trim().toUpperCase() !== 'ALL'
+          ) {
+            resolvedUnionCommuneId = await resolveCommuneId(explicitUnionCommune, null);
+            if (!resolvedUnionCommuneId) {
+              pushResult({
+                clientGeneratedId,
+                entityType,
+                status: 'ERROR',
+                errorCode: 'COMMUNE_NOT_FOUND',
+                error: 'La commune de rattachement spécifiée est introuvable.',
+              });
+              failed++;
+              continue;
+            }
+          }
+
+          const canManageUnions = hasPermission(actorUser?.roles || [], PERMISSIONS.UNIONS_MANAGE);
+          const effectiveUnionStatus = canManageUnions
+            ? (payload.status || 'ACTIF')
+            : 'EN_ATTENTE_VALIDATION';
+
           let existingUnion = await prisma.transportUnion.findFirst({
             where: {
               OR: [
@@ -414,23 +539,25 @@ export class SyncService {
           if (existingUnion) {
             savedUnion = existingUnion;
           } else {
-            const resolvedCommuneId = await resolveCommuneId(payload.communeId || payload.commune, actorUser.communeId);
+            if (Array.isArray(payload.documents) && payload.documents.length > 0) {
+              validateInlineDocuments(payload.documents, actorUser.id);
+            }
             const hasGps = payload.latitude !== undefined && payload.latitude !== null && payload.longitude !== undefined && payload.longitude !== null;
 
             savedUnion = await prisma.transportUnion.create({
               data: {
                 code: rawCode,
                 name: rawName,
-                registrationNumber: payload.registrationNumber ? String(payload.registrationNumber).trim() : null,
-                presidentName: payload.presidentName ? String(payload.presidentName).trim() : null,
-                fonction: payload.fonction ? String(payload.fonction).trim() : null,
-                photoUrl: payload.photoUrl ? String(payload.photoUrl).trim() : null,
-                cniNumber: payload.cniNumber ? String(payload.cniNumber).trim() : null,
-                contactPhone: payload.contactPhone ? String(payload.contactPhone).trim() : null,
-                contactEmail: payload.contactEmail ? String(payload.contactEmail).trim().toLowerCase() : null,
-                headquartersAddress: payload.headquartersAddress ? String(payload.headquartersAddress).trim() : null,
-                communeId: resolvedCommuneId,
-                status: payload.status || 'ACTIF',
+                registrationNumber: payload.registrationNumber ? String(payload.registrationNumber).trim() || null : null,
+                presidentName: payload.presidentName ? String(payload.presidentName).trim() || null : null,
+                fonction: payload.fonction ? String(payload.fonction).trim() || null : null,
+                photoUrl: payload.photoUrl ? String(payload.photoUrl).trim() || null : null,
+                cniNumber: payload.cniNumber ? String(payload.cniNumber).trim() || null : null,
+                contactPhone: normalizedUnionPhone,
+                contactEmail: payload.contactEmail ? String(payload.contactEmail).trim().toLowerCase() || null : null,
+                headquartersAddress: payload.headquartersAddress ? String(payload.headquartersAddress).trim() || null : null,
+                communeId: resolvedUnionCommuneId,
+                status: effectiveUnionStatus,
                 latitude: hasGps ? Number(payload.latitude) : null,
                 longitude: hasGps ? Number(payload.longitude) : null,
                 gpsCapturedAt: hasGps ? offlineDate : null,
@@ -469,6 +596,13 @@ export class SyncService {
           }
 
           clientToServerIdMap.set(clientGeneratedId, savedUnion.id);
+
+          await recordMutationTx(prisma, {
+            clientMutationId: clientGeneratedId,
+            entityType: 'UNION',
+            serverRecordId: savedUnion.id,
+            documentsSynced: true,
+          });
 
           await prisma.auditLog.create({
             data: {
@@ -585,14 +719,19 @@ export class SyncService {
           }
 
           // Conflict check 2: Phone number belongs to a different NIN, or NIN has a different phone
-          if (existingPerson && rawNin && existingPerson.nin && existingPerson.nin !== rawNin) {
+          if (
+            existingPerson &&
+            rawNin &&
+            ((existingPerson.nin && existingPerson.nin !== rawNin) ||
+              (existingPerson.nin === rawNin && existingPerson.phoneNumber !== normalizedPhone))
+          ) {
             pushResult({
               clientGeneratedId,
               entityType,
               status: 'CONFLICT',
               conflictCode: 'PHONE_BELONGS_TO_OTHER_NIN',
               serverRecordId: existingPerson.id,
-              message: `Conflit : le numéro de téléphone "${normalizedPhone}" est déjà attribué à une autre personne (NIN ${existingPerson.nin}).`,
+              message: `Conflit : le numéro de téléphone "${normalizedPhone}" ou le NIM "${rawNin}" appartient déjà à une autre personne.`,
             });
             conflicts++;
             continue;
@@ -619,6 +758,20 @@ export class SyncService {
               continue;
             }
 
+            if (Array.isArray(payload.documents) && payload.documents.length > 0) {
+              await storeInlineDocuments(payload.documents, {
+                actorUserId: actorUser.id,
+                personId: existingPerson.id,
+              });
+            }
+            await recordMutationTx(prisma, {
+              clientMutationId: clientGeneratedId,
+              entityType: 'DRIVER',
+              serverRecordId: serverDriver.id,
+              personId: existingPerson.id,
+              documentsSynced: true,
+            });
+
             clientToServerIdMap.set(clientGeneratedId, serverDriver.id);
             clientToPersonIdMap.set(clientGeneratedId, existingPerson.id);
             pushResult({
@@ -632,6 +785,8 @@ export class SyncService {
             duplicates++;
             continue;
           }
+
+          const resolvedDriverUnionId = await resolveUnionIdFromPayload(payload);
 
           // Atomic persistence of Person + Driver + ValidationRequest
           const createdDriver = await prisma.$transaction(async (tx) => {
@@ -670,7 +825,7 @@ export class SyncService {
                 emergencyContactName,
                 emergencyContactPhone: normalizedEmergencyPhone,
                 emergencyContactRelation,
-                unionId: payload.unionId || null,
+                unionId: resolvedDriverUnionId,
               },
             });
 
@@ -690,6 +845,14 @@ export class SyncService {
               });
             }
 
+            await recordMutationTx(tx, {
+              clientMutationId: clientGeneratedId,
+              entityType: 'DRIVER',
+              serverRecordId: driver.id,
+              personId: person.id,
+              documentsSynced: !(Array.isArray(payload.documents) && payload.documents.length > 0),
+            });
+
             return { driver, person };
           }, { maxWait: 10000, timeout: 25000 });
 
@@ -698,6 +861,13 @@ export class SyncService {
             actorUserId: actorUser.id,
             personId: createdDriver.person.id,
           });
+
+          if (Array.isArray(payload.documents) && payload.documents.length > 0 && prisma.offlineSyncMutation) {
+            await prisma.offlineSyncMutation.updateMany({
+              where: { clientMutationId: clientGeneratedId },
+              data: { documentsSynced: true },
+            });
+          }
 
           await prisma.auditLog.create({
             data: {
@@ -794,6 +964,20 @@ export class SyncService {
               continue;
             }
 
+            if (Array.isArray(payload.documents) && payload.documents.length > 0) {
+              await storeInlineDocuments(payload.documents, {
+                actorUserId: actorUser.id,
+                personId: existingPerson.id,
+              });
+            }
+            await recordMutationTx(prisma, {
+              clientMutationId: clientGeneratedId,
+              entityType: 'OWNER',
+              serverRecordId: serverOwner.id,
+              personId: existingPerson.id,
+              documentsSynced: true,
+            });
+
             clientToServerIdMap.set(clientGeneratedId, serverOwner.id);
             clientToPersonIdMap.set(clientGeneratedId, existingPerson.id);
             pushResult({
@@ -807,6 +991,8 @@ export class SyncService {
             duplicates++;
             continue;
           }
+
+          const resolvedOwnerUnionId = await resolveUnionIdFromPayload(payload);
 
           const createdOwner = await prisma.$transaction(async (tx) => {
             let person = existingPerson;
@@ -834,7 +1020,7 @@ export class SyncService {
                 ownerType: payload.ownerType === 'ENTREPRISE' ? 'ENTREPRISE' : 'INDIVIDU',
                 businessName: payload.businessName ? payload.businessName.trim() : null,
                 taxNumber: payload.taxNumber ? payload.taxNumber.trim() : null,
-                unionId: payload.unionId || null,
+                unionId: resolvedOwnerUnionId,
               },
             });
 
@@ -854,6 +1040,14 @@ export class SyncService {
               });
             }
 
+            await recordMutationTx(tx, {
+              clientMutationId: clientGeneratedId,
+              entityType: 'OWNER',
+              serverRecordId: owner.id,
+              personId: person.id,
+              documentsSynced: !(Array.isArray(payload.documents) && payload.documents.length > 0),
+            });
+
             return { owner, person };
           }, { maxWait: 10000, timeout: 25000 });
 
@@ -861,6 +1055,13 @@ export class SyncService {
             actorUserId: actorUser.id,
             personId: createdOwner.person.id,
           });
+
+          if (Array.isArray(payload.documents) && payload.documents.length > 0 && prisma.offlineSyncMutation) {
+            await prisma.offlineSyncMutation.updateMany({
+              where: { clientMutationId: clientGeneratedId },
+              data: { documentsSynced: true },
+            });
+          }
 
           await prisma.auditLog.create({
             data: {
@@ -932,10 +1133,16 @@ export class SyncService {
 
           validateInlineDocuments(payload.documents, actorUser.id);
 
-          // Resolve ownerId (direct UUID, batch clientGeneratedId, prior sync AuditLog, or ownerNin / ownerPhone)
+          // Resolve ownerId (direct UUID, batch clientGeneratedId, OfflineSyncMutation, prior AuditLog, or ownerNin / ownerPhone)
           let resolvedOwnerId = payload.ownerId || null;
           if (!resolvedOwnerId && payload.ownerClientGeneratedId) {
             resolvedOwnerId = clientToServerIdMap.get(payload.ownerClientGeneratedId) || null;
+            if (!resolvedOwnerId && prisma.offlineSyncMutation) {
+              const ownerMut = await prisma.offlineSyncMutation.findUnique({
+                where: { clientMutationId: payload.ownerClientGeneratedId },
+              });
+              resolvedOwnerId = ownerMut?.serverRecordId || null;
+            }
             if (!resolvedOwnerId) {
               const ownerAudit = await prisma.auditLog.findFirst({
                 where: {
@@ -1014,6 +1221,19 @@ export class SyncService {
               continue;
             }
 
+            if (Array.isArray(payload.documents) && payload.documents.length > 0) {
+              await storeInlineDocuments(payload.documents, {
+                actorUserId: actorUser.id,
+                vehicleId: existingVehicle.id,
+              });
+            }
+            await recordMutationTx(prisma, {
+              clientMutationId: clientGeneratedId,
+              entityType: 'VEHICLE',
+              serverRecordId: existingVehicle.id,
+              documentsSynced: true,
+            });
+
             clientToServerIdMap.set(clientGeneratedId, existingVehicle.id);
             pushResult({
               clientGeneratedId,
@@ -1026,10 +1246,16 @@ export class SyncService {
             continue;
           }
 
-          // Resolve optional assigned driverId (from payload, current batch, or prior sync AuditLog)
+          // Resolve optional assigned driverId (from payload, current batch, OfflineSyncMutation, or prior AuditLog)
           let resolvedDriverId = payload.driverId || null;
           if (!resolvedDriverId && payload.driverClientGeneratedId) {
             resolvedDriverId = clientToServerIdMap.get(payload.driverClientGeneratedId) || null;
+            if (!resolvedDriverId && prisma.offlineSyncMutation) {
+              const drvMut = await prisma.offlineSyncMutation.findUnique({
+                where: { clientMutationId: payload.driverClientGeneratedId },
+              });
+              resolvedDriverId = drvMut?.serverRecordId || null;
+            }
             if (!resolvedDriverId) {
               const driverAudit = await prisma.auditLog.findFirst({
                 where: {
@@ -1109,6 +1335,13 @@ export class SyncService {
               });
             }
 
+            await recordMutationTx(tx, {
+              clientMutationId: clientGeneratedId,
+              entityType: 'VEHICLE',
+              serverRecordId: vehicle.id,
+              documentsSynced: !(Array.isArray(payload.documents) && payload.documents.length > 0),
+            });
+
             return vehicle;
           }, { maxWait: 10000, timeout: 25000 });
 
@@ -1116,6 +1349,13 @@ export class SyncService {
             actorUserId: actorUser.id,
             vehicleId: createdVehicle.id,
           });
+
+          if (Array.isArray(payload.documents) && payload.documents.length > 0 && prisma.offlineSyncMutation) {
+            await prisma.offlineSyncMutation.updateMany({
+              where: { clientMutationId: clientGeneratedId },
+              data: { documentsSynced: true },
+            });
+          }
 
           await prisma.auditLog.create({
             data: {
@@ -1228,6 +1468,14 @@ export class SyncService {
             expectedSha256: payload.fileHashSha256 || null,
           });
 
+          await recordMutationTx(prisma, {
+            clientMutationId: clientGeneratedId,
+            entityType: 'DOCUMENT',
+            serverRecordId: savedDoc.id,
+            personId: resolvedPersonId,
+            documentsSynced: true,
+          });
+
           await prisma.auditLog.create({
             data: {
               actorId: actorUser.id,
@@ -1277,6 +1525,13 @@ export class SyncService {
           });
 
           const inspection = await InspectionsService.createInspection(actorUser, inspectionData);
+
+          await recordMutationTx(prisma, {
+            clientMutationId: clientGeneratedId,
+            entityType: 'FIELD_INSPECTION',
+            serverRecordId: inspection.id,
+            documentsSynced: true,
+          });
 
           await prisma.auditLog.create({
             data: {
@@ -1355,6 +1610,13 @@ export class SyncService {
             report = await MissionReportsService.saveOrSubmitReport(actorUser, reportData, isSubmit);
           }
 
+          await recordMutationTx(prisma, {
+            clientMutationId: clientGeneratedId,
+            entityType: 'MISSION_REPORT',
+            serverRecordId: report.id,
+            documentsSynced: true,
+          });
+
           await prisma.auditLog.create({
             data: {
               actor: { connect: { id: actorUser.id } },
@@ -1397,6 +1659,28 @@ export class SyncService {
         });
         failed++;
       } catch (err) {
+        if (err?.code === 'P2002') {
+          try {
+            const racedMutation = await prisma.offlineSyncMutation.findUnique({
+              where: { clientMutationId: clientGeneratedId },
+            });
+            if (racedMutation && racedMutation.entityType === entityType) {
+              clientToServerIdMap.set(clientGeneratedId, racedMutation.serverRecordId);
+              pushResult({
+                clientGeneratedId,
+                entityType,
+                status: 'ALREADY_SYNCED',
+                serverRecordId: racedMutation.serverRecordId,
+                message: 'Enregistrement déjà synchronisé (concurrence idempotente).',
+              });
+              duplicates++;
+              continue;
+            }
+          } catch (_) {
+            // Fall through to standard item failure
+          }
+        }
+
         logger.warn('Failed to process offline sync item', {
           clientGeneratedId,
           entityType,

@@ -1266,6 +1266,28 @@ export const IT_GLOBAL_MODULES = {
       status: 'ATTACHED',
     }),
   },
+
+  offlineSyncMutation: {
+    moduleKey: 'offlineSyncMutation',
+    domain: 'AUDIT_SYSTEM',
+    labelFr: 'Mutations Synchronisation Hors-Ligne',
+    tableName: 'offline_sync_mutations',
+    delegate: 'offlineSyncMutation',
+    searchFields: ['id', 'clientMutationId', 'agentUserId', 'entityType', 'serverRecordId', 'deviceId'],
+    orderBy: { updatedAt: 'desc' },
+    supportsDetach: false,
+    dependencyNotes: 'Journal d idempotence atomique pour éviter les doublons de synchronisation mobile.',
+    editableFields: [
+      field('status', 'Statut', 'string', { minLength: 2 }),
+      field('documentsSynced', 'Documents synchronisés', 'boolean'),
+    ],
+    formatSummary: (r) => ({
+      title: `${r.entityType} — ${r.clientMutationId.slice(0, 8)}`,
+      subtitle: `Agent ${r.agentUserId} • Serveur ${r.serverRecordId || '-'}`,
+      code: r.status,
+      status: r.documentsSynced ? 'DOCS_OK' : 'DOCS_PENDING',
+    }),
+  },
 };
 
 export function assertMutableModule(moduleKey) {

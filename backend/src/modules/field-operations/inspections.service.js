@@ -378,7 +378,7 @@ export class InspectionsService {
       });
 
       return inspection;
-    });
+    }, { maxWait: 10000, timeout: 25000 });
 
     SocketService.emitNotification(
       `commune:${assignment.communeId}`,

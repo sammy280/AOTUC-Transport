@@ -643,6 +643,16 @@ class _SyncManagementViewState extends State<SyncManagementView> {
             ),
             const SizedBox(height: 6),
             Text(
+              _statusDetailedDescription(status),
+              key: Key('sync_status_detail_$clientId'),
+              style: TextStyle(
+                fontSize: 10,
+                fontWeight: FontWeight.w600,
+                color: _statusTextColor(status),
+              ),
+            ),
+            const SizedBox(height: 4),
+            Text(
               _buildRecordPrimaryTitle(entityType, payload),
               style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w600),
             ),
@@ -889,6 +899,23 @@ class _SyncManagementViewState extends State<SyncManagementView> {
         return 'CONFLIT DÉTECTÉ';
       case 'FAILED':
         return 'ÉCHEC';
+      default:
+        return status;
+    }
+  }
+
+  String _statusDetailedDescription(String status) {
+    switch (status) {
+      case 'PENDING':
+        return 'Enregistré localement • En attente de synchronisation';
+      case 'SYNCING':
+        return 'Synchronisation en cours vers AOTUC';
+      case 'SYNCED':
+        return 'Synchronisé avec succès';
+      case 'CONFLICT':
+        return 'Action nécessaire : conflit serveur à corriger';
+      case 'FAILED':
+        return 'Échec de synchronisation • Réessai automatique/manuel disponible';
       default:
         return status;
     }

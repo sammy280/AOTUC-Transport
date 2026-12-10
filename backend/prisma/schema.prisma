@@ -207,6 +207,7 @@ model AuditLog {
 
   @@index([actorId])
   @@index([action])
+  @@index([action, targetRecordId])
   @@index([targetModule])
   @@index([targetRecordId])
   @@index([communeId])
@@ -618,7 +619,9 @@ model Document {
 
   @@index([uploadedByUserId])
   @@index([personId])
+  @@index([personId, category])
   @@index([vehicleId])
+  @@index([vehicleId, category])
   @@index([unionId])
   @@index([authorityId])
   @@index([category])
@@ -1398,6 +1401,7 @@ model ItSecurityTrace {
 
   @@index([actorId])
   @@index([action])
+  @@index([action, targetRecordId])
   @@index([targetModule])
   @@index([targetRecordId])
   @@index([createdAt])
@@ -1485,4 +1489,27 @@ model ChatAttachment {
   @@index([conversationId])
   @@index([uploadedByUserId])
   @@map("chat_attachments")
+}
+
+// ==============================================================================
+// 13. OFFLINE SYNC & REGISTRATION IDEMPOTENCY TRACKING
+// ==============================================================================
+
+model OfflineSyncMutation {
+  id               String   @id @default(uuid())
+  clientMutationId String   @unique @map("client_mutation_id")
+  deviceId         String?  @map("device_id")
+  agentUserId      String   @map("agent_user_id")
+  entityType       String   @map("entity_type")
+  serverRecordId   String?  @map("server_record_id")
+  personId         String?  @map("person_id")
+  status           String   @default("SUCCEEDED")
+  documentsSynced  Boolean  @default(false) @map("documents_synced")
+  createdAt        DateTime @default(now()) @map("created_at")
+  updatedAt        DateTime @updatedAt @map("updated_at")
+
+  @@index([agentUserId])
+  @@index([serverRecordId])
+  @@index([entityType])
+  @@map("offline_sync_mutations")
 }

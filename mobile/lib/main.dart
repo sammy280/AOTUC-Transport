@@ -2,7 +2,9 @@ import 'dart:convert';
 import 'dart:typed_data';
 import 'package:flutter/material.dart';
 import 'core/auth/auth_service.dart';
+import 'core/database/offline_database.dart';
 import 'core/services/chat_service.dart';
+import 'core/sync/sync_manager.dart';
 import 'features/auth/views/login_view.dart';
 import 'features/chat/views/chat_view.dart';
 import 'features/enrolment/views/enrolment_form_view.dart';
@@ -90,11 +92,50 @@ class MainNavigationScreen extends StatefulWidget {
 class _MainNavigationScreenState extends State<MainNavigationScreen> {
   int _currentIndex = 0;
   int _chatUnreadCount = 0;
+  int _syncActionableCount = 0;
+  late final SyncManager _syncManager;
 
   @override
   void initState() {
     super.initState();
+    _syncManager = SyncManager.sharedFor(widget.authService);
+    _syncManager.addListener(_onSyncChanged);
+    _initSyncMonitor();
     _refreshChatUnread();
+  }
+
+  Future<void> _initSyncMonitor() async {
+    await _syncManager.initialize();
+    await _refreshSyncBadgeCount();
+    try {
+      final devId = await widget.authService.getOrCreateDeviceId();
+      await _syncManager.checkConnectivityAndAutoSync(devId);
+      _syncManager.startBackgroundMonitor(devId);
+    } catch (_) {}
+  }
+
+  void _onSyncChanged() {
+    _refreshSyncBadgeCount();
+  }
+
+  Future<void> _refreshSyncBadgeCount() async {
+    final user = widget.authService.currentUser;
+    if (user == null) return;
+    try {
+      final cnt = await OfflineDatabase.instance.getActionableQueueCount(
+        agentUserId: user.id,
+      );
+      if (mounted && _syncActionableCount != cnt) {
+        setState(() => _syncActionableCount = cnt);
+      }
+    } catch (_) {}
+  }
+
+  @override
+  void dispose() {
+    _syncManager.removeListener(_onSyncChanged);
+    _syncManager.stopBackgroundMonitor();
+    super.dispose();
   }
 
   Future<void> _refreshChatUnread() async {
@@ -116,8 +157,16 @@ class _MainNavigationScreenState extends State<MainNavigationScreen> {
     final screens = <Widget>[
       QrScannerView(authService: widget.authService),
       if (canMissions) MissionsView(authService: widget.authService),
-      if (canEnrol) EnrolmentFormView(authService: widget.authService),
-      if (canEnrol) SyncManagementView(authService: widget.authService),
+      if (canEnrol)
+        EnrolmentFormView(
+          authService: widget.authService,
+          syncManager: _syncManager,
+        ),
+      if (canEnrol)
+        SyncManagementView(
+          authService: widget.authService,
+          syncManager: _syncManager,
+        ),
       ChatView(
         authService: widget.authService,
         onUnreadCountChanged: (count) {
@@ -145,8 +194,12 @@ class _MainNavigationScreenState extends State<MainNavigationScreen> {
           label: 'Enrôlement Terrain',
         ),
       if (canEnrol)
-        const NavigationDestination(
-          icon: Icon(Icons.cloud_sync),
+        NavigationDestination(
+          icon: Badge(
+            isLabelVisible: _syncActionableCount > 0,
+            label: Text('$_syncActionableCount'),
+            child: const Icon(Icons.cloud_sync),
+          ),
           label: 'Synchronisation',
         ),
       NavigationDestination(

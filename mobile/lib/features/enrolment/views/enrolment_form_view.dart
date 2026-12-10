@@ -12,11 +12,13 @@ import '../../../core/sync/sync_manager.dart';
 class EnrolmentFormView extends StatefulWidget {
   final AuthService authService;
   final RegistrationApiService? apiService;
+  final SyncManager? syncManager;
 
   const EnrolmentFormView({
     super.key,
     required this.authService,
     this.apiService,
+    this.syncManager,
   });
 
   @override
@@ -46,10 +48,19 @@ class _EnrolmentFormViewState extends State<EnrolmentFormView> {
   int _activeSection = 0;
 
   int _pendingCount = 0;
+  Map<String, int> _statusCounts = const {
+    'PENDING': 0,
+    'SYNCING': 0,
+    'SYNCED': 0,
+    'FAILED': 0,
+    'CONFLICT': 0,
+    'TOTAL': 0,
+  };
   bool _isSubmitting = false;
   bool _isSyncing = false;
   String? _statusMessage;
   bool _statusIsError = false;
+  final Map<String, Uint8List> _previewBytesCache = {};
 
   // Reference Catalog (Owners, Drivers, Lines, Unions)
   ReferenceCatalog _catalog = const ReferenceCatalog();
@@ -141,6 +152,7 @@ class _EnrolmentFormViewState extends State<EnrolmentFormView> {
     super.initState();
     _apiService =
         widget.apiService ?? RegistrationApiService(authService: widget.authService);
+    widget.syncManager?.addListener(_onSharedSyncChanged);
     final user = widget.authService.currentUser;
     if (user != null) {
       _drvSelectedCommune = user.assignedCommuneName ?? _allCommunes.first;
@@ -150,8 +162,16 @@ class _EnrolmentFormViewState extends State<EnrolmentFormView> {
     _refreshOutboxAndCatalog();
   }
 
+  void _onSharedSyncChanged() {
+    if (mounted) {
+      _refreshOutboxAndCatalog(awaitNetwork: false);
+    }
+  }
+
   @override
   void dispose() {
+    widget.syncManager?.removeListener(_onSharedSyncChanged);
+    _previewBytesCache.clear();
     _drvFirstNameCtrl.dispose();
     _drvLastNameCtrl.dispose();
     _drvNinCtrl.dispose();
@@ -198,23 +218,87 @@ class _EnrolmentFormViewState extends State<EnrolmentFormView> {
     super.dispose();
   }
 
-  Future<void> _refreshOutboxAndCatalog() async {
+  Map<String, dynamic> _resolveUnionReference(String? selectedUnionValue) {
+    if (selectedUnionValue == null || selectedUnionValue.trim().isEmpty) {
+      return const {'unionId': null, 'unionClientGeneratedId': null};
+    }
+    for (final u in _catalog.unions) {
+      final serverId = u['id']?.toString();
+      final clientId = u['clientGeneratedId']?.toString();
+      if (serverId == selectedUnionValue || clientId == selectedUnionValue) {
+        final hasServerId = serverId != null && serverId.isNotEmpty && serverId != clientId;
+        return {
+          'unionId': hasServerId ? serverId : null,
+          'unionClientGeneratedId': hasServerId ? null : clientId,
+        };
+      }
+    }
+    return {'unionId': selectedUnionValue, 'unionClientGeneratedId': null};
+  }
+
+  Uint8List? _getCachedPreviewBytes(String cacheKey, String? rawB64) {
+    if (rawB64 == null || rawB64.isEmpty) return null;
+    final signature = '$cacheKey:${rawB64.length}:${rawB64.hashCode}';
+    final existing = _previewBytesCache[signature];
+    if (existing != null) return existing;
+    try {
+      final cleanB64 = rawB64.replaceFirst(RegExp(r'^data:[^;]+;base64,'), '');
+      final decoded = base64Decode(cleanB64);
+      if (decoded.isNotEmpty) {
+        if (_previewBytesCache.length > 40) {
+          _previewBytesCache.clear();
+        }
+        _previewBytesCache[signature] = decoded;
+        return decoded;
+      }
+    } catch (_) {}
+    return null;
+  }
+
+  Future<void> _refreshOutboxAndCatalog({bool awaitNetwork = false}) async {
     final user = widget.authService.currentUser;
     if (user == null) return;
 
-    final drafts = await OfflineDatabase.instance.getPendingSyncDrafts(
-      agentUserId: user.id,
-    );
-    final catalog = await _apiService.loadReferenceCatalog();
+    final results = await Future.wait([
+      OfflineDatabase.instance.getSyncStatusCounts(agentUserId: user.id),
+      _apiService.loadLocalReferenceCatalog(),
+    ]);
+    final counts = results[0] as Map<String, int>;
+    final localCatalog = results[1] as ReferenceCatalog;
 
     if (mounted) {
       setState(() {
-        _pendingCount = drafts.length;
-        _catalog = catalog;
+        _statusCounts = counts;
+        _pendingCount = counts['PENDING'] ?? 0;
+        _catalog = localCatalog;
         if (_catalog.owners.isNotEmpty && _selectedOwnerIndex == null) {
           _selectedOwnerIndex = 0;
         }
       });
+    }
+
+    if (awaitNetwork) {
+      final netCatalog = await _apiService.loadReferenceCatalog(includeNetwork: true);
+      if (mounted) {
+        setState(() {
+          _catalog = netCatalog;
+          if (_catalog.owners.isNotEmpty && _selectedOwnerIndex == null) {
+            _selectedOwnerIndex = 0;
+          }
+        });
+      }
+    } else if (widget.syncManager == null || widget.syncManager!.isOnline || !widget.syncManager!.hasVerifiedConnectivity) {
+      // Refresh catalog in the background without ever blocking the form submission spinner
+      _apiService.loadReferenceCatalog(includeNetwork: true).then((netCatalog) {
+        if (mounted) {
+          setState(() {
+            _catalog = netCatalog;
+            if (_catalog.owners.isNotEmpty && _selectedOwnerIndex == null) {
+              _selectedOwnerIndex = 0;
+            }
+          });
+        }
+      }).catchError((_) {});
     }
   }
 
@@ -286,16 +370,17 @@ class _EnrolmentFormViewState extends State<EnrolmentFormView> {
 
     try {
       final devId = await widget.authService.getOrCreateDeviceId();
-      final syncManager = SyncManager(
-        backendBaseUrl: widget.authService.backendBaseUrl,
-        authToken: token,
-        agentUserId: user.id,
-        deviceId: devId,
-        httpClient: widget.authService.httpClient,
-        authService: widget.authService,
-      );
+      final syncManager = widget.syncManager ??
+          SyncManager(
+            backendBaseUrl: widget.authService.backendBaseUrl,
+            authToken: token,
+            agentUserId: user.id,
+            deviceId: devId,
+            httpClient: widget.authService.httpClient,
+            authService: widget.authService,
+          );
       final summary = await syncManager.synchronizePendingDrafts(devId);
-      await _refreshOutboxAndCatalog();
+      await _refreshOutboxAndCatalog(awaitNetwork: false);
 
       if (mounted) {
         setState(() {
@@ -357,6 +442,7 @@ class _EnrolmentFormViewState extends State<EnrolmentFormView> {
       });
     }
 
+    final unionRef = _resolveUnionReference(_drvSelectedUnionId ?? user.unionId);
     final payload = <String, dynamic>{
       'firstName': _drvFirstNameCtrl.text.trim(),
       'lastName': _drvLastNameCtrl.text.trim(),
@@ -380,7 +466,9 @@ class _EnrolmentFormViewState extends State<EnrolmentFormView> {
       'licenseExpirationDate': _drvLicenseExpCtrl.text.trim().isEmpty
           ? null
           : _drvLicenseExpCtrl.text.trim(),
-      'unionId': _drvSelectedUnionId ?? user.unionId,
+      'unionId': unionRef['unionId'],
+      if (unionRef['unionClientGeneratedId'] != null)
+        'unionClientGeneratedId': unionRef['unionClientGeneratedId'],
       'registeredByUserId': user.id,
       if (_currentGps?.hasCoordinates == true) ...{
         'latitude': _currentGps!.latitude,
@@ -390,13 +478,18 @@ class _EnrolmentFormViewState extends State<EnrolmentFormView> {
       'documents': driverDocumentsJson,
     };
 
+    final knownOffline = widget.syncManager != null &&
+        widget.syncManager!.hasVerifiedConnectivity &&
+        !widget.syncManager!.isOnline;
+
     final res = await _apiService.submitRegistration(
       entityType: 'DRIVER',
       payload: payload,
       preferOffline: preferOffline,
+      knownOffline: knownOffline,
     );
 
-    await _refreshOutboxAndCatalog();
+    await _refreshOutboxAndCatalog(awaitNetwork: false);
 
     if (mounted) {
       setState(() {
@@ -417,6 +510,7 @@ class _EnrolmentFormViewState extends State<EnrolmentFormView> {
           _drvLicenseStatus = 'VALIDE';
           _drvLicenseStatusNoteCtrl.clear();
           _driverDocs.clear();
+          _previewBytesCache.clear();
         }
       });
     }
@@ -435,6 +529,7 @@ class _EnrolmentFormViewState extends State<EnrolmentFormView> {
         ? (user.assignedCommuneName ?? _ownSelectedCommune)
         : (_ownSelectedCommune ?? _allCommunes.first);
 
+    final ownUnionRef = _resolveUnionReference(_ownSelectedUnionId);
     final payload = <String, dynamic>{
       'ownerType': _ownerType,
       'firstName': _ownFirstNameCtrl.text.trim(),
@@ -448,7 +543,9 @@ class _EnrolmentFormViewState extends State<EnrolmentFormView> {
       'address': _ownAddressCtrl.text.trim().isEmpty ? null : _ownAddressCtrl.text.trim(),
       'commune': effectiveCommune,
       if (user.isCommuneRestricted && user.communeId != null) 'communeId': user.communeId,
-      'unionId': _ownSelectedUnionId,
+      'unionId': ownUnionRef['unionId'],
+      if (ownUnionRef['unionClientGeneratedId'] != null)
+        'unionClientGeneratedId': ownUnionRef['unionClientGeneratedId'],
       'registeredByUserId': user.id,
       if (_currentGps?.hasCoordinates == true) ...{
         'latitude': _currentGps!.latitude,
@@ -458,13 +555,18 @@ class _EnrolmentFormViewState extends State<EnrolmentFormView> {
       'documents': _ownerDocs.values.map((d) => d.toJson()).toList(),
     };
 
+    final knownOffline = widget.syncManager != null &&
+        widget.syncManager!.hasVerifiedConnectivity &&
+        !widget.syncManager!.isOnline;
+
     final res = await _apiService.submitRegistration(
       entityType: 'OWNER',
       payload: payload,
       preferOffline: preferOffline,
+      knownOffline: knownOffline,
     );
 
-    await _refreshOutboxAndCatalog();
+    await _refreshOutboxAndCatalog(awaitNetwork: false);
 
     if (mounted) {
       setState(() {
@@ -481,6 +583,7 @@ class _EnrolmentFormViewState extends State<EnrolmentFormView> {
           _ownEmailCtrl.clear();
           _ownAddressCtrl.clear();
           _ownerDocs.clear();
+          _previewBytesCache.clear();
         }
       });
     }
@@ -569,13 +672,18 @@ class _EnrolmentFormViewState extends State<EnrolmentFormView> {
       'documents': vehicleDocumentsJson,
     };
 
+    final knownOffline = widget.syncManager != null &&
+        widget.syncManager!.hasVerifiedConnectivity &&
+        !widget.syncManager!.isOnline;
+
     final res = await _apiService.submitRegistration(
       entityType: 'VEHICLE',
       payload: payload,
       preferOffline: preferOffline,
+      knownOffline: knownOffline,
     );
 
-    await _refreshOutboxAndCatalog();
+    await _refreshOutboxAndCatalog(awaitNetwork: false);
 
     if (mounted) {
       setState(() {
@@ -594,6 +702,7 @@ class _EnrolmentFormViewState extends State<EnrolmentFormView> {
           _vehCardStatus = 'VALIDE';
           _vehCardStatusNoteCtrl.clear();
           _vehicleDocs.clear();
+          _previewBytesCache.clear();
         }
       });
     }
@@ -612,10 +721,18 @@ class _EnrolmentFormViewState extends State<EnrolmentFormView> {
         ? _unionCustomFonctionCtrl.text.trim()
         : _unionFonction;
 
-    final phoneClean = _unionPhoneCtrl.text.trim();
-    final hasValidPhone = phoneClean.isNotEmpty &&
-        phoneClean != '+224' &&
-        phoneClean.replaceAll(RegExp(r'\s+'), '').length > 4;
+    final rawPhone = _unionPhoneCtrl.text.trim();
+    final compactPhone = rawPhone.replaceAll(RegExp(r'[\s\-\.\(\)]'), '');
+    String? normalizedPhone;
+    if (compactPhone.isNotEmpty && compactPhone != '+224' && compactPhone != '00224') {
+      if (compactPhone.startsWith('00224')) {
+        normalizedPhone = '+${compactPhone.substring(2)}';
+      } else if (compactPhone.startsWith('+224')) {
+        normalizedPhone = compactPhone;
+      } else {
+        normalizedPhone = '+224$compactPhone';
+      }
+    }
 
     final payload = <String, dynamic>{
       'code': _unionCodeCtrl.text.trim().toUpperCase(),
@@ -630,7 +747,7 @@ class _EnrolmentFormViewState extends State<EnrolmentFormView> {
       'cniNumber': _unionCniCtrl.text.trim().isEmpty
           ? null
           : _unionCniCtrl.text.trim().toUpperCase(),
-      'contactPhone': hasValidPhone ? phoneClean : null,
+      'contactPhone': normalizedPhone,
       'contactEmail': _unionEmailCtrl.text.trim().isEmpty
           ? null
           : _unionEmailCtrl.text.trim().toLowerCase(),
@@ -650,13 +767,18 @@ class _EnrolmentFormViewState extends State<EnrolmentFormView> {
       'documents': _unionDocs.values.map((d) => d.toJson()).toList(),
     };
 
+    final knownOffline = widget.syncManager != null &&
+        widget.syncManager!.hasVerifiedConnectivity &&
+        !widget.syncManager!.isOnline;
+
     final res = await _apiService.submitRegistration(
       entityType: 'UNION',
       payload: payload,
       preferOffline: preferOffline,
+      knownOffline: knownOffline,
     );
 
-    await _refreshOutboxAndCatalog();
+    await _refreshOutboxAndCatalog(awaitNetwork: false);
 
     if (mounted) {
       setState(() {
@@ -674,6 +796,7 @@ class _EnrolmentFormViewState extends State<EnrolmentFormView> {
           _unionEmailCtrl.clear();
           _unionAddressCtrl.clear();
           _unionDocs.clear();
+          _previewBytesCache.clear();
         }
       });
     }
@@ -748,29 +871,106 @@ class _EnrolmentFormViewState extends State<EnrolmentFormView> {
               borderRadius: BorderRadius.circular(10),
               border: Border.all(color: const Color(0xFFCBD5E1)),
             ),
-            child: Row(
-              mainAxisAlignment: MainAxisAlignment.spaceBetween,
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
                 Row(
+                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
                   children: [
-                    const Icon(Icons.outbox, color: Color(0xFF0B1E36), size: 20),
-                    const SizedBox(width: 8),
-                    Text(
-                      'File d attente (${user.firstName}) : $_pendingCount dossier(s)',
-                      key: const Key('pending_drafts_counter'),
-                      style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 12),
+                    Expanded(
+                      child: Row(
+                        children: [
+                          const Icon(Icons.outbox, color: Color(0xFF0B1E36), size: 20),
+                          const SizedBox(width: 8),
+                          Expanded(
+                            child: Text(
+                              'File d attente (${user.firstName}) : $_pendingCount dossier(s)',
+                              key: const Key('pending_drafts_counter'),
+                              style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 12),
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                    if (widget.syncManager != null) ...[
+                      Container(
+                        key: const Key('enrolment_connectivity_badge'),
+                        padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                        decoration: BoxDecoration(
+                          color: widget.syncManager!.isOnline
+                              ? const Color(0xFFDCFCE7)
+                              : const Color(0xFFFEE2E2),
+                          borderRadius: BorderRadius.circular(8),
+                        ),
+                        child: Text(
+                          widget.syncManager!.isOnline ? 'EN LIGNE' : 'HORS-LIGNE',
+                          style: TextStyle(
+                            fontSize: 9,
+                            fontWeight: FontWeight.bold,
+                            color: widget.syncManager!.isOnline
+                                ? const Color(0xFF166534)
+                                : const Color(0xFF991B1B),
+                          ),
+                        ),
+                      ),
+                      const SizedBox(width: 6),
+                    ],
+                    TextButton.icon(
+                      key: const Key('sync_drafts_button'),
+                      onPressed: ((_pendingCount > 0 || (_statusCounts['FAILED'] ?? 0) > 0) &&
+                              !(_isSyncing || (widget.syncManager?.isSyncing ?? false)))
+                          ? _syncDraftsNow
+                          : null,
+                      icon: const Icon(Icons.sync, size: 14),
+                      label: Text(
+                        (_isSyncing || (widget.syncManager?.isSyncing ?? false))
+                            ? 'Synchro...'
+                            : 'Envoyer',
+                        style: const TextStyle(fontSize: 11),
+                      ),
                     ),
                   ],
                 ),
-                TextButton.icon(
-                  key: const Key('sync_drafts_button'),
-                  onPressed: (_pendingCount > 0 && !_isSyncing) ? _syncDraftsNow : null,
-                  icon: const Icon(Icons.sync, size: 14),
-                  label: Text(
-                    _isSyncing ? 'Envoi...' : 'Envoyer',
-                    style: const TextStyle(fontSize: 11),
+                if ((_statusCounts['TOTAL'] ?? 0) > 0) ...[
+                  const SizedBox(height: 6),
+                  Wrap(
+                    spacing: 6,
+                    runSpacing: 4,
+                    children: [
+                      if ((_statusCounts['PENDING'] ?? 0) > 0)
+                        _buildMiniSyncPill(
+                          'En attente: ${_statusCounts['PENDING']}',
+                          const Color(0xFFFEF3C7),
+                          const Color(0xFF92400E),
+                        ),
+                      if ((_statusCounts['SYNCING'] ?? 0) > 0 ||
+                          (widget.syncManager?.isSyncing ?? false))
+                        _buildMiniSyncPill(
+                          'Synchronisation en cours',
+                          const Color(0xFFDBEAFE),
+                          const Color(0xFF1E40AF),
+                        ),
+                      if ((_statusCounts['SYNCED'] ?? 0) > 0)
+                        _buildMiniSyncPill(
+                          'Synchronisé avec succès: ${_statusCounts['SYNCED']}',
+                          const Color(0xFFD1FAE5),
+                          const Color(0xFF065F46),
+                        ),
+                      if ((_statusCounts['FAILED'] ?? 0) > 0)
+                        _buildMiniSyncPill(
+                          'Échec: ${_statusCounts['FAILED']}',
+                          const Color(0xFFFEE2E2),
+                          const Color(0xFF991B1B),
+                        ),
+                      if ((_statusCounts['CONFLICT'] ?? 0) > 0)
+                        _buildMiniSyncPill(
+                          'Action nécessaire: ${_statusCounts['CONFLICT']}',
+                          const Color(0xFFFFEDD5),
+                          const Color(0xFF9A3412),
+                        ),
+                    ],
                   ),
-                ),
+                ],
               ],
             ),
           ),
@@ -1007,22 +1207,30 @@ class _EnrolmentFormViewState extends State<EnrolmentFormView> {
     );
   }
 
+  Widget _buildMiniSyncPill(String text, Color bg, Color fg) {
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+      decoration: BoxDecoration(
+        color: bg,
+        borderRadius: BorderRadius.circular(6),
+      ),
+      child: Text(
+        text,
+        style: TextStyle(fontSize: 9, fontWeight: FontWeight.bold, color: fg),
+      ),
+    );
+  }
+
   Widget _buildDocumentCaptureRow({
     required Map<String, CapturedDocument> docsMap,
     required String category,
     required String label,
   }) {
     final captured = docsMap[category];
-    Uint8List? previewBytes;
-    if (captured != null && captured.base64Data.isNotEmpty) {
-      try {
-        final cleanB64 =
-            captured.base64Data.replaceFirst(RegExp(r'^data:[^;]+;base64,'), '');
-        previewBytes = base64Decode(cleanB64);
-      } catch (_) {
-        previewBytes = null;
-      }
-    }
+    final Uint8List? previewBytes = _getCachedPreviewBytes(
+      category,
+      captured?.base64Data,
+    );
 
     return Container(
       margin: const EdgeInsets.only(bottom: 8),
@@ -2258,7 +2466,7 @@ class _EnrolmentFormViewState extends State<EnrolmentFormView> {
                   key: const Key('union_fonction_dropdown'),
                   initialValue: _unionFonction,
                   decoration: const InputDecoration(
-                    labelText: 'Fonction officielle *',
+                    labelText: 'Fonction officielle',
                     border: OutlineInputBorder(),
                     contentPadding: EdgeInsets.symmetric(horizontal: 10, vertical: 8),
                   ),
@@ -2281,13 +2489,10 @@ class _EnrolmentFormViewState extends State<EnrolmentFormView> {
                     key: const Key('union_custom_fonction_input'),
                     controller: _unionCustomFonctionCtrl,
                     decoration: const InputDecoration(
-                      labelText: 'Préciser la fonction *',
+                      labelText: 'Préciser la fonction (optionnel)',
                       border: OutlineInputBorder(),
                       contentPadding: EdgeInsets.symmetric(horizontal: 10, vertical: 8),
                     ),
-                    validator: (v) => (_unionFonction == 'Autre' && (v == null || v.trim().isEmpty))
-                        ? 'Veuillez préciser la fonction'
-                        : null,
                   ),
                 ),
               ],
@@ -2312,11 +2517,23 @@ class _EnrolmentFormViewState extends State<EnrolmentFormView> {
                 child: TextFormField(
                   key: const Key('union_phone_input'),
                   controller: _unionPhoneCtrl,
+                  keyboardType: TextInputType.phone,
                   decoration: const InputDecoration(
                     labelText: 'Téléphone de Contact',
+                    hintText: '+224 6XX XX XX XX',
                     border: OutlineInputBorder(),
                     contentPadding: EdgeInsets.symmetric(horizontal: 10, vertical: 8),
                   ),
+                  validator: (v) {
+                    final cleaned = (v ?? '').replaceAll(RegExp(r'[\s\-\.\(\)]'), '').trim();
+                    if (cleaned.isEmpty || cleaned == '+224' || cleaned == '00224') {
+                      return null;
+                    }
+                    if (!RegExp(r'^(\+224|00224)?[6][0-9]{8}$').hasMatch(cleaned)) {
+                      return 'Numéro guinéen invalide (ex: 622123456)';
+                    }
+                    return null;
+                  },
                 ),
               ),
             ],
@@ -2328,11 +2545,20 @@ class _EnrolmentFormViewState extends State<EnrolmentFormView> {
                 child: TextFormField(
                   key: const Key('union_email_input'),
                   controller: _unionEmailCtrl,
+                  keyboardType: TextInputType.emailAddress,
                   decoration: const InputDecoration(
                     labelText: 'Email de Contact',
                     border: OutlineInputBorder(),
                     contentPadding: EdgeInsets.symmetric(horizontal: 10, vertical: 8),
                   ),
+                  validator: (v) {
+                    final cleaned = (v ?? '').trim();
+                    if (cleaned.isEmpty) return null;
+                    if (!RegExp(r'^[^\s@]+@[^\s@]+\.[^\s@]+$').hasMatch(cleaned)) {
+                      return 'Adresse email invalide';
+                    }
+                    return null;
+                  },
                 ),
               ),
               const SizedBox(width: 8),
@@ -2470,16 +2696,11 @@ class _EnrolmentFormViewState extends State<EnrolmentFormView> {
         else
           ..._searchResults.map(
             (item) {
-              Uint8List? photoBytes;
               final rawB64 = item['photoBase64']?.toString();
-              if (rawB64 != null && rawB64.isNotEmpty) {
-                try {
-                  final cleanB64 = rawB64.replaceFirst(RegExp(r'^data:[^;]+;base64,'), '');
-                  photoBytes = base64Decode(cleanB64);
-                } catch (_) {
-                  photoBytes = null;
-                }
-              }
+              final Uint8List? photoBytes = _getCachedPreviewBytes(
+                'search_${item['title'] ?? ''}',
+                rawB64,
+              );
               return Card(
                 margin: const EdgeInsets.only(bottom: 8),
                 child: ListTile(

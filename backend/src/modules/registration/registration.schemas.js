@@ -132,6 +132,7 @@ export const registerDriverSchema = z
       .nullable()
       .transform((v) => (v && String(v).trim() ? String(v).trim() : null)),
     unionId: z.string().uuid('Syndicat invalide.').optional().nullable(),
+    clientGeneratedId: z.string().uuid().optional().nullable(),
     documents: z.array(inlineDocumentSchema).optional(),
     ...gpsFields,
   })
@@ -170,6 +171,7 @@ export const registerOwnerSchema = z.object({
   businessName: z.string().optional().nullable(),
   taxNumber: z.string().optional().nullable(),
   unionId: z.string().uuid('Syndicat invalide.').optional().nullable(),
+  clientGeneratedId: z.string().uuid().optional().nullable(),
   documents: z.array(inlineDocumentSchema).optional(),
   ...gpsFields,
 });
@@ -320,6 +322,7 @@ export const registerVehicleSchema = z.object({
   inspectionCertificateNumber: z.string().optional().nullable(),
   inspectionCenter: z.string().optional().nullable(),
   inspectionExpirationDate: z.string().optional().nullable(),
+  clientGeneratedId: z.string().uuid().optional().nullable(),
   documents: z.array(inlineDocumentSchema).optional(),
   ...gpsFields,
 });

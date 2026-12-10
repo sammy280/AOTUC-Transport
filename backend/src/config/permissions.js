@@ -69,6 +69,7 @@ export const PERMISSIONS = {
   MISSION_REPORTS_READ: 'mission_reports.read',
 
   // 8. Transport Unions / Syndicats Management
+  UNIONS_CREATE: 'unions.create',
   UNIONS_MANAGE: 'unions.manage',
   UNIONS_READ: 'unions.read',
 
@@ -301,6 +302,7 @@ export const ROLE_PERMISSIONS = {
     PERMISSIONS.INSPECTIONS_READ,
     PERMISSIONS.MISSION_REPORTS_SUBMIT,
     PERMISSIONS.MISSION_REPORTS_READ,
+    PERMISSIONS.UNIONS_CREATE,
     PERMISSIONS.UNIONS_READ,
     PERMISSIONS.CHAT_ACCESS,
   ],

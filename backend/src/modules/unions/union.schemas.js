@@ -1,6 +1,29 @@
 import { z } from 'zod';
 
-const phoneRegex = /^(\+224|00224)?\s*[6][12567]\d{7}$/;
+const phoneRegex = /^(\+224|00224)?[6][0-9]{8}$/;
+
+export function normalizeUnionPhone(phone) {
+  let cleaned = String(phone || '').replace(/[\s\-\.\(\)]/g, '');
+  if (!cleaned || cleaned === '+224' || cleaned === '00224') return null;
+  if (cleaned.startsWith('00224')) {
+    cleaned = '+' + cleaned.substring(2);
+  } else if (!cleaned.startsWith('+224')) {
+    cleaned = '+224' + cleaned;
+  }
+  return cleaned;
+}
+
+const optionalNullableString = (maxLen, label) =>
+  z
+    .any()
+    .optional()
+    .nullable()
+    .transform((v) => {
+      if (v === undefined || v === null) return null;
+      const cleaned = String(v).trim();
+      return cleaned.length > 0 ? cleaned : null;
+    })
+    .refine((v) => v === null || v.length <= maxLen, `${label} ne doit pas dépasser ${maxLen} caractères.`);
 
 export const createUnionSchema = z.object({
   name: z
@@ -14,42 +37,11 @@ export const createUnionSchema = z.object({
     .min(2, 'Le sigle doit comporter au moins 2 caractères.')
     .max(20, 'Le sigle ne doit pas dépasser 20 caractères.')
     .transform((val) => val.toUpperCase()),
-  registrationNumber: z
-    .string()
-    .trim()
-    .min(2, "Le numéro d'agrément doit comporter au moins 2 caractères.")
-    .max(100)
-    .optional()
-    .nullable()
-    .or(z.literal('')),
-  presidentName: z
-    .string()
-    .trim()
-    .min(2, 'Le nom du responsable doit comporter au moins 2 caractères.')
-    .max(150)
-    .optional()
-    .nullable()
-    .or(z.literal('')),
-  fonction: z
-    .string()
-    .trim()
-    .max(100, 'La fonction ne doit pas dépasser 100 caractères.')
-    .optional()
-    .nullable()
-    .or(z.literal('')),
-  photoUrl: z
-    .string()
-    .trim()
-    .optional()
-    .nullable()
-    .or(z.literal('')),
-  cniNumber: z
-    .string()
-    .trim()
-    .max(50, 'Le numéro de CNI ne doit pas dépasser 50 caractères.')
-    .optional()
-    .nullable()
-    .or(z.literal('')),
+  registrationNumber: optionalNullableString(100, "Le numéro d'agrément"),
+  presidentName: optionalNullableString(150, 'Le nom du responsable'),
+  fonction: optionalNullableString(100, 'La fonction'),
+  photoUrl: optionalNullableString(500, 'URL photo'),
+  cniNumber: optionalNullableString(50, 'Le numéro de CNI'),
   documents: z
     .array(
       z.object({
@@ -60,49 +52,48 @@ export const createUnionSchema = z.object({
           'ATTESTATION_SYNDICALE',
           'AUTRE',
         ]),
+        status: z.enum(['VALIDE', 'NON_VALIDE', 'PAS_DISPONIBLE']).optional(),
+        statusNote: z.string().max(500).optional().nullable(),
         originalName: z.string().optional(),
         mimeType: z.string().optional(),
         base64Data: z.string().optional(),
+        sizeBytes: z.number().optional(),
         fileHashSha256: z.string().optional(),
       })
     )
     .optional()
     .nullable(),
   contactPhone: z
-    .string()
-    .transform((v) => (v ? v.replace(/[\s\-\.\(\)]/g, '') : v))
-    .refine((v) => !v || phoneRegex.test(v), {
-      message: 'Numéro de téléphone guinéen invalide (+224 6XX XX XX XX).',
+    .any()
+    .optional()
+    .nullable()
+    .transform((v) => {
+      if (v === undefined || v === null) return null;
+      const cleaned = String(v).replace(/[\s\-\.\(\)]/g, '').trim();
+      if (!cleaned || cleaned === '+224' || cleaned === '00224') return null;
+      return cleaned;
     })
-    .optional()
-    .nullable()
-    .or(z.literal('')),
+    .refine((v) => !v || phoneRegex.test(v), {
+      message: 'Numéro de téléphone guinéen invalide (ex: 622123456, +224 622 12 34 56).',
+    })
+    .transform((v) => (v ? normalizeUnionPhone(v) : null)),
   contactEmail: z
-    .string()
-    .trim()
-    .email('Adresse email invalide.')
+    .any()
     .optional()
     .nullable()
-    .or(z.literal('')),
-  headquartersAddress: z
-    .string()
-    .trim()
-    .max(255)
-    .optional()
-    .nullable()
-    .or(z.literal('')),
-  communeId: z
-    .string()
-    .uuid('Commune de rattachement invalide.')
-    .optional()
-    .nullable()
-    .or(z.literal('')),
-  logoUrl: z
-    .string()
-    .trim()
-    .optional()
-    .nullable()
-    .or(z.literal('')),
+    .transform((v) => {
+      if (v === undefined || v === null) return null;
+      const cleaned = String(v).trim().toLowerCase();
+      return cleaned.length > 0 ? cleaned : null;
+    })
+    .refine((v) => !v || /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(v), {
+      message: 'Adresse email invalide.',
+    }),
+  headquartersAddress: optionalNullableString(255, "L'adresse du siège"),
+  communeId: optionalNullableString(100, 'La commune de rattachement'),
+  commune: optionalNullableString(100, 'La commune de rattachement'),
+  clientGeneratedId: z.string().uuid().optional().nullable(),
+  logoUrl: optionalNullableString(500, 'URL logo'),
   latitude: z.coerce.number().min(-90).max(90).optional().nullable(),
   longitude: z.coerce.number().min(-180).max(180).optional().nullable(),
   status: z

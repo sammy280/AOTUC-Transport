@@ -17,8 +17,13 @@ class OfflineDatabase {
   static final Map<String, Map<String, dynamic>> _memorySyncMeta = {};
   static final Map<String, Map<String, dynamic>> _memoryFieldAssignments = {};
   static final Map<String, Map<String, dynamic>> _memoryCachedUnions = {};
+  static final Map<String, Map<String, dynamic>> _memoryCachedOwners = {};
+  static final Map<String, Map<String, dynamic>> _memoryCachedDrivers = {};
+  static final Map<String, Map<String, dynamic>> _memoryCachedLines = {};
 
-  OfflineDatabase._init();
+  OfflineDatabase._init() {
+    LocalCryptoService.registerEncryptedDataPresenceCheck(hasAnyEncryptedDrafts);
+  }
 
   static void enableInMemoryTestMode() {
     _useInMemoryTestStore = true;
@@ -29,6 +34,9 @@ class OfflineDatabase {
     _memorySyncMeta.clear();
     _memoryFieldAssignments.clear();
     _memoryCachedUnions.clear();
+    _memoryCachedOwners.clear();
+    _memoryCachedDrivers.clear();
+    _memoryCachedLines.clear();
   }
 
   /// Simulates an application restart / cold boot while preserving durable SQLite data.
@@ -79,7 +87,7 @@ class OfflineDatabase {
 
     return await openDatabase(
       path,
-      version: 6,
+      version: 7,
       onCreate: _createDB,
       onUpgrade: _upgradeDB,
     );
@@ -103,9 +111,13 @@ class OfflineDatabase {
         person_record_id TEXT,
         error_code TEXT,
         error_message TEXT,
-        retry_count INTEGER NOT NULL DEFAULT 0
+        retry_count INTEGER NOT NULL DEFAULT 0,
+        next_retry_at TEXT
       )
     ''');
+    await db.execute(
+      'CREATE INDEX IF NOT EXISTS idx_offline_drafts_agent_status ON offline_drafts (agent_user_id, sync_status)',
+    );
 
     // 2. Per-agent synchronization metadata (last successful sync timestamps)
     await db.execute('''
@@ -180,6 +192,34 @@ class OfflineDatabase {
         registration_number TEXT,
         status TEXT NOT NULL DEFAULT 'ACTIF',
         commune_id TEXT,
+        cached_at TEXT NOT NULL
+      )
+    ''');
+
+    // 8. Cached Owners, Drivers & Transport Lines for instant offline reference loading
+    await db.execute('''
+      CREATE TABLE cached_owners (
+        id TEXT PRIMARY KEY,
+        label TEXT NOT NULL,
+        nin TEXT,
+        phone_number TEXT,
+        cached_at TEXT NOT NULL
+      )
+    ''');
+    await db.execute('''
+      CREATE TABLE cached_drivers (
+        id TEXT PRIMARY KEY,
+        label TEXT NOT NULL,
+        nin TEXT,
+        driving_license_number TEXT,
+        cached_at TEXT NOT NULL
+      )
+    ''');
+    await db.execute('''
+      CREATE TABLE cached_lines (
+        id TEXT PRIMARY KEY,
+        code TEXT,
+        name TEXT NOT NULL,
         cached_at TEXT NOT NULL
       )
     ''');
@@ -260,6 +300,44 @@ class OfflineDatabase {
         );
       } catch (_) {}
     }
+    if (oldVersion < 7) {
+      try {
+        await db.execute(
+          'ALTER TABLE offline_drafts ADD COLUMN next_retry_at TEXT',
+        );
+      } catch (_) {}
+      try {
+        await db.execute(
+          'CREATE INDEX IF NOT EXISTS idx_offline_drafts_agent_status ON offline_drafts (agent_user_id, sync_status)',
+        );
+      } catch (_) {}
+      await db.execute('''
+        CREATE TABLE IF NOT EXISTS cached_owners (
+          id TEXT PRIMARY KEY,
+          label TEXT NOT NULL,
+          nin TEXT,
+          phone_number TEXT,
+          cached_at TEXT NOT NULL
+        )
+      ''');
+      await db.execute('''
+        CREATE TABLE IF NOT EXISTS cached_drivers (
+          id TEXT PRIMARY KEY,
+          label TEXT NOT NULL,
+          nin TEXT,
+          driving_license_number TEXT,
+          cached_at TEXT NOT NULL
+        )
+      ''');
+      await db.execute('''
+        CREATE TABLE IF NOT EXISTS cached_lines (
+          id TEXT PRIMARY KEY,
+          code TEXT,
+          name TEXT NOT NULL,
+          cached_at TEXT NOT NULL
+        )
+      ''');
+    }
   }
 
   /// Inserts an encrypted draft strictly bound to [agentUserId].
@@ -294,6 +372,7 @@ class OfflineDatabase {
       'error_code': null,
       'error_message': null,
       'retry_count': 0,
+      'next_retry_at': null,
     };
 
     if (_useInMemoryTestStore) {
@@ -303,11 +382,13 @@ class OfflineDatabase {
     }
 
     final db = await instance.database;
-    return await db.insert(
-      'offline_drafts',
-      row,
-      conflictAlgorithm: ConflictAlgorithm.replace,
-    );
+    return await db.transaction((txn) async {
+      return await txn.insert(
+        'offline_drafts',
+        row,
+        conflictAlgorithm: ConflictAlgorithm.replace,
+      );
+    });
   }
 
   /// Updates the encrypted payload of an existing draft (e.g., to resolve a conflict)
@@ -538,6 +619,7 @@ class OfflineDatabase {
           if (personRecordId != null) d['person_record_id'] = personRecordId;
           d['error_code'] = null;
           d['error_message'] = null;
+          d['next_retry_at'] = null;
           return 1;
         }
       }
@@ -555,6 +637,7 @@ class OfflineDatabase {
         if (personRecordId != null) 'person_record_id': personRecordId,
         'error_code': null,
         'error_message': null,
+        'next_retry_at': null,
       },
       where: 'client_id = ?',
       whereArgs: [clientId],
@@ -577,6 +660,7 @@ class OfflineDatabase {
           d['error_message'] = message;
           if (serverRecordId != null) d['server_record_id'] = serverRecordId;
           d['retry_count'] = ((d['retry_count'] as int?) ?? 0) + 1;
+          d['next_retry_at'] = null;
           return 1;
         }
       }
@@ -592,27 +676,41 @@ class OfflineDatabase {
           error_code = ?,
           error_message = ?,
           server_record_id = COALESCE(?, server_record_id),
-          retry_count = COALESCE(retry_count, 0) + 1
+          retry_count = COALESCE(retry_count, 0) + 1,
+          next_retry_at = NULL
       WHERE client_id = ?
       ''',
       [nowIso, conflictCode, message, serverRecordId, clientId],
     );
   }
 
+  static int computeBackoffSeconds(int attemptCount) {
+    final safeAttempt = attemptCount < 1 ? 1 : attemptCount;
+    final shift = safeAttempt - 1 > 6 ? 6 : safeAttempt - 1;
+    final seconds = 2 * (1 << shift);
+    return seconds > 120 ? 120 : seconds;
+  }
+
   Future<int> markDraftFailed({
     required String clientId,
     required String errorCode,
     required String message,
+    bool scheduleBackoff = true,
   }) async {
-    final nowIso = DateTime.now().toIso8601String();
+    final now = DateTime.now();
+    final nowIso = now.toIso8601String();
     if (_useInMemoryTestStore) {
       for (final d in _memoryDrafts) {
         if (d['client_id'] == clientId) {
+          final nextRetryCount = ((d['retry_count'] as int?) ?? 0) + 1;
           d['sync_status'] = 'FAILED';
           d['updated_at'] = nowIso;
           d['error_code'] = errorCode;
           d['error_message'] = message;
-          d['retry_count'] = ((d['retry_count'] as int?) ?? 0) + 1;
+          d['retry_count'] = nextRetryCount;
+          d['next_retry_at'] = scheduleBackoff
+              ? now.add(Duration(seconds: computeBackoffSeconds(nextRetryCount))).toIso8601String()
+              : null;
           return 1;
         }
       }
@@ -620,17 +718,32 @@ class OfflineDatabase {
     }
 
     final db = await instance.database;
-    return await db.rawUpdate(
-      '''
-      UPDATE offline_drafts
-      SET sync_status = 'FAILED',
-          updated_at = ?,
-          error_code = ?,
-          error_message = ?,
-          retry_count = COALESCE(retry_count, 0) + 1
-      WHERE client_id = ?
-      ''',
-      [nowIso, errorCode, message, clientId],
+    final existing = await db.query(
+      'offline_drafts',
+      columns: ['retry_count'],
+      where: 'client_id = ?',
+      whereArgs: [clientId],
+      limit: 1,
+    );
+    final currentRetries =
+        existing.isNotEmpty ? ((existing.first['retry_count'] as int?) ?? 0) : 0;
+    final nextRetryCount = currentRetries + 1;
+    final nextRetryAtIso = scheduleBackoff
+        ? now.add(Duration(seconds: computeBackoffSeconds(nextRetryCount))).toIso8601String()
+        : null;
+
+    return await db.update(
+      'offline_drafts',
+      {
+        'sync_status': 'FAILED',
+        'updated_at': nowIso,
+        'error_code': errorCode,
+        'error_message': message,
+        'retry_count': nextRetryCount,
+        'next_retry_at': nextRetryAtIso,
+      },
+      where: 'client_id = ?',
+      whereArgs: [clientId],
     );
   }
 
@@ -646,6 +759,7 @@ class OfflineDatabase {
           d['updated_at'] = nowIso;
           d['error_code'] = null;
           d['error_message'] = null;
+          d['next_retry_at'] = null;
           return 1;
         }
       }
@@ -660,6 +774,7 @@ class OfflineDatabase {
         'updated_at': nowIso,
         'error_code': null,
         'error_message': null,
+        'next_retry_at': null,
       },
       where: 'client_id = ? AND agent_user_id = ?',
       whereArgs: [clientId, agentUserId],
@@ -1206,6 +1321,312 @@ class OfflineDatabase {
     final rows = await db.rawQuery('SELECT COUNT(*) AS cnt FROM cached_unions');
     if (rows.isEmpty) return 0;
     return (rows.first['cnt'] as int?) ?? 0;
+  }
+
+  /// Checks whether any encrypted draft rows exist in SQLite/memory store.
+  Future<bool> hasAnyEncryptedDrafts() async {
+    if (_useInMemoryTestStore) {
+      return _memoryDrafts.any((d) => (d['is_encrypted'] as int? ?? 0) == 1);
+    }
+    final db = await instance.database;
+    final rows = await db.rawQuery(
+      'SELECT COUNT(*) AS cnt FROM offline_drafts WHERE is_encrypted = 1',
+    );
+    if (rows.isEmpty) return false;
+    return ((rows.first['cnt'] as int?) ?? 0) > 0;
+  }
+
+  /// Returns fast counts per normalized sync status without decrypting payload blobs.
+  Future<Map<String, int>> getSyncStatusCounts({
+    required String agentUserId,
+  }) async {
+    final counts = <String, int>{
+      'PENDING': 0,
+      'SYNCING': 0,
+      'SYNCED': 0,
+      'CONFLICT': 0,
+      'FAILED': 0,
+      'TOTAL': 0,
+    };
+
+    if (_useInMemoryTestStore) {
+      for (final d in _memoryDrafts) {
+        if (d['agent_user_id'] == agentUserId) {
+          final norm = normalizeStatus(d['sync_status']?.toString());
+          counts[norm] = (counts[norm] ?? 0) + 1;
+          counts['TOTAL'] = (counts['TOTAL'] ?? 0) + 1;
+        }
+      }
+      return counts;
+    }
+
+    final db = await instance.database;
+    final rows = await db.rawQuery(
+      'SELECT sync_status, COUNT(*) AS cnt FROM offline_drafts WHERE agent_user_id = ? GROUP BY sync_status',
+      [agentUserId],
+    );
+    for (final row in rows) {
+      final norm = normalizeStatus(row['sync_status']?.toString());
+      final cnt = (row['cnt'] as int?) ?? 0;
+      counts[norm] = (counts[norm] ?? 0) + cnt;
+      counts['TOTAL'] = (counts['TOTAL'] ?? 0) + cnt;
+    }
+    return counts;
+  }
+
+  /// Returns count of drafts awaiting or requiring sync action (`PENDING + SYNCING + FAILED + CONFLICT`).
+  Future<int> getActionableQueueCount({required String agentUserId}) async {
+    final counts = await getSyncStatusCounts(agentUserId: agentUserId);
+    return (counts['PENDING'] ?? 0) +
+        (counts['SYNCING'] ?? 0) +
+        (counts['FAILED'] ?? 0) +
+        (counts['CONFLICT'] ?? 0);
+  }
+
+  /// Retrieves lightweight status metadata rows without decrypting photo payloads.
+  Future<List<Map<String, dynamic>>> getDraftsMetadataForAgent({
+    required String agentUserId,
+  }) async {
+    if (_useInMemoryTestStore) {
+      return _memoryDrafts
+          .where((d) => d['agent_user_id'] == agentUserId)
+          .map((d) => {
+                'client_id': d['client_id'],
+                'entity_type': d['entity_type'],
+                'sync_status': normalizeStatus(d['sync_status']?.toString()),
+                'server_record_id': d['server_record_id'],
+                'person_record_id': d['person_record_id'],
+                'error_code': d['error_code'],
+                'error_message': d['error_message'],
+                'retry_count': d['retry_count'] ?? 0,
+                'next_retry_at': d['next_retry_at'],
+                'created_at': d['created_at'],
+                'updated_at': d['updated_at'],
+                'synced_at': d['synced_at'],
+              })
+          .toList();
+    }
+
+    final db = await instance.database;
+    final rows = await db.query(
+      'offline_drafts',
+      columns: [
+        'client_id',
+        'entity_type',
+        'sync_status',
+        'server_record_id',
+        'person_record_id',
+        'error_code',
+        'error_message',
+        'retry_count',
+        'next_retry_at',
+        'created_at',
+        'updated_at',
+        'synced_at',
+      ],
+      where: 'agent_user_id = ?',
+      whereArgs: [agentUserId],
+      orderBy: 'created_at ASC',
+    );
+    return rows
+        .map((r) => {
+              ...r,
+              'sync_status': normalizeStatus(r['sync_status']?.toString()),
+            })
+        .toList();
+  }
+
+  /// Retrieves locally saved OWNER/DRIVER/UNION drafts (including already SYNCED ones)
+  /// so offline vehicle/driver enrollment still has access to offline-created parents.
+  Future<List<Map<String, dynamic>>> getLocallyStoredReferenceDrafts({
+    required String agentUserId,
+  }) async {
+    List<Map<String, dynamic>> rows;
+    if (_useInMemoryTestStore) {
+      rows = _memoryDrafts
+          .where((d) =>
+              d['agent_user_id'] == agentUserId &&
+              d['sync_status'] != 'CONFLICT' &&
+              (d['entity_type'] == 'OWNER' ||
+                  d['entity_type'] == 'DRIVER' ||
+                  d['entity_type'] == 'UNION' ||
+                  d['entity_type'] == 'TRANSPORT_UNION'))
+          .toList();
+    } else {
+      final db = await instance.database;
+      rows = await db.query(
+        'offline_drafts',
+        where:
+            "agent_user_id = ? AND sync_status != 'CONFLICT' AND entity_type IN ('OWNER', 'DRIVER', 'UNION', 'TRANSPORT_UNION')",
+        whereArgs: [agentUserId],
+        orderBy: 'created_at DESC',
+      );
+    }
+    return await _decryptAgentRows(rows, agentUserId);
+  }
+
+  /// Atomically caches server owners, drivers, transport lines, and unions in SQLite.
+  Future<void> saveReferenceCatalogCache({
+    List<Map<String, dynamic>>? owners,
+    List<Map<String, dynamic>>? drivers,
+    List<Map<String, dynamic>>? lines,
+    List<Map<String, dynamic>>? unions,
+  }) async {
+    final nowIso = DateTime.now().toIso8601String();
+    if (_useInMemoryTestStore) {
+      if (owners != null) {
+        for (final o in owners) {
+          final id = o['id']?.toString();
+          if (id != null && id.isNotEmpty) {
+            _memoryCachedOwners[id] = {
+              'id': id,
+              'label': (o['label'] ?? '').toString(),
+              'nin': o['nin']?.toString(),
+              'phone_number': o['phoneNumber']?.toString(),
+              'cached_at': nowIso,
+            };
+          }
+        }
+      }
+      if (drivers != null) {
+        for (final d in drivers) {
+          final id = d['id']?.toString();
+          if (id != null && id.isNotEmpty) {
+            _memoryCachedDrivers[id] = {
+              'id': id,
+              'label': (d['label'] ?? '').toString(),
+              'nin': d['nin']?.toString(),
+              'driving_license_number': d['drivingLicenseNumber']?.toString(),
+              'cached_at': nowIso,
+            };
+          }
+        }
+      }
+      if (lines != null) {
+        for (final l in lines) {
+          final id = l['id']?.toString();
+          if (id != null && id.isNotEmpty) {
+            _memoryCachedLines[id] = {
+              'id': id,
+              'code': l['code']?.toString(),
+              'name': (l['name'] ?? '').toString(),
+              'cached_at': nowIso,
+            };
+          }
+        }
+      }
+      if (unions != null) {
+        await saveUnionsBatch(unions);
+      }
+      return;
+    }
+
+    final db = await instance.database;
+    await db.transaction((txn) async {
+      final batch = txn.batch();
+      if (owners != null) {
+        for (final o in owners) {
+          final id = o['id']?.toString();
+          if (id != null && id.isNotEmpty) {
+            batch.insert(
+              'cached_owners',
+              {
+                'id': id,
+                'label': (o['label'] ?? '').toString(),
+                'nin': o['nin']?.toString(),
+                'phone_number': o['phoneNumber']?.toString(),
+                'cached_at': nowIso,
+              },
+              conflictAlgorithm: ConflictAlgorithm.replace,
+            );
+          }
+        }
+      }
+      if (drivers != null) {
+        for (final d in drivers) {
+          final id = d['id']?.toString();
+          if (id != null && id.isNotEmpty) {
+            batch.insert(
+              'cached_drivers',
+              {
+                'id': id,
+                'label': (d['label'] ?? '').toString(),
+                'nin': d['nin']?.toString(),
+                'driving_license_number': d['drivingLicenseNumber']?.toString(),
+                'cached_at': nowIso,
+              },
+              conflictAlgorithm: ConflictAlgorithm.replace,
+            );
+          }
+        }
+      }
+      if (lines != null) {
+        for (final l in lines) {
+          final id = l['id']?.toString();
+          if (id != null && id.isNotEmpty) {
+            batch.insert(
+              'cached_lines',
+              {
+                'id': id,
+                'code': l['code']?.toString(),
+                'name': (l['name'] ?? '').toString(),
+                'cached_at': nowIso,
+              },
+              conflictAlgorithm: ConflictAlgorithm.replace,
+            );
+          }
+        }
+      }
+      if (unions != null) {
+        for (final raw in unions) {
+          final id = (raw['id'] ?? raw['unionId'])?.toString();
+          if (id != null && id.isNotEmpty) {
+            batch.insert(
+              'cached_unions',
+              {
+                'id': id,
+                'code': (raw['code'] ?? 'SYN').toString(),
+                'name': (raw['name'] ?? 'Syndicat').toString(),
+                'registration_number':
+                    raw['registrationNumber']?.toString() ?? raw['registration_number']?.toString(),
+                'status': (raw['status'] ?? 'ACTIF').toString(),
+                'commune_id': (raw['communeId'] ?? raw['commune_id'])?.toString(),
+                'cached_at': nowIso,
+              },
+              conflictAlgorithm: ConflictAlgorithm.replace,
+            );
+          }
+        }
+      }
+      await batch.commit(noResult: true);
+    });
+  }
+
+  Future<List<Map<String, dynamic>>> getCachedOwners() async {
+    if (_useInMemoryTestStore) {
+      return _memoryCachedOwners.values.map((e) => Map<String, dynamic>.from(e)).toList();
+    }
+    final db = await instance.database;
+    final rows = await db.query('cached_owners', orderBy: 'cached_at DESC', limit: 100);
+    return rows.map((e) => Map<String, dynamic>.from(e)).toList();
+  }
+
+  Future<List<Map<String, dynamic>>> getCachedDrivers() async {
+    if (_useInMemoryTestStore) {
+      return _memoryCachedDrivers.values.map((e) => Map<String, dynamic>.from(e)).toList();
+    }
+    final db = await instance.database;
+    final rows = await db.query('cached_drivers', orderBy: 'cached_at DESC', limit: 100);
+    return rows.map((e) => Map<String, dynamic>.from(e)).toList();
+  }
+
+  Future<List<Map<String, dynamic>>> getCachedLines() async {
+    if (_useInMemoryTestStore) {
+      return _memoryCachedLines.values.map((e) => Map<String, dynamic>.from(e)).toList();
+    }
+    final db = await instance.database;
+    final rows = await db.query('cached_lines', orderBy: 'code ASC');
+    return rows.map((e) => Map<String, dynamic>.from(e)).toList();
   }
 
   Future close() async {

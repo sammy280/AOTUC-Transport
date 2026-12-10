@@ -21,10 +21,12 @@ router.get(
   UnionController.getUnionById
 );
 
-// 2. Union Registration & Administration (SUPER_ADMIN only via UNIONS_MANAGE)
+// 2. Union Registration & Administration
+// Field Agents (AGENT_TERRAIN via UNIONS_CREATE) can submit new unions (status forced to EN_ATTENTE_VALIDATION).
+// SUPER_ADMIN & IT retain exclusive UNIONS_MANAGE authority (direct activation, edit, status change).
 router.post(
   '/',
-  requirePermissions(PERMISSIONS.UNIONS_MANAGE),
+  requirePermissions(PERMISSIONS.UNIONS_CREATE, PERMISSIONS.UNIONS_MANAGE),
   UnionController.createUnion
 );
 
