@@ -19,7 +19,17 @@ export const syncPushItemSchema = z.object({
     }
   ),
   payload: z.record(z.any()),
-  createdOfflineAt: z.string().datetime(),
+  createdOfflineAt: z
+    .string({ required_error: 'La date de création hors-ligne est obligatoire.' })
+    .refine(
+      (val) =>
+        typeof val === 'string' &&
+        val.trim().length >= 10 &&
+        /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}/.test(val.trim()) &&
+        !Number.isNaN(Date.parse(val.trim())),
+      { message: 'Date de création hors-ligne invalide.' }
+    )
+    .transform((val) => new Date(val.trim()).toISOString()),
 });
 
 export const syncPushSchema = z.object({

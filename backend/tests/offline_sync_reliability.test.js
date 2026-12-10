@@ -629,4 +629,53 @@ describe('Offline Mode, Sync Engine Reliability & Idempotency Regression Suite',
     expect(results.find((r) => r.clientGeneratedId === conflictCid).status).toBe('CONFLICT');
     expect(results.find((r) => r.clientGeneratedId === secondValidCid).status).toBe('SUCCESS');
   });
+
+  test('6. Accepts legacy Flutter local SQLite createdOfflineAt without trailing Z and rejects malformed dates', async () => {
+    const legacyCid = crypto.randomUUID();
+    const unionCode = `LEGZ${runSuffix.slice(-4)}`;
+    createdUnionCodes.push(unionCode);
+    createdClientIds.push(legacyCid);
+
+    const legacyRes = await request(app)
+      .post('/api/v1/sync/push')
+      .set('Authorization', `Bearer ${agentToken}`)
+      .send({
+        deviceId: `DEV-${runSuffix}`,
+        items: [
+          {
+            clientGeneratedId: legacyCid,
+            entityType: 'UNION',
+            createdOfflineAt: '2026-12-10T18:59:45.123456',
+            payload: {
+              name: `Syndicat Legacy Timestamp ${runSuffix}`,
+              code: unionCode,
+              contactPhone: '630112233',
+              commune: 'Matoto',
+            },
+          },
+        ],
+      });
+
+    expect(legacyRes.statusCode).toBe(200);
+    expect(legacyRes.body.data.accepted).toBe(1);
+    expect(legacyRes.body.data.results[0].status).toBe('SUCCESS');
+
+    const badDateRes = await request(app)
+      .post('/api/v1/sync/push')
+      .set('Authorization', `Bearer ${agentToken}`)
+      .send({
+        deviceId: `DEV-${runSuffix}`,
+        items: [
+          {
+            clientGeneratedId: crypto.randomUUID(),
+            entityType: 'UNION',
+            createdOfflineAt: 'invalid-date-value',
+            payload: { name: 'Bad Date', code: 'BAD9' },
+          },
+        ],
+      });
+
+    expect(badDateRes.statusCode).toBe(400);
+    expect(badDateRes.body.code).toBe('VALIDATION_ERROR');
+  });
 });

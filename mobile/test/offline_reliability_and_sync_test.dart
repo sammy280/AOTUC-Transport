@@ -769,6 +769,53 @@ void main() {
       expect(syncedCounts['PENDING'], 0);
       expect(syncPushAttempts, 1);
       expect(seenClientIds.length, 1);
+
+      // Verify local timestamps normalize to UTC '...Z' and HTTP 400 body.errors parses cleanly
+      String? capturedCreatedOfflineAt;
+      final legacyHttp = MockClient((req) async {
+        if (req.url.path == '/api/v1/maintenance/status') {
+          return http.Response(jsonEncode({'success': true, 'data': {'enabled': false}}), 200);
+        }
+        if (req.url.path == '/api/v1/sync/push') {
+          final body = jsonDecode(req.body) as Map<String, dynamic>;
+          final items = (body['items'] as List).cast<Map<String, dynamic>>();
+          capturedCreatedOfflineAt = items.first['createdOfflineAt']?.toString();
+          return http.Response(
+            jsonEncode({
+              'success': false,
+              'code': 'VALIDATION_ERROR',
+              'message': 'Les données fournies sont invalides.',
+              'errors': [
+                {'field': 'payload.contactPhone', 'message': 'Numéro guinéen invalide'},
+              ],
+            }),
+            400,
+          );
+        }
+        return http.Response(jsonEncode({'success': true, 'data': {}}), 200);
+      });
+      await OfflineDatabase.instance.insertDraft(
+        clientId: 'cli-legacy-noz-1',
+        agentUserId: 'usr-agent-union',
+        entityType: 'UNION',
+        createdAt: '2026-12-10T18:59:45.123456',
+        payloadJson: jsonEncode({'code': 'LGN1', 'name': 'Legacy No Z', 'contactPhone': 'bad'}),
+      );
+      final legacyAuth = await _buildLoggedInAgent(agentId: 'usr-agent-union', store: store, httpClient: legacyHttp);
+      final legacyMgr = SyncManager(
+        backendBaseUrl: legacyAuth.backendBaseUrl,
+        authToken: legacyAuth.accessToken!,
+        agentUserId: 'usr-agent-union',
+        httpClient: legacyHttp,
+        authService: legacyAuth,
+        initialIsOnline: true,
+      );
+      await legacyMgr.synchronizePendingDrafts('DEV-LEGACY');
+      expect(capturedCreatedOfflineAt, isNotNull);
+      expect(capturedCreatedOfflineAt!.endsWith('Z'), isTrue);
+      final legacyDrafts = await OfflineDatabase.instance.getDraftsMetadataForAgent(agentUserId: 'usr-agent-union');
+      final legacyRow = legacyDrafts.firstWhere((r) => r['client_id'] == 'cli-legacy-noz-1');
+      expect(legacyRow['error_message'], contains('Numéro guinéen invalide'));
     });
   });
 }

@@ -596,11 +596,17 @@ class SyncManager extends ChangeNotifier {
           continue;
         }
 
+        final rawCreatedAt = row['created_at']?.toString().trim() ?? '';
+        final parsedCreatedAt = DateTime.tryParse(rawCreatedAt);
+        final createdOfflineAtIso = (parsedCreatedAt ?? DateTime.now())
+            .toUtc()
+            .toIso8601String();
+
         validRows.add({
           'clientGeneratedId': clientId,
           'entityType': entityType,
           'rawPayload': rawPayload,
-          'createdOfflineAt': row['created_at'],
+          'createdOfflineAt': createdOfflineAtIso,
         });
       }
 
@@ -798,8 +804,27 @@ class SyncManager extends ChangeNotifier {
             if (response.statusCode == 401 || response.statusCode == 403) {
               await authService?.handleHttpStatusRejection(response);
             }
-            final serverMsg =
+            String serverMsg =
                 'Le serveur AOTUC a répondu avec le code ${response.statusCode}. Vos dossiers restent protégés hors-ligne.';
+            try {
+              final decoded = jsonDecode(response.body);
+              if (decoded is Map<String, dynamic>) {
+                final rawErrors = decoded['errors'];
+                if (rawErrors is List && rawErrors.isNotEmpty) {
+                  final details = rawErrors
+                      .map((e) => e is Map ? e['message']?.toString() : e?.toString())
+                      .whereType<String>()
+                      .where((s) => s.trim().isNotEmpty)
+                      .toList();
+                  if (details.isNotEmpty) {
+                    serverMsg = details.join(' • ');
+                  }
+                } else if (decoded['message'] is String &&
+                    decoded['message'].toString().trim().isNotEmpty) {
+                  serverMsg = decoded['message'].toString();
+                }
+              }
+            } catch (_) {}
             for (final item in chunkItems) {
               await OfflineDatabase.instance.markDraftFailed(
                 clientId: item['clientGeneratedId'] as String,

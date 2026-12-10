@@ -355,7 +355,10 @@ class OfflineDatabase {
       agentUserId: agentUserId,
     );
 
-    final nowIso = createdAt ?? DateTime.now().toIso8601String();
+    final nowIso = (createdAt != null && createdAt.trim().isNotEmpty)
+        ? (DateTime.tryParse(createdAt.trim())?.toUtc().toIso8601String() ??
+            createdAt.trim())
+        : DateTime.now().toUtc().toIso8601String();
     final row = <String, dynamic>{
       'client_id': clientId,
       'agent_user_id': agentUserId,
