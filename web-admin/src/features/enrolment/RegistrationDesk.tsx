@@ -32,7 +32,13 @@ import {
   MapPin,
 } from 'lucide-react';
 import { UserContext } from '../../types';
-import { buildApiUrl, getStoredAuthToken, getStoredAuthUser, parseApiResponse } from '../../utils/api';
+import {
+  buildApiUrl,
+  getStoredAuthToken,
+  getStoredAuthUser,
+  parseApiResponse,
+  prepareUploadDocumentFile,
+} from '../../utils/api';
 import { hasRolePermission, PERMISSIONS } from '../../utils/permissions';
 import { ITLifecycleModal, LifecycleActionMode, LifecycleEntityType } from '../../components/ITLifecycleModal';
 import {
@@ -264,6 +270,8 @@ export const RegistrationDesk: React.FC<RegistrationDeskProps> = ({ currentUser 
     setDriverLicense('');
     setLicenceStatus('VALIDE');
     setLicenceStatusNote('');
+    setCniStatus('VALIDE');
+    setCniStatusNote('');
     setDriverAddress('');
     setDriverPhotoBase64(null);
     setLicenceRectoBase64(null);
@@ -272,6 +280,7 @@ export const RegistrationDesk: React.FC<RegistrationDeskProps> = ({ currentUser 
     setLicenceVersoName('permis_verso.jpg');
     setCniDocBase64(null);
     setCniDocName('');
+    driverIdempotencyKeyRef.current = generateUuidV4();
   };
 
   const resetVehicleFormState = () => {
@@ -291,6 +300,8 @@ export const RegistrationDesk: React.FC<RegistrationDeskProps> = ({ currentUser 
     setNewOwnerNin('');
     setNewOwnerPhone('');
     setNewOwnerBusinessName('');
+    vehicleIdempotencyKeyRef.current = generateUuidV4();
+    inlineOwnerIdempotencyKeyRef.current = generateUuidV4();
   };
 
   useEffect(() => {
@@ -338,8 +349,8 @@ export const RegistrationDesk: React.FC<RegistrationDeskProps> = ({ currentUser 
   const [driverUnionId, setDriverUnionId] = useState<string>('');
   const [availableUnions, setAvailableUnions] = useState<Array<{ id: string; code: string; name: string }>>([]);
 
-  // Camera Target: 'portrait' | 'licence_recto' | 'licence_verso' | 'carte_grise' | 'photo_vehicule'
-  type CameraTarget = 'portrait' | 'licence_recto' | 'licence_verso' | 'carte_grise' | 'photo_vehicule';
+  // Camera Target: 'portrait' | 'licence_recto' | 'licence_verso' | 'cni' | 'carte_grise' | 'photo_vehicule'
+  type CameraTarget = 'portrait' | 'licence_recto' | 'licence_verso' | 'cni' | 'carte_grise' | 'photo_vehicule';
   const [cameraTarget, setCameraTarget] = useState<CameraTarget | null>(null);
 
   // Driver Photograph (Portrait)
@@ -362,6 +373,8 @@ export const RegistrationDesk: React.FC<RegistrationDeskProps> = ({ currentUser 
   const [cniDocBase64, setCniDocBase64] = useState<string | null>(null);
   const [cniDocName, setCniDocName] = useState<string>('');
   const [cniDocMime, setCniDocMime] = useState<string>('image/jpeg');
+  const [cniStatus, setCniStatus] = useState<'VALIDE' | 'NON_VALIDE' | 'PAS_DISPONIBLE'>('VALIDE');
+  const [cniStatusNote, setCniStatusNote] = useState<string>('');
 
   // Vehicle Documents: Carte Grise & Photo Véhicule
   const [carteGriseBase64, setCarteGriseBase64] = useState<string | null>(null);
@@ -397,10 +410,15 @@ export const RegistrationDesk: React.FC<RegistrationDeskProps> = ({ currentUser 
   const mobileCameraPhotoVehiculeRef = useRef<HTMLInputElement | null>(null);
 
   const cniFileInputRef = useRef<HTMLInputElement | null>(null);
+  const mobileCameraCniRef = useRef<HTMLInputElement | null>(null);
+  const driverIdempotencyKeyRef = useRef<string>(generateUuidV4());
+  const vehicleIdempotencyKeyRef = useRef<string>(generateUuidV4());
+  const inlineOwnerIdempotencyKeyRef = useRef<string>(generateUuidV4());
 
   // Vehicle Form State
   const [ownerMode, setOwnerMode] = useState<'existing' | 'new'>('existing');
   const [selectedOwnerId, setSelectedOwnerId] = useState<string>('');
+  const [ownerSearchQuery, setOwnerSearchQuery] = useState<string>('');
   const [newOwnerFirstName, setNewOwnerFirstName] = useState('');
   const [newOwnerLastName, setNewOwnerLastName] = useState('');
   const [newOwnerNin, setNewOwnerNin] = useState('');
@@ -759,6 +777,10 @@ export const RegistrationDesk: React.FC<RegistrationDeskProps> = ({ currentUser 
         mobileCameraLicenceVersoRef.current.click();
         return;
       }
+      if (target === 'cni' && mobileCameraCniRef.current) {
+        mobileCameraCniRef.current.click();
+        return;
+      }
       if (target === 'carte_grise' && mobileCameraCarteGriseRef.current) {
         mobileCameraCarteGriseRef.current.click();
         return;
@@ -814,11 +836,45 @@ export const RegistrationDesk: React.FC<RegistrationDeskProps> = ({ currentUser 
     handleStartCamera(cameraTarget || 'portrait', nextFacing);
   };
 
+  const assignDocumentPayload = (
+    target: CameraTarget,
+    payload: { dataUrl: string; originalName: string; mimeType: string }
+  ) => {
+    if (target === 'portrait') {
+      setDriverPhotoBase64(payload.dataUrl);
+      setDriverPhotoName(payload.originalName);
+      setDriverPhotoMime(payload.mimeType);
+    } else if (target === 'licence_recto') {
+      setLicenceRectoBase64(payload.dataUrl);
+      setLicenceRectoName(payload.originalName);
+      setLicenceRectoMime(payload.mimeType);
+    } else if (target === 'licence_verso') {
+      setLicenceVersoBase64(payload.dataUrl);
+      setLicenceVersoName(payload.originalName);
+      setLicenceVersoMime(payload.mimeType);
+    } else if (target === 'cni') {
+      setCniDocBase64(payload.dataUrl);
+      setCniDocName(payload.originalName);
+      setCniDocMime(payload.mimeType);
+    } else if (target === 'carte_grise') {
+      setCarteGriseBase64(payload.dataUrl);
+      setCarteGriseName(payload.originalName);
+      setCarteGriseMime(payload.mimeType);
+    } else if (target === 'photo_vehicule') {
+      setPhotoVehiculeBase64(payload.dataUrl);
+      setPhotoVehiculeName(payload.originalName);
+      setPhotoVehiculeMime(payload.mimeType);
+    }
+  };
+
   const handleCapturePhotoFromCamera = () => {
     if (!videoRef.current) return;
     const video = videoRef.current;
-    const width = video.videoWidth || 640;
-    const height = video.videoHeight || 480;
+    const rawW = video.videoWidth || 640;
+    const rawH = video.videoHeight || 480;
+    const scale = Math.min(1, 1400 / Math.max(rawW, rawH));
+    const width = Math.max(1, Math.round(rawW * scale));
+    const height = Math.max(1, Math.round(rawH * scale));
     const canvas = document.createElement('canvas');
     canvas.width = width;
     canvas.height = height;
@@ -826,176 +882,55 @@ export const RegistrationDesk: React.FC<RegistrationDeskProps> = ({ currentUser 
     if (!ctx) return;
 
     ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
-    const dataUrl = canvas.toDataURL('image/jpeg', 0.9);
-
-    if (cameraTarget === 'portrait') {
-      setDriverPhotoBase64(dataUrl);
-      setDriverPhotoName(`portrait_${Date.now()}.jpg`);
-      setDriverPhotoMime('image/jpeg');
-    } else if (cameraTarget === 'licence_recto') {
-      setLicenceRectoBase64(dataUrl);
-      setLicenceRectoName(`permis_recto_${Date.now()}.jpg`);
-      setLicenceRectoMime('image/jpeg');
-    } else if (cameraTarget === 'licence_verso') {
-      setLicenceVersoBase64(dataUrl);
-      setLicenceVersoName(`permis_verso_${Date.now()}.jpg`);
-      setLicenceVersoMime('image/jpeg');
-    } else if (cameraTarget === 'carte_grise') {
-      setCarteGriseBase64(dataUrl);
-      setCarteGriseName(`carte_grise_${Date.now()}.jpg`);
-      setCarteGriseMime('image/jpeg');
-    } else if (cameraTarget === 'photo_vehicule') {
-      setPhotoVehiculeBase64(dataUrl);
-      setPhotoVehiculeName(`photo_vehicule_${Date.now()}.jpg`);
-      setPhotoVehiculeMime('image/jpeg');
-    }
+    const dataUrl = canvas.toDataURL('image/jpeg', 0.85);
+    const activeTarget: CameraTarget = cameraTarget || 'portrait';
+    assignDocumentPayload(activeTarget, {
+      dataUrl,
+      originalName: `${activeTarget}_${Date.now()}.jpg`,
+      mimeType: 'image/jpeg',
+    });
 
     stopCameraStream();
   };
 
-  const handlePhotoFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
+  const handleDocumentFileSelection = async (
+    target: CameraTarget,
+    allowPdf: boolean,
+    e: React.ChangeEvent<HTMLInputElement>
+  ) => {
     setCameraError(null);
+    setErrorMessage(null);
     const file = e.target.files?.[0];
+    e.target.value = '';
     if (!file) return;
 
-    if (!['image/jpeg', 'image/png', 'image/jpg'].includes(file.type)) {
-      setCameraError('Format de photo non autorisé. Veuillez sélectionner une image JPEG ou PNG.');
-      return;
+    try {
+      const prepared = await prepareUploadDocumentFile(file, { allowPdf });
+      assignDocumentPayload(target, prepared);
+    } catch (err: any) {
+      setCameraError(
+        err?.message || 'Impossible de traiter le fichier sélectionné. Veuillez choisir une image JPEG/PNG valide.'
+      );
     }
-    if (file.size > 5 * 1024 * 1024) {
-      setCameraError('La photo dépasse la taille maximale autorisée (5 Mo).');
-      return;
-    }
-
-    const reader = new FileReader();
-    reader.onload = () => {
-      if (typeof reader.result === 'string') {
-        setDriverPhotoBase64(reader.result);
-        setDriverPhotoName(file.name);
-        setDriverPhotoMime(file.type || 'image/jpeg');
-      }
-    };
-    reader.readAsDataURL(file);
   };
 
-  const handleLicenceRectoFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
-    setCameraError(null);
-    const file = e.target.files?.[0];
-    if (!file) return;
+  const handlePhotoFileChange = (e: React.ChangeEvent<HTMLInputElement>) =>
+    handleDocumentFileSelection('portrait', false, e);
 
-    if (!['image/jpeg', 'image/png', 'image/jpg', 'application/pdf'].includes(file.type)) {
-      setCameraError('Format non autorisé. Veuillez sélectionner une image JPEG/PNG ou un PDF.');
-      return;
-    }
-    if (file.size > 5 * 1024 * 1024) {
-      setCameraError('Le document recto dépasse la taille maximale autorisée (5 Mo).');
-      return;
-    }
+  const handleLicenceRectoFileChange = (e: React.ChangeEvent<HTMLInputElement>) =>
+    handleDocumentFileSelection('licence_recto', true, e);
 
-    const reader = new FileReader();
-    reader.onload = () => {
-      if (typeof reader.result === 'string') {
-        setLicenceRectoBase64(reader.result);
-        setLicenceRectoName(file.name);
-        setLicenceRectoMime(file.type || 'image/jpeg');
-      }
-    };
-    reader.readAsDataURL(file);
-  };
+  const handleLicenceVersoFileChange = (e: React.ChangeEvent<HTMLInputElement>) =>
+    handleDocumentFileSelection('licence_verso', true, e);
 
-  const handleLicenceVersoFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
-    setCameraError(null);
-    const file = e.target.files?.[0];
-    if (!file) return;
+  const handleCniFileChange = (e: React.ChangeEvent<HTMLInputElement>) =>
+    handleDocumentFileSelection('cni', true, e);
 
-    if (!['image/jpeg', 'image/png', 'image/jpg', 'application/pdf'].includes(file.type)) {
-      setCameraError('Format non autorisé. Veuillez sélectionner une image JPEG/PNG ou un PDF.');
-      return;
-    }
-    if (file.size > 5 * 1024 * 1024) {
-      setCameraError('Le document verso dépasse la taille maximale autorisée (5 Mo).');
-      return;
-    }
+  const handleCarteGriseFileChange = (e: React.ChangeEvent<HTMLInputElement>) =>
+    handleDocumentFileSelection('carte_grise', true, e);
 
-    const reader = new FileReader();
-    reader.onload = () => {
-      if (typeof reader.result === 'string') {
-        setLicenceVersoBase64(reader.result);
-        setLicenceVersoName(file.name);
-        setLicenceVersoMime(file.type || 'image/jpeg');
-      }
-    };
-    reader.readAsDataURL(file);
-  };
-
-  const handleCniFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
-    setCameraError(null);
-    const file = e.target.files?.[0];
-    if (!file) return;
-    if (file.size > 5 * 1024 * 1024) {
-      setErrorMessage('La pièce d identité dépasse la taille maximale autorisée (5 Mo).');
-      return;
-    }
-    const reader = new FileReader();
-    reader.onload = () => {
-      if (typeof reader.result === 'string') {
-        setCniDocBase64(reader.result);
-        setCniDocName(file.name);
-        setCniDocMime(file.type || 'image/jpeg');
-      }
-    };
-    reader.readAsDataURL(file);
-  };
-
-  const handleCarteGriseFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
-    setCameraError(null);
-    const file = e.target.files?.[0];
-    if (!file) return;
-
-    if (!['image/jpeg', 'image/png', 'image/jpg', 'application/pdf'].includes(file.type)) {
-      setCameraError('Format non autorisé. Veuillez sélectionner une image JPEG/PNG ou un PDF.');
-      return;
-    }
-    if (file.size > 5 * 1024 * 1024) {
-      setCameraError('Le document dépasse la taille maximale autorisée (5 Mo).');
-      return;
-    }
-
-    const reader = new FileReader();
-    reader.onload = () => {
-      if (typeof reader.result === 'string') {
-        setCarteGriseBase64(reader.result);
-        setCarteGriseName(file.name);
-        setCarteGriseMime(file.type || 'image/jpeg');
-      }
-    };
-    reader.readAsDataURL(file);
-  };
-
-  const handlePhotoVehiculeFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
-    setCameraError(null);
-    const file = e.target.files?.[0];
-    if (!file) return;
-
-    if (!['image/jpeg', 'image/png', 'image/jpg'].includes(file.type)) {
-      setCameraError('Format non autorisé. Veuillez sélectionner une image JPEG ou PNG.');
-      return;
-    }
-    if (file.size > 5 * 1024 * 1024) {
-      setCameraError('La photo dépasse la taille maximale autorisée (5 Mo).');
-      return;
-    }
-
-    const reader = new FileReader();
-    reader.onload = () => {
-      if (typeof reader.result === 'string') {
-        setPhotoVehiculeBase64(reader.result);
-        setPhotoVehiculeName(file.name);
-        setPhotoVehiculeMime(file.type || 'image/jpeg');
-      }
-    };
-    reader.readAsDataURL(file);
-  };
+  const handlePhotoVehiculeFileChange = (e: React.ChangeEvent<HTMLInputElement>) =>
+    handleDocumentFileSelection('photo_vehicule', false, e);
 
   const handleOpenVehicleDetails = async (vehicle: VehicleRecord) => {
     setSelectedVehicle(vehicle);
@@ -1078,7 +1013,7 @@ export const RegistrationDesk: React.FC<RegistrationDeskProps> = ({ currentUser 
 
     // 1. Portrait
     const portraitDoc = allDocs.find((d) => d.category === 'PHOTO_PORTRAIT');
-    if (portraitDoc) {
+    if (portraitDoc && portraitDoc.hasPhoto !== false && portraitDoc.fileSizeBytes !== 0) {
       fetchDocBlobUrl(portraitDoc.id).then((url) => {
         if (url) setSelectedDriverPhotoUrl(url);
       });
@@ -1088,7 +1023,7 @@ export const RegistrationDesk: React.FC<RegistrationDeskProps> = ({ currentUser 
     const licenceRectoDoc = allDocs.find(
       (d) => d.category === 'PERMIS_CONDUIRE_RECTO' || d.category === 'PERMIS_CONDUIRE'
     );
-    if (licenceRectoDoc) {
+    if (licenceRectoDoc && licenceRectoDoc.hasPhoto !== false && licenceRectoDoc.fileSizeBytes !== 0) {
       fetchDocBlobUrl(licenceRectoDoc.id).then((url) => {
         if (url) setSelectedDriverLicenceRectoUrl(url);
       });
@@ -1096,7 +1031,7 @@ export const RegistrationDesk: React.FC<RegistrationDeskProps> = ({ currentUser 
 
     // 3. Licence Verso
     const licenceVersoDoc = allDocs.find((d) => d.category === 'PERMIS_CONDUIRE_VERSO');
-    if (licenceVersoDoc) {
+    if (licenceVersoDoc && licenceVersoDoc.hasPhoto !== false && licenceVersoDoc.fileSizeBytes !== 0) {
       fetchDocBlobUrl(licenceVersoDoc.id).then((url) => {
         if (url) setSelectedDriverLicenceVersoUrl(url);
       });
@@ -1104,7 +1039,7 @@ export const RegistrationDesk: React.FC<RegistrationDeskProps> = ({ currentUser 
 
     // 4. CNI
     const cniDoc = allDocs.find((d) => d.category === 'CNI_RECTO' || d.category === 'CNI_VERSO');
-    if (cniDoc) {
+    if (cniDoc && cniDoc.hasPhoto !== false && cniDoc.fileSizeBytes !== 0) {
       fetchDocBlobUrl(cniDoc.id).then((url) => {
         if (url) setSelectedDriverCniUrl(url);
       });
@@ -1172,8 +1107,10 @@ export const RegistrationDesk: React.FC<RegistrationDeskProps> = ({ currentUser 
       setErrorMessage('La numérisation du permis de conduire (Face Arrière / Verso) est obligatoire lorsque le permis est VALIDE.');
       return;
     }
-    if (!cniDocBase64) {
-      setErrorMessage('La copie de la pièce d\'identité nationale (CNI Recto) est obligatoire.');
+    if (cniStatus === 'VALIDE' && !cniDocBase64) {
+      setErrorMessage(
+        "La copie de la pièce d'identité nationale (CNI Recto) est obligatoire lorsque son statut est VALIDE."
+      );
       return;
     }
 
@@ -1228,15 +1165,18 @@ export const RegistrationDesk: React.FC<RegistrationDeskProps> = ({ currentUser 
         : {}),
     });
 
-    if (cniDocBase64) {
-      inlineDocuments.push({
-        category: 'CNI_RECTO',
-        status: 'VALIDE',
-        originalName: cniDocName || 'cni_piece_identite.jpg',
-        mimeType: cniDocMime || 'image/jpeg',
-        base64Data: cniDocBase64,
-      });
-    }
+    inlineDocuments.push({
+      category: 'CNI_RECTO',
+      status: cniStatus,
+      statusNote: cniStatusNote.trim() || null,
+      ...(cniDocBase64
+        ? {
+            originalName: cniDocName || 'cni_piece_identite.jpg',
+            mimeType: cniDocMime || 'image/jpeg',
+            base64Data: cniDocBase64,
+          }
+        : {}),
+    });
 
     const driverPayload = {
       firstName: trimmedFirst,
@@ -1295,9 +1235,11 @@ export const RegistrationDesk: React.FC<RegistrationDeskProps> = ({ currentUser 
         headers: {
           'Content-Type': 'application/json',
           Authorization: `Bearer ${token}`,
+          'Idempotency-Key': driverIdempotencyKeyRef.current,
         },
         body: JSON.stringify({
           ...driverPayload,
+          clientGeneratedId: driverIdempotencyKeyRef.current,
           documents: inlineDocuments,
         }),
       });
@@ -1341,9 +1283,9 @@ export const RegistrationDesk: React.FC<RegistrationDeskProps> = ({ currentUser 
             documents: inlineDocuments,
             summary: {
               title: `Chauffeur : ${trimmedFirst} ${trimmedLast}`,
-              subtitle: `NIN: ${trimmedNin} • Permis: ${trimmedLicense}`,
+              subtitle: `NIM: ${trimmedNin || 'Non renseigné'} • Permis: ${trimmedLicense || 'Non renseigné'}`,
               commune: isCommuneLocked ? lockedCommune : driverCommune,
-              referenceCode: trimmedLicense,
+              referenceCode: trimmedLicense || trimmedPhone,
             },
           });
 
@@ -1567,8 +1509,10 @@ export const RegistrationDesk: React.FC<RegistrationDeskProps> = ({ currentUser 
           headers: {
             'Content-Type': 'application/json',
             Authorization: `Bearer ${token}`,
+            'Idempotency-Key': inlineOwnerIdempotencyKeyRef.current,
           },
           body: JSON.stringify({
+            clientGeneratedId: inlineOwnerIdempotencyKeyRef.current,
             firstName: newOwnerFirstName.trim(),
             lastName: newOwnerLastName.trim(),
             nin: newOwnerNin.trim() ? newOwnerNin.trim().toUpperCase() : null,
@@ -1582,6 +1526,34 @@ export const RegistrationDesk: React.FC<RegistrationDeskProps> = ({ currentUser 
 
         const ownerBody = await parseApiResponse<any>(ownerRes);
         if (!ownerRes.ok || !ownerBody?.success || !ownerBody?.data?.id) {
+          // If the owner already exists in DB, automatically bind that existing owner so the agent isn't blocked!
+          if (ownerRes.status === 409 && ownerBody?.details?.existingOwner?.id) {
+            const foundExisting = ownerBody.details.existingOwner;
+            const reusedOwnerRecord: OwnerRecord = {
+              id: foundExisting.id,
+              personId: foundExisting.personId,
+              ownerType: 'INDIVIDU',
+              businessName: foundExisting.businessName || null,
+              person: {
+                id: foundExisting.personId,
+                firstName: foundExisting.firstName || newOwnerFirstName.trim(),
+                lastName: foundExisting.lastName || newOwnerLastName.trim(),
+                nin: foundExisting.nin || '',
+                phoneNumber: foundExisting.phoneNumber || newOwnerPhone.trim(),
+              },
+            };
+            setOwners((prev) =>
+              prev.some((o) => o.id === reusedOwnerRecord.id)
+                ? prev
+                : [reusedOwnerRecord, ...prev]
+            );
+            setSelectedOwnerId(reusedOwnerRecord.id);
+            setOwnerMode('existing');
+            throw new Error(
+              `Propriétaire déjà enregistré (${reusedOwnerRecord.person.firstName} ${reusedOwnerRecord.person.lastName}). Il vient d'être sélectionné dans la liste : vérifiez puis cliquez à nouveau sur « Enregistrer le Véhicule » pour lui rattacher ce véhicule.`
+            );
+          }
+
           const ownerValidation = Array.isArray(ownerBody?.errors)
             ? ownerBody.errors.map((errItem: any) => errItem.message).join(' | ')
             : null;
@@ -1592,7 +1564,16 @@ export const RegistrationDesk: React.FC<RegistrationDeskProps> = ({ currentUser 
           );
         }
 
-        targetOwnerId = ownerBody.data.id;
+        const createdOwner: OwnerRecord = ownerBody.data;
+        targetOwnerId = createdOwner.id;
+
+        // Immediately switch to the persisted owner BEFORE creating the vehicle so a vehicle error never causes duplicate owner re-submission on retry
+        setOwners((prev) =>
+          prev.some((o) => o.id === createdOwner.id) ? prev : [createdOwner, ...prev]
+        );
+        setSelectedOwnerId(createdOwner.id);
+        setOwnerMode('existing');
+        inlineOwnerIdempotencyKeyRef.current = generateUuidV4();
       }
 
       if (!targetOwnerId) {
@@ -1604,8 +1585,10 @@ export const RegistrationDesk: React.FC<RegistrationDeskProps> = ({ currentUser 
         headers: {
           'Content-Type': 'application/json',
           Authorization: `Bearer ${token}`,
+          'Idempotency-Key': vehicleIdempotencyKeyRef.current,
         },
         body: JSON.stringify({
+          clientGeneratedId: vehicleIdempotencyKeyRef.current,
           ownerId: targetOwnerId,
           driverId: vehicleDriverId || null,
           plateNumber: cleanedPlate,
@@ -2685,30 +2668,129 @@ export const RegistrationDesk: React.FC<RegistrationDeskProps> = ({ currentUser 
                 </div>
               </div>
 
-              {/* Pièce d'Identité Nationale (CNI Recto - Obligatoire) */}
-              <div className="p-3.5 rounded-xl bg-slate-50 border border-slate-200 space-y-2">
-                <div className="flex items-center justify-between">
+              {/* Pièce d'Identité Nationale (CNI Recto - Statut & Photo conditionnelle) */}
+              <div className="p-3.5 rounded-xl bg-slate-50 border border-slate-200 space-y-2.5">
+                <div className="flex items-center justify-between gap-2">
                   <label className="block text-xs font-bold text-slate-700 uppercase">
-                    Pièce d'Identité Nationale (CNI Recto — Obligatoire) *
+                    Pièce d'Identité Nationale (CNI / Passeport)
                   </label>
-                  <span className="text-[10px] font-bold text-emerald-800 bg-emerald-100 px-2 py-0.5 rounded">
-                    Obligatoire • PDF / JPEG / PNG
+                  <span
+                    className={`px-2 py-0.5 text-[10px] font-bold rounded ${
+                      cniStatus === 'VALIDE'
+                        ? 'bg-emerald-100 text-emerald-800'
+                        : cniStatus === 'NON_VALIDE'
+                        ? 'bg-amber-100 text-amber-800'
+                        : 'bg-slate-200 text-slate-700'
+                    }`}
+                  >
+                    {cniStatus === 'VALIDE'
+                      ? 'Photo obligatoire (VALIDE)'
+                      : 'Photo optionnelle (non bloquant)'}
                   </span>
                 </div>
-                <label className="border border-dashed border-slate-300 rounded-lg p-2.5 text-center bg-white hover:bg-slate-100 transition-colors cursor-pointer block">
-                  <input
-                    ref={cniFileInputRef}
-                    type="file"
-                    accept=".pdf,.jpg,.jpeg,.png"
-                    onChange={handleCniFileChange}
-                    className="hidden"
-                  />
-                  <span className="text-xs font-semibold text-slate-600">
-                    {cniDocName
-                      ? `✓ Pièce CNI jointe : ${cniDocName}`
-                      : 'Cliquez pour joindre la copie CNI ou Passeport (Max 5 Mo)'}
-                  </span>
-                </label>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 bg-white p-2.5 rounded-xl border border-slate-200">
+                  <div>
+                    <label className="block text-[11px] font-bold text-slate-700 mb-1">
+                      Statut Carte d'Identité *
+                    </label>
+                    <select
+                      aria-label="Statut Carte d'Identité"
+                      value={cniStatus}
+                      onChange={(e) => setCniStatus(e.target.value as any)}
+                      className="w-full px-2.5 py-1.5 rounded-lg border border-slate-300 text-xs font-bold bg-white"
+                    >
+                      <option value="VALIDE">VALIDE (Photo obligatoire)</option>
+                      <option value="NON_VALIDE">NON VALIDE (Photo optionnelle)</option>
+                      <option value="PAS_DISPONIBLE">PAS DISPONIBLE (Photo optionnelle)</option>
+                    </select>
+                  </div>
+                  <div>
+                    <label className="block text-[11px] font-bold text-slate-700 mb-1">
+                      Observation CNI (optionnel)
+                    </label>
+                    <input
+                      type="text"
+                      value={cniStatusNote}
+                      onChange={(e) => setCniStatusNote(e.target.value)}
+                      placeholder="Ex: Récépissé en cours, CNI perdue..."
+                      className="w-full px-2.5 py-1.5 rounded-lg border border-slate-300 text-xs"
+                    />
+                  </div>
+                </div>
+
+                {cniDocBase64 ? (
+                  <div className="bg-white p-2.5 rounded-lg border border-emerald-200 flex items-center justify-between gap-2">
+                    <span className="text-xs font-semibold text-emerald-800 truncate">
+                      ✓ Pièce CNI jointe : {cniDocName || 'cni.jpg'}
+                    </span>
+                    <div className="flex items-center space-x-1.5 shrink-0">
+                      <button
+                        type="button"
+                        onClick={() => handleStartCamera('cni', 'environment')}
+                        className="px-2 py-1 bg-amber-100 hover:bg-amber-200 text-amber-900 rounded text-[11px] font-bold"
+                      >
+                        Reprendre
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => cniFileInputRef.current?.click()}
+                        className="px-2 py-1 bg-slate-100 hover:bg-slate-200 text-slate-700 rounded text-[11px] font-bold"
+                      >
+                        Remplacer
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setCniDocBase64(null);
+                          setCniDocName('');
+                        }}
+                        className="px-2 py-1 text-red-600 hover:bg-red-50 rounded text-[11px] font-bold"
+                      >
+                        Supprimer
+                      </button>
+                    </div>
+                  </div>
+                ) : (
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                    <button
+                      type="button"
+                      onClick={() => handleStartCamera('cni', 'environment')}
+                      className="py-2 px-3 bg-emerald-700 hover:bg-emerald-800 text-white rounded-lg text-xs font-bold flex items-center justify-center space-x-1.5"
+                    >
+                      <Camera className="w-3.5 h-3.5" />
+                      <span>Photographier la CNI</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => cniFileInputRef.current?.click()}
+                      className="py-2 px-3 bg-white hover:bg-slate-100 text-slate-700 border border-slate-300 rounded-lg text-xs font-bold flex items-center justify-center space-x-1.5"
+                    >
+                      <Upload className="w-3.5 h-3.5 text-slate-500" />
+                      <span>
+                        {cniStatus === 'VALIDE'
+                          ? 'Joindre CNI / Passeport (Obligatoire)'
+                          : 'Joindre CNI (Optionnel)'}
+                      </span>
+                    </button>
+                  </div>
+                )}
+
+                <input
+                  ref={cniFileInputRef}
+                  type="file"
+                  accept="image/jpeg,image/png,image/webp,application/pdf,.pdf,.jpg,.jpeg,.png,.webp"
+                  onChange={handleCniFileChange}
+                  className="hidden"
+                />
+                <input
+                  ref={mobileCameraCniRef}
+                  type="file"
+                  accept="image/jpeg,image/png"
+                  capture="environment"
+                  onChange={handleCniFileChange}
+                  className="hidden"
+                />
               </div>
 
               <button
@@ -2953,18 +3035,49 @@ export const RegistrationDesk: React.FC<RegistrationDeskProps> = ({ currentUser 
 
                 {ownerMode === 'existing' ? (
                   owners.length > 0 ? (
-                    <select
-                      value={selectedOwnerId}
-                      onChange={(e) => setSelectedOwnerId(e.target.value)}
-                      className="w-full px-3 py-2 border border-slate-300 bg-white rounded-lg text-sm focus:ring-2 focus:ring-emerald-600 focus:outline-none"
-                    >
-                      {owners.map((o) => (
-                        <option key={o.id} value={o.id}>
-                          {o.person?.firstName} {o.person?.lastName}
-                          {o.businessName ? ` (${o.businessName})` : ''} — NIN: {o.person?.nin}
-                        </option>
-                      ))}
-                    </select>
+                    <div className="space-y-2">
+                      <div className="relative">
+                        <Search className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-2.5" />
+                        <input
+                          type="text"
+                          value={ownerSearchQuery}
+                          onChange={(e) => setOwnerSearchQuery(e.target.value)}
+                          placeholder="Rechercher un propriétaire par nom, société, NIM ou téléphone..."
+                          className="w-full pl-8 pr-3 py-1.5 border border-slate-300 bg-white rounded-lg text-xs focus:ring-2 focus:ring-emerald-600 focus:outline-none"
+                        />
+                      </div>
+                      {(() => {
+                        const q = ownerSearchQuery.trim().toLowerCase();
+                        const matchingOwners = q
+                          ? owners.filter((o) =>
+                              `${o.person?.firstName || ''} ${o.person?.lastName || ''} ${o.businessName || ''} ${o.person?.nin || ''} ${o.person?.phoneNumber || ''}`
+                                .toLowerCase()
+                                .includes(q)
+                            )
+                          : owners;
+                        return (
+                          <select
+                            value={selectedOwnerId}
+                            onChange={(e) => setSelectedOwnerId(e.target.value)}
+                            className="w-full px-3 py-2 border border-slate-300 bg-white rounded-lg text-sm focus:ring-2 focus:ring-emerald-600 focus:outline-none"
+                          >
+                            {matchingOwners.length === 0 ? (
+                              <option value="">Aucun propriétaire correspondant à « {ownerSearchQuery} »</option>
+                            ) : (
+                              matchingOwners.map((o) => (
+                                <option key={o.id} value={o.id}>
+                                  {o.person?.firstName} {o.person?.lastName}
+                                  {o.businessName ? ` (${o.businessName})` : ''} — NIM: {o.person?.nin || 'Sans NIM'} — Tél: {o.person?.phoneNumber || ''}
+                                </option>
+                              ))
+                            )}
+                          </select>
+                        );
+                      })()}
+                      <p className="text-[11px] text-slate-500">
+                        Astuce : un propriétaire déjà enregistré peut posséder plusieurs véhicules — sélectionnez-le ici sans créer de doublon.
+                      </p>
+                    </div>
                   ) : (
                     <div className="text-xs text-amber-800 bg-amber-50 border border-amber-200 rounded-lg p-2.5">
                       Aucun propriétaire trouvé. Cliquez sur <strong>+ Nouveau</strong> pour saisir le propriétaire.
@@ -4300,22 +4413,44 @@ export const RegistrationDesk: React.FC<RegistrationDeskProps> = ({ currentUser 
                 </div>
               </div>
 
-              {/* CNI Preview if attached */}
-              {selectedDriverCniUrl && (
-                <div className="p-3.5 rounded-xl bg-slate-50 border border-slate-200 space-y-2">
-                  <span className="text-[10px] font-extrabold uppercase text-slate-500 block">
-                    Pièce d'Identité Nationale (CNI / Passeport)
-                  </span>
-                  <div className="relative rounded-lg overflow-hidden border border-slate-200 aspect-[16/10] bg-slate-100 max-w-xs">
-                    <img
-                      src={selectedDriverCniUrl}
-                      alt="CNI du conducteur"
-                      className="w-full h-full object-cover cursor-pointer"
-                      onClick={() => window.open(selectedDriverCniUrl, '_blank')}
-                    />
+              {/* CNI Status & Preview (always visible when CNI doc/status exists) */}
+              {(() => {
+                const cniDocItem = (selectedDriver.person?.documents || selectedDriver.documents || []).find(
+                  (d) => d.category === 'CNI_RECTO' || d.category === 'CNI_VERSO'
+                );
+                if (!cniDocItem && !selectedDriverCniUrl) return null;
+                return (
+                  <div className="p-3.5 rounded-xl bg-slate-50 border border-slate-200 space-y-2">
+                    <div className="flex items-center justify-between">
+                      <span className="text-[10px] font-extrabold uppercase text-slate-500 block">
+                        Pièce d'Identité Nationale (CNI / Passeport)
+                      </span>
+                      {renderDocStatusBadge(
+                        selectedDriver.person?.documents || selectedDriver.documents,
+                        ['CNI_RECTO', 'CNI_VERSO'],
+                        Boolean(selectedDriverCniUrl)
+                      )}
+                    </div>
+                    {cniDocItem?.statusNote && (
+                      <p className="text-[11px] text-slate-600 italic">Note : {cniDocItem.statusNote}</p>
+                    )}
+                    {selectedDriverCniUrl ? (
+                      <div className="relative rounded-lg overflow-hidden border border-slate-200 aspect-[16/10] bg-slate-100 max-w-xs">
+                        <img
+                          src={selectedDriverCniUrl}
+                          alt="CNI du conducteur"
+                          className="w-full h-full object-cover cursor-pointer"
+                          onClick={() => window.open(selectedDriverCniUrl, '_blank')}
+                        />
+                      </div>
+                    ) : (
+                      <div className="text-[11px] text-slate-500 italic">
+                        Aucune photo CNI jointe (statut {cniDocItem?.status || 'PAS_DISPONIBLE'}).
+                      </div>
+                    )}
                   </div>
-                </div>
-              )}
+                );
+              })()}
 
               {docStreamErrorNotice && (
                 <div className="p-2.5 rounded-lg bg-amber-50 border border-amber-200 text-amber-900 text-[11px] font-medium flex items-center space-x-2">
@@ -4544,7 +4679,7 @@ export const RegistrationDesk: React.FC<RegistrationDeskProps> = ({ currentUser 
                     {selectedVehicle.owner?.businessName ? ` (${selectedVehicle.owner.businessName})` : ''}
                   </span>
                   <span className="text-[11px] text-slate-500 font-mono block">
-                    NIN: {selectedVehicle.owner?.person?.nin} • Tél: {selectedVehicle.owner?.person?.phoneNumber}
+                    NIM: {selectedVehicle.owner?.person?.nin || 'Sans NIM'} • Tél: {selectedVehicle.owner?.person?.phoneNumber}
                   </span>
                 </div>
                 {selectedVehicle.assignments?.[0]?.driver && (

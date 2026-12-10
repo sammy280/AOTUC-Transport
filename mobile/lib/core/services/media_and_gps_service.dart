@@ -177,7 +177,8 @@ class MediaAndGpsService {
     return hash.bytes.map((b) => b.toRadixString(16).padLeft(2, '0')).join();
   }
 
-  /// Detects real MIME type & file extension from binary magic bytes (JPEG, PNG, PDF).
+  /// Detects real MIME type & file extension from binary magic bytes (JPEG, PNG, PDF, WebP, HEIC).
+  /// Never mislabels unsupported or corrupted binaries as image/jpeg.
   static String detectMimeTypeFromBytes(List<int> bytes, {String fallbackName = ''}) {
     if (bytes.length >= 3 && bytes[0] == 0xFF && bytes[1] == 0xD8 && bytes[2] == 0xFF) {
       return 'image/jpeg';
@@ -196,10 +197,29 @@ class MediaAndGpsService {
         bytes[3] == 0x46) {
       return 'application/pdf';
     }
-    if (fallbackName.toLowerCase().endsWith('.png')) {
+    if (bytes.length >= 12 &&
+        bytes[0] == 0x52 &&
+        bytes[1] == 0x49 &&
+        bytes[2] == 0x46 &&
+        bytes[3] == 0x46 &&
+        bytes[8] == 0x57 &&
+        bytes[9] == 0x45 &&
+        bytes[10] == 0x42 &&
+        bytes[11] == 0x50) {
+      return 'image/webp';
+    }
+    if (bytes.length >= 12 &&
+        bytes[4] == 0x66 &&
+        bytes[5] == 0x74 &&
+        bytes[6] == 0x79 &&
+        bytes[7] == 0x70) {
+      return 'image/heic';
+    }
+    final lowerName = fallbackName.toLowerCase();
+    if (lowerName.endsWith('.png')) {
       return 'image/png';
     }
-    return 'image/jpeg';
+    return 'application/octet-stream';
   }
 
   /// Verifies that a document map has valid non-empty base64 data (unless NON_VALIDE / PAS_DISPONIBLE metadata-only)
@@ -258,9 +278,9 @@ class MediaAndGpsService {
     try {
       file = await _picker.pickImage(
         source: source,
-        imageQuality: 80,
-        maxWidth: 1600,
-        maxHeight: 1600,
+        imageQuality: 78,
+        maxWidth: 1400,
+        maxHeight: 1400,
       );
       if (file == null) {
         final lost = await _picker.retrieveLostData();
@@ -280,10 +300,30 @@ class MediaAndGpsService {
     if (file == null) return null;
 
     final bytes = await file.readAsBytes();
-    if (bytes.isEmpty) return null;
+    if (bytes.isEmpty) {
+      throw const MediaPickerException('EMPTY_IMAGE_FILE', 'Le fichier image sélectionné est vide.');
+    }
+    if (bytes.length > 5 * 1024 * 1024) {
+      throw const MediaPickerException(
+        'FILE_TOO_LARGE',
+        'La photo dépasse la taille maximale de 5 Mo. Veuillez reprendre avec une résolution plus légère.',
+      );
+    }
     final sha256 = await computeSha256Hex(bytes);
     final mime = detectMimeTypeFromBytes(bytes, fallbackName: file.name);
-    final ext = mime == 'image/png' ? 'png' : 'jpg';
+    if (mime != 'image/jpeg' && mime != 'image/png' && mime != 'image/webp' && mime != 'application/pdf') {
+      throw MediaPickerException(
+        'UNSUPPORTED_IMAGE_FORMAT',
+        'Format photo non pris en charge ($mime). Veuillez utiliser l appareil photo ou une image JPEG/PNG.',
+      );
+    }
+    final ext = mime == 'image/png'
+        ? 'png'
+        : mime == 'image/webp'
+            ? 'webp'
+            : mime == 'application/pdf'
+                ? 'pdf'
+                : 'jpg';
 
     return CapturedDocument(
       category: category,

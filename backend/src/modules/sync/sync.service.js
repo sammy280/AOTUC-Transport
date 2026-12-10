@@ -3,7 +3,13 @@ import prisma from '../../utils/prisma.js';
 import logger from '../../utils/logger.js';
 import CryptoSignatureService from '../../services/cryptoSignatureService.js';
 import DocumentStorageService from '../../services/documentStorageService.js';
-import { normalizeGuineanPhone, VIN_REGEX } from '../registration/registration.schemas.js';
+import {
+  normalizeGuineanPhone,
+  normalizeVehiclePlate,
+  buildIdentifierVariants,
+  phoneRegex,
+  VIN_REGEX,
+} from '../registration/registration.schemas.js';
 import { matchTransportSector } from '../../config/sectorColors.js';
 import InspectionsService from '../field-operations/inspections.service.js';
 import MissionReportsService from '../field-operations/mission-reports.service.js';
@@ -76,12 +82,15 @@ function validateInlineDocuments(documents, actorUserId) {
     if (!doc || !doc.category) continue;
     normalizeDocumentStatus(doc.status, 'VALIDE');
     if (!doc.base64Data || !String(doc.base64Data).trim()) continue;
-    const cleanBase64 = doc.base64Data.replace(/^data:[^;]+;base64,/, '');
-    const fileBuffer = Buffer.from(cleanBase64, 'base64');
+    const parsed = DocumentStorageService.parseInlineBase64Payload(doc.base64Data, {
+      declaredMime: doc.mimeType || null,
+      originalName: doc.originalName || null,
+      fallbackName: `${String(doc.category).trim().toLowerCase()}.jpg`,
+    });
     DocumentStorageService.validateFileBuffer({
-      fileBuffer,
-      originalName: doc.originalName || `${doc.category.toLowerCase()}.jpg`,
-      declaredMime: doc.mimeType || 'image/jpeg',
+      fileBuffer: parsed.fileBuffer,
+      originalName: parsed.originalName,
+      declaredMime: parsed.declaredMime,
       expectedSha256: doc.fileHashSha256 || null,
       uploadedByUserId: actorUserId,
     });
@@ -105,18 +114,21 @@ async function storeInlineDocuments(documents, { actorUserId, personId = null, v
   const saved = await Promise.all(
     uniqueDocs.map(async (doc) => {
       const hasPhoto = Boolean(doc.base64Data && String(doc.base64Data).trim());
-      let fileBuffer = null;
+      let parsed = { fileBuffer: null, originalName: null, declaredMime: null };
       if (hasPhoto) {
-        const cleanBase64 = doc.base64Data.replace(/^data:[^;]+;base64,/, '');
-        fileBuffer = Buffer.from(cleanBase64, 'base64');
+        parsed = DocumentStorageService.parseInlineBase64Payload(doc.base64Data, {
+          declaredMime: doc.mimeType || null,
+          originalName: doc.originalName || null,
+          fallbackName: `${String(doc.category).trim().toLowerCase()}.jpg`,
+        });
       }
       const rec = await DocumentStorageService.upsertEntityDocumentStatus({
         category: doc.category,
         status: normalizeDocumentStatus(doc.status, 'VALIDE'),
         statusNote: doc.statusNote !== undefined ? doc.statusNote : null,
-        fileBuffer,
-        originalName: hasPhoto ? (doc.originalName || `${doc.category.toLowerCase()}.jpg`) : null,
-        declaredMime: hasPhoto ? (doc.mimeType || 'image/jpeg') : null,
+        fileBuffer: parsed.fileBuffer,
+        originalName: parsed.originalName,
+        declaredMime: parsed.declaredMime,
         expectedSha256: doc.fileHashSha256 || null,
         uploadedByUserId: actorUserId,
         personId,
@@ -160,7 +172,7 @@ export class SyncService {
           : null;
 
     // Run independent catalog queries concurrently to cut cloud latency by ~4x
-    const [rawRevocations, lines, communes, unions, fieldAssignments] = await Promise.all([
+    const [rawRevocations, lines, communes, unions, fieldAssignments, rawOwners, rawDrivers] = await Promise.all([
       prisma.credentialRevocation.findMany({
         where: { revokedAt: { gte: sinceDate } },
         select: {
@@ -266,7 +278,86 @@ export class SyncService {
           orderBy: { startDate: 'desc' },
         })
         .catch(() => []),
+      prisma.owner?.findMany
+        ? prisma.owner
+            .findMany({
+              where: {
+                isArchived: false,
+                ...(effectiveCommuneId ? { person: { communeId: effectiveCommuneId } } : {}),
+              },
+              take: 300,
+              orderBy: { createdAt: 'desc' },
+              select: {
+                id: true,
+                ownerType: true,
+                businessName: true,
+                person: {
+                  select: {
+                    firstName: true,
+                    lastName: true,
+                    nin: true,
+                    phoneNumber: true,
+                    communeId: true,
+                  },
+                },
+              },
+            })
+            .catch(() => [])
+        : Promise.resolve([]),
+      prisma.driver?.findMany
+        ? prisma.driver
+            .findMany({
+              where: {
+                isArchived: false,
+                ...(effectiveCommuneId ? { person: { communeId: effectiveCommuneId } } : {}),
+              },
+              take: 300,
+              orderBy: { createdAt: 'desc' },
+              select: {
+                id: true,
+                drivingLicenseNumber: true,
+                licenseCategory: true,
+                person: {
+                  select: {
+                    firstName: true,
+                    lastName: true,
+                    nin: true,
+                    phoneNumber: true,
+                    communeId: true,
+                  },
+                },
+              },
+            })
+            .catch(() => [])
+        : Promise.resolve([]),
     ]);
+
+    const owners = (rawOwners || []).map((o) => {
+      const display =
+        o.ownerType === 'ENTREPRISE' && o.businessName
+          ? `${o.businessName} (${o.person?.firstName || ''} ${o.person?.lastName || ''})`.trim()
+          : `${o.person?.firstName || ''} ${o.person?.lastName || ''}`.trim();
+      const ninLabel = o.person?.nin || 'Sans NIM';
+      return {
+        id: o.id,
+        label: `${display} • NIM: ${ninLabel} • Tél: ${o.person?.phoneNumber || ''}`,
+        nin: o.person?.nin || null,
+        phoneNumber: o.person?.phoneNumber || null,
+        communeId: o.person?.communeId || null,
+      };
+    });
+
+    const drivers = (rawDrivers || []).map((d) => {
+      const display = `${d.person?.firstName || ''} ${d.person?.lastName || ''}`.trim();
+      const licLabel = d.drivingLicenseNumber || 'Sans N°';
+      return {
+        id: d.id,
+        label: `${display} • Permis: ${licLabel}`,
+        nin: d.person?.nin || null,
+        drivingLicenseNumber: d.drivingLicenseNumber || null,
+        communeId: d.person?.communeId || null,
+      };
+    });
 
     const { entries: revocations, activeSerialNumbers } = await buildSafeRevocationFeed(rawRevocations);
 
@@ -280,6 +371,8 @@ export class SyncService {
       communes,
       unions,
       fieldAssignments,
+      owners,
+      drivers,
     };
   }
 
@@ -650,6 +743,18 @@ export class SyncService {
             continue;
           }
 
+          if (!phoneRegex.test(rawPhone.replace(/[\s\-\.\(\)]/g, ''))) {
+            pushResult({
+              clientGeneratedId,
+              entityType,
+              status: 'ERROR',
+              errorCode: 'INVALID_PHONE_FORMAT',
+              error: 'Numéro de téléphone guinéen invalide pour le chauffeur.',
+            });
+            failed++;
+            continue;
+          }
+
           // Pre-validate inline documents (size, magic bytes, SHA-256 integrity) before DB writes
           validateInlineDocuments(payload.documents, actorUser.id);
 
@@ -694,10 +799,35 @@ export class SyncService {
           // Check if person already exists by phone or NIN (when NIN provided)
           const driverPersonOr = [{ phoneNumber: normalizedPhone }];
           if (rawNin) driverPersonOr.push({ nin: rawNin });
-          const existingPerson = await prisma.person.findFirst({
-            where: { OR: driverPersonOr },
-            include: { driver: true },
-          });
+          const driverPersonCandidates = prisma.person.findMany
+            ? await prisma.person.findMany({
+                where: { OR: driverPersonOr },
+                include: { driver: true },
+              })
+            : [
+                await prisma.person.findFirst({
+                  where: { OR: driverPersonOr },
+                  include: { driver: true },
+                }),
+              ].filter(Boolean);
+
+          const byPhone = driverPersonCandidates.find((p) => p.phoneNumber === normalizedPhone) || null;
+          const byNin = rawNin ? driverPersonCandidates.find((p) => p.nin === rawNin) || null : null;
+
+          if (byPhone && byNin && byPhone.id !== byNin.id) {
+            pushResult({
+              clientGeneratedId,
+              entityType,
+              status: 'CONFLICT',
+              conflictCode: 'IDENTITY_CONFLICT_PHONE_AND_NIN',
+              serverRecordId: byPhone.driver?.id || byNin.driver?.id || byPhone.id,
+              message: 'Conflit : ce numéro de téléphone et ce NIM appartiennent à deux dossiers distincts.',
+            });
+            conflicts++;
+            continue;
+          }
+
+          const existingPerson = byNin || byPhone || null;
 
           // Conflict check 1: Driving license belongs to a different person
           if (
@@ -730,7 +860,7 @@ export class SyncService {
               entityType,
               status: 'CONFLICT',
               conflictCode: 'PHONE_BELONGS_TO_OTHER_NIN',
-              serverRecordId: existingPerson.id,
+              serverRecordId: existingPerson.driver?.id || existingPerson.id,
               message: `Conflit : le numéro de téléphone "${normalizedPhone}" ou le NIM "${rawNin}" appartient déjà à une autre personne.`,
             });
             conflicts++;
@@ -740,22 +870,29 @@ export class SyncService {
           // Conflict / Duplicate check 3: Person already has a Driver profile
           if (existingPerson && existingPerson.driver) {
             const serverDriver = existingPerson.driver;
-            const isModifiedNewerOnServer =
-              serverDriver.updatedAt && new Date(serverDriver.updatedAt) > offlineDate;
-            const hasDifferentLicense = Boolean(rawLicense && serverDriver.drivingLicenseNumber !== rawLicense);
+            const hasDifferentLicense = Boolean(
+              rawLicense && serverDriver.drivingLicenseNumber && serverDriver.drivingLicenseNumber !== rawLicense
+            );
             const hasDifferentPhone = existingPerson.phoneNumber !== normalizedPhone;
 
-            if (hasDifferentLicense || hasDifferentPhone || isModifiedNewerOnServer) {
+            if (hasDifferentLicense || hasDifferentPhone) {
               pushResult({
                 clientGeneratedId,
                 entityType,
                 status: 'CONFLICT',
                 conflictCode: 'DRIVER_MODIFIED_ON_OTHER_DEVICE',
                 serverRecordId: serverDriver.id,
-                message: `Conflit de synchronisation : ce chauffeur (${rawNin ? `NIN ${rawNin}` : normalizedPhone}) a été enregistré ou modifié sur un autre terminal.`,
+                message: `Conflit de synchronisation : ce chauffeur (${rawNin ? `NIN ${rawNin}` : normalizedPhone}) existe déjà avec un autre téléphone ou permis.`,
               });
               conflicts++;
               continue;
+            }
+
+            if (rawNin && !existingPerson.nin) {
+              await prisma.person.update({
+                where: { id: existingPerson.id },
+                data: { nin: rawNin },
+              });
             }
 
             if (Array.isArray(payload.documents) && payload.documents.length > 0) {
@@ -791,6 +928,12 @@ export class SyncService {
           // Atomic persistence of Person + Driver + ValidationRequest
           const createdDriver = await prisma.$transaction(async (tx) => {
             let person = existingPerson;
+            if (person && rawNin && !person.nin) {
+              person = await tx.person.update({
+                where: { id: person.id },
+                data: { nin: rawNin },
+              });
+            }
             if (!person) {
               person = await tx.person.create({
                 data: {
@@ -921,25 +1064,67 @@ export class SyncService {
             continue;
           }
 
+          if (!phoneRegex.test(rawPhone.replace(/[\s\-\.\(\)]/g, ''))) {
+            pushResult({
+              clientGeneratedId,
+              entityType,
+              status: 'ERROR',
+              errorCode: 'INVALID_PHONE_FORMAT',
+              error: 'Numéro de téléphone guinéen invalide pour le propriétaire.',
+            });
+            failed++;
+            continue;
+          }
+
           validateInlineDocuments(payload.documents, actorUser.id);
 
           const normalizedPhone = normalizeGuineanPhone(rawPhone);
 
           const ownerPersonOr = [{ phoneNumber: normalizedPhone }];
           if (rawNin) ownerPersonOr.push({ nin: rawNin });
-          const existingPerson = await prisma.person.findFirst({
-            where: { OR: ownerPersonOr },
-            include: { owner: true },
-          });
+          const ownerPersonCandidates = prisma.person.findMany
+            ? await prisma.person.findMany({
+                where: { OR: ownerPersonOr },
+                include: { owner: true },
+              })
+            : [
+                await prisma.person.findFirst({
+                  where: { OR: ownerPersonOr },
+                  include: { owner: true },
+                }),
+              ].filter(Boolean);
 
-          if (existingPerson && rawNin && existingPerson.nin && existingPerson.nin !== rawNin) {
+          const byPhone = ownerPersonCandidates.find((p) => p.phoneNumber === normalizedPhone) || null;
+          const byNin = rawNin ? ownerPersonCandidates.find((p) => p.nin === rawNin) || null : null;
+
+          if (byPhone && byNin && byPhone.id !== byNin.id) {
+            pushResult({
+              clientGeneratedId,
+              entityType,
+              status: 'CONFLICT',
+              conflictCode: 'IDENTITY_CONFLICT_PHONE_AND_NIN',
+              serverRecordId: byPhone.owner?.id || byNin.owner?.id || byPhone.id,
+              message: 'Conflit : ce numéro de téléphone et ce NIM appartiennent déjà à deux personnes différentes.',
+            });
+            conflicts++;
+            continue;
+          }
+
+          const existingPerson = byNin || byPhone || null;
+
+          if (
+            existingPerson &&
+            rawNin &&
+            ((existingPerson.nin && existingPerson.nin !== rawNin) ||
+              (existingPerson.nin === rawNin && existingPerson.phoneNumber !== normalizedPhone))
+          ) {
             pushResult({
               clientGeneratedId,
               entityType,
               status: 'CONFLICT',
               conflictCode: 'PHONE_BELONGS_TO_OTHER_NIN',
-              serverRecordId: existingPerson.id,
-              message: `Conflit : le numéro de téléphone "${normalizedPhone}" est déjà attribué à une autre personne (NIN ${existingPerson.nin}).`,
+              serverRecordId: existingPerson.owner?.id || existingPerson.id,
+              message: `Conflit : le numéro de téléphone "${normalizedPhone}" ou le NIM "${rawNin}" est déjà attribué à une autre personne.`,
             });
             conflicts++;
             continue;
@@ -947,21 +1132,26 @@ export class SyncService {
 
           if (existingPerson && existingPerson.owner) {
             const serverOwner = existingPerson.owner;
-            const isModifiedNewerOnServer =
-              serverOwner.updatedAt && new Date(serverOwner.updatedAt) > offlineDate;
             const hasDifferentPhone = existingPerson.phoneNumber !== normalizedPhone;
 
-            if (isModifiedNewerOnServer || hasDifferentPhone) {
+            if (hasDifferentPhone) {
               pushResult({
                 clientGeneratedId,
                 entityType,
                 status: 'CONFLICT',
                 conflictCode: 'OWNER_MODIFIED_ON_OTHER_DEVICE',
                 serverRecordId: serverOwner.id,
-                message: `Conflit de synchronisation : ce propriétaire (${rawNin ? `NIN ${rawNin}` : normalizedPhone}) a été modifié sur un autre terminal.`,
+                message: `Conflit de synchronisation : ce propriétaire (${rawNin ? `NIN ${rawNin}` : normalizedPhone}) existe déjà avec un autre numéro de téléphone.`,
               });
               conflicts++;
               continue;
+            }
+
+            if (rawNin && !existingPerson.nin) {
+              await prisma.person.update({
+                where: { id: existingPerson.id },
+                data: { nin: rawNin },
+              });
             }
 
             if (Array.isArray(payload.documents) && payload.documents.length > 0) {
@@ -986,7 +1176,7 @@ export class SyncService {
               status: 'DUPLICATE',
               serverRecordId: serverOwner.id,
               personId: existingPerson.id,
-              message: 'Ce propriétaire existe déjà dans la base centrale.',
+              message: 'Ce propriétaire existe déjà dans la base centrale et a été réutilisé.',
             });
             duplicates++;
             continue;
@@ -996,6 +1186,12 @@ export class SyncService {
 
           const createdOwner = await prisma.$transaction(async (tx) => {
             let person = existingPerson;
+            if (person && rawNin && !person.nin) {
+              person = await tx.person.update({
+                where: { id: person.id },
+                data: { nin: rawNin },
+              });
+            }
             if (!person) {
               person = await tx.person.create({
                 data: {
@@ -1100,11 +1296,15 @@ export class SyncService {
         // C. PROCESS VEHICLE
         // ====================================================================
         if (entityType === 'VEHICLE') {
-          const cleanedPlate = (payload.plateNumber || '').trim().toUpperCase();
+          const cleanedPlate = normalizeVehiclePlate(payload.plateNumber);
           const cleanedCard =
             (payload.registrationCardNumber || payload.carteGriseNumber || '').trim().toUpperCase() || null;
           const cleanedVin = (payload.chassisVin || payload.chassisNumber || '').trim().toUpperCase();
           const cleanedAtr = payload.atrNumber && payload.atrNumber.trim() ? payload.atrNumber.trim().toUpperCase() : null;
+          const cleanedInspCert =
+            payload.inspectionCertificateNumber && String(payload.inspectionCertificateNumber).trim()
+              ? String(payload.inspectionCertificateNumber).trim().toUpperCase()
+              : null;
 
           if (!cleanedPlate || !cleanedVin || !payload.vehicleType || !payload.make || !payload.model) {
             pushResult({
@@ -1178,13 +1378,53 @@ export class SyncService {
             continue;
           }
 
-          // Check existing vehicle by plate, VIN, or carte grise (when supplied)
+          // Verify resolvedOwnerId actually exists & is not archived before opening transaction
+          if (prisma.owner?.findUnique) {
+            const targetOwner = await prisma.owner.findUnique({
+              where: { id: resolvedOwnerId },
+              select: { id: true, isArchived: true },
+            });
+            if (!targetOwner) {
+              pushResult({
+                clientGeneratedId,
+                entityType,
+                status: 'ERROR',
+                errorCode: 'OWNER_NOT_FOUND',
+                error: 'Le propriétaire sélectionné n existe plus sur le serveur.',
+              });
+              failed++;
+              continue;
+            }
+            if (targetOwner.isArchived) {
+              pushResult({
+                clientGeneratedId,
+                entityType,
+                status: 'ERROR',
+                errorCode: 'RECORD_ARCHIVED',
+                error: 'Impossible d enregistrer ce véhicule : le propriétaire associé est archivé.',
+              });
+              failed++;
+              continue;
+            }
+          }
+
+          // Check existing vehicle by plate, VIN, carte grise, or ATR (with variant normalization)
+          const plateVariants = buildIdentifierVariants(cleanedPlate);
+          const cardVariants = cleanedCard ? buildIdentifierVariants(cleanedCard) : [];
+          const atrVariants = cleanedAtr ? buildIdentifierVariants(cleanedAtr) : [];
           const vehicleOr = [
-            { plateNumber: cleanedPlate },
+            ...(plateVariants.length > 1 ? [{ plateNumber: { in: plateVariants } }] : [{ plateNumber: cleanedPlate }]),
             { chassisVin: cleanedVin },
           ];
-          if (cleanedCard) {
+          if (cardVariants.length > 1) {
+            vehicleOr.push({ registrationCardNumber: { in: cardVariants } });
+          } else if (cleanedCard) {
             vehicleOr.push({ registrationCardNumber: cleanedCard });
+          }
+          if (atrVariants.length > 1) {
+            vehicleOr.push({ atrNumber: { in: atrVariants } });
+          } else if (cleanedAtr) {
+            vehicleOr.push({ atrNumber: cleanedAtr });
           }
           const existingVehicle = await prisma.vehicle.findFirst({
             where: {
@@ -1194,19 +1434,32 @@ export class SyncService {
 
           if (existingVehicle) {
             const isDifferentOwner = existingVehicle.ownerId !== resolvedOwnerId;
+            const plateMatches = plateVariants.includes(String(existingVehicle.plateNumber || '').toUpperCase());
+            const vinMatches = existingVehicle.chassisVin === cleanedVin;
+            const cardMatches = Boolean(
+              cleanedCard && cardVariants.includes(String(existingVehicle.registrationCardNumber || '').toUpperCase())
+            );
+            const atrMatches = Boolean(
+              cleanedAtr && atrVariants.includes(String(existingVehicle.atrNumber || '').toUpperCase())
+            );
             const isDifferentIdentifiers =
-              existingVehicle.plateNumber !== cleanedPlate ||
-              (cleanedCard && existingVehicle.registrationCardNumber !== cleanedCard) ||
-              existingVehicle.chassisVin !== cleanedVin;
+              !plateMatches || !vinMatches || (cleanedCard && !cardMatches) || (cleanedAtr && !atrMatches);
 
-            if (isDifferentOwner || isDifferentIdentifiers) {
+            if (isDifferentOwner || isDifferentIdentifiers || existingVehicle.isArchived) {
               let conflictCode = 'VEHICLE_IDENTIFIER_CONFLICT';
-              if (existingVehicle.plateNumber === cleanedPlate && isDifferentIdentifiers) {
+              let conflictMessage = `Conflit : un véhicule avec la plaque "${cleanedPlate}"${cleanedCard ? `, la carte grise "${cleanedCard}"` : ''} ou le châssis "${cleanedVin}" existe déjà${isDifferentOwner ? ' pour un autre propriétaire' : ' avec des informations différentes'}.`;
+              if (plateMatches) {
                 conflictCode = 'PLATE_ALREADY_REGISTERED';
-              } else if (cleanedCard && existingVehicle.registrationCardNumber === cleanedCard && isDifferentIdentifiers) {
-                conflictCode = 'REGISTRATION_CARD_ALREADY_REGISTERED';
-              } else if (existingVehicle.chassisVin === cleanedVin && isDifferentIdentifiers) {
+                conflictMessage = `Ce numéro d'immatriculation (${cleanedPlate}) est déjà attribué à un autre véhicule.`;
+              } else if (vinMatches) {
                 conflictCode = 'VIN_ALREADY_REGISTERED';
+                conflictMessage = `Ce numéro de châssis (VIN : ${cleanedVin}) est déjà attribué à un autre véhicule.`;
+              } else if (cardMatches) {
+                conflictCode = 'REGISTRATION_CARD_ALREADY_REGISTERED';
+                conflictMessage = `Ce numéro de carte grise (${cleanedCard}) est déjà attribué à un autre véhicule.`;
+              } else if (atrMatches) {
+                conflictCode = 'VEHICLE_ATR_ALREADY_EXISTS';
+                conflictMessage = `Ce numéro ATR (${cleanedAtr}) est déjà attribué à un autre véhicule.`;
               }
 
               pushResult({
@@ -1215,7 +1468,7 @@ export class SyncService {
                 status: 'CONFLICT',
                 conflictCode,
                 serverRecordId: existingVehicle.id,
-                message: `Conflit : un véhicule avec la plaque "${cleanedPlate}"${cleanedCard ? `, la carte grise "${cleanedCard}"` : ''} ou le châssis "${cleanedVin}" existe déjà avec des informations différentes.`,
+                message: conflictMessage,
               });
               conflicts++;
               continue;
@@ -1244,6 +1497,24 @@ export class SyncService {
             });
             duplicates++;
             continue;
+          }
+
+          if (cleanedInspCert && prisma.vehicleInspection?.findUnique) {
+            const existingInspection = await prisma.vehicleInspection.findUnique({
+              where: { certificateNumber: cleanedInspCert },
+            });
+            if (existingInspection) {
+              pushResult({
+                clientGeneratedId,
+                entityType,
+                status: 'CONFLICT',
+                conflictCode: 'VEHICLE_INSPECTION_ALREADY_EXISTS',
+                serverRecordId: existingInspection.vehicleId || existingInspection.id,
+                message: `Le certificat de visite technique (${cleanedInspCert}) est déjà enregistré pour un autre véhicule.`,
+              });
+              conflicts++;
+              continue;
+            }
           }
 
           // Resolve optional assigned driverId (from payload, current batch, OfflineSyncMutation, or prior AuditLog)
@@ -1304,11 +1575,11 @@ export class SyncService {
               });
             }
 
-            if (payload.inspectionCertificateNumber && tx.vehicleInspection) {
+            if (cleanedInspCert && tx.vehicleInspection) {
               await tx.vehicleInspection.create({
                 data: {
                   vehicleId: vehicle.id,
-                  certificateNumber: payload.inspectionCertificateNumber.trim().toUpperCase(),
+                  certificateNumber: cleanedInspCert,
                   inspectionCenter: (payload.inspectionCenter || 'Centre Technique Conakry').trim(),
                   inspectionDate: new Date(),
                   expirationDate: payload.inspectionExpirationDate
@@ -1453,14 +1724,19 @@ export class SyncService {
             }
           }
 
-          const cleanBase64 = payload.base64Data.replace(/^data:[^;]+;base64,/, '');
-          const fileBuffer = Buffer.from(cleanBase64, 'base64');
+          const parsedDoc = DocumentStorageService.parseInlineBase64Payload(payload.base64Data, {
+            declaredMime: payload.mimeType || null,
+            originalName: payload.originalName || null,
+            fallbackName: `${String(payload.category).trim().toLowerCase()}.jpg`,
+          });
 
           const savedDoc = await DocumentStorageService.storeFile({
-            fileBuffer,
-            originalName: payload.originalName || `${payload.category.toLowerCase()}.jpg`,
-            declaredMime: payload.mimeType || 'image/jpeg',
+            fileBuffer: parsedDoc.fileBuffer,
+            originalName: parsedDoc.originalName,
+            declaredMime: parsedDoc.declaredMime,
             category: payload.category,
+            status: normalizeDocumentStatus(payload.status, 'VALIDE'),
+            statusNote: payload.statusNote !== undefined ? payload.statusNote : null,
             uploadedByUserId: actorUser.id,
             personId: resolvedPersonId,
             vehicleId: resolvedVehicleId,

@@ -288,14 +288,20 @@ void main() {
       await tester.tap(find.textContaining('NON VALIDE').last);
       await tester.pumpAndSettle();
 
+      await tester.ensureVisible(find.byKey(const Key('driver_cni_status_dropdown')));
+      await tester.tap(find.byKey(const Key('driver_cni_status_dropdown')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.textContaining('PAS DISPONIBLE').last);
+      await tester.pumpAndSettle();
+
       await tester.ensureVisible(find.byKey(const Key('submit_driver_online_button')));
       await tester.tap(find.byKey(const Key('submit_driver_online_button')));
       await tester.pumpAndSettle();
 
       expect(submittedDrivers.length, 1);
       final sentDocs = submittedDrivers.first['documents'] as List<dynamic>;
-      expect(sentDocs.first['category'], 'PERMIS_CONDUIRE_RECTO');
-      expect(sentDocs.first['status'], 'NON_VALIDE');
+      expect(sentDocs.firstWhere((d) => d['category'] == 'PERMIS_CONDUIRE_RECTO')['status'], 'NON_VALIDE');
+      expect(sentDocs.firstWhere((d) => d['category'] == 'CNI_RECTO')['status'], 'PAS_DISPONIBLE');
 
       // Part B: Navigate to Missions, open mission, take Camera + Gallery photos for inspection & report offline, then sync!
       await tester.tap(find.text('Missions'));
@@ -493,6 +499,14 @@ void main() {
 
       await tester.ensureVisible(find.byKey(const Key('cam_btn_PERMIS_CONDUIRE')));
       await tester.tap(find.byKey(const Key('cam_btn_PERMIS_CONDUIRE')));
+      await tester.pumpAndSettle();
+
+      await tester.ensureVisible(find.byKey(const Key('cam_btn_PERMIS_CONDUIRE_VERSO')));
+      await tester.tap(find.byKey(const Key('cam_btn_PERMIS_CONDUIRE_VERSO')));
+      await tester.pumpAndSettle();
+
+      await tester.ensureVisible(find.byKey(const Key('cam_btn_CNI_RECTO')));
+      await tester.tap(find.byKey(const Key('cam_btn_CNI_RECTO')));
       await tester.pumpAndSettle();
 
       await tester.ensureVisible(find.byKey(const Key('submit_driver_online_button')));

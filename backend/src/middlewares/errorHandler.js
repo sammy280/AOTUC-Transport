@@ -28,6 +28,28 @@ export function errorHandler(err, req, res, next) {
     });
   }
 
+  // Handle Multer upload limits cleanly (instead of HTTP 500)
+  if (err?.name === 'MulterError') {
+    const isTooLarge = err.code === 'LIMIT_FILE_SIZE';
+    return res.status(400).json({
+      success: false,
+      code: isTooLarge ? 'FILE_TOO_LARGE' : 'UPLOAD_ERROR',
+      message: isTooLarge
+        ? 'Le fichier dépasse la taille maximale autorisée de 5 Mo.'
+        : `Erreur lors du téléversement du fichier (${err.message || err.code}).`,
+    });
+  }
+
+  // Handle Express JSON/body size limit exceeded cleanly
+  if (err?.type === 'entity.too.large' || err?.status === 413) {
+    return res.status(413).json({
+      success: false,
+      code: 'PAYLOAD_TOO_LARGE',
+      message:
+        'Le dossier ou le lot de photos est trop volumineux. Veuillez compresser les images ou synchroniser par petits lots.',
+    });
+  }
+
   // Check if it's an operational application error
   if (err.isOperational) {
     logger.warn(`Operational Error: ${err.message}`, {

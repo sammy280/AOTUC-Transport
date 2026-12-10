@@ -35,11 +35,15 @@ function extractUploadedBuffer(req) {
   }
   const base64Data = req.body?.base64Data;
   if (base64Data && String(base64Data).trim()) {
-    const cleanBase64 = String(base64Data).replace(/^data:[^;]+;base64,/, '');
+    const parsed = DocumentStorageService.parseInlineBase64Payload(base64Data, {
+      declaredMime: req.body?.mimeType || null,
+      originalName: req.body?.originalName || null,
+      fallbackName: 'document.jpg',
+    });
     return {
-      fileBuffer: Buffer.from(cleanBase64, 'base64'),
-      originalName: req.body?.originalName || 'document.jpg',
-      declaredMime: req.body?.mimeType || 'image/jpeg',
+      fileBuffer: parsed.fileBuffer,
+      originalName: parsed.originalName,
+      declaredMime: parsed.declaredMime,
       expectedSha256: req.body?.fileHashSha256 || null,
     };
   }

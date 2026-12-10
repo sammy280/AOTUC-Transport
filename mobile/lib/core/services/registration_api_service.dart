@@ -22,12 +22,14 @@ class RegistrationSubmissionResult {
   final bool success;
   final String mode; // 'ONLINE' | 'OFFLINE_QUEUED' | 'REJECTED'
   final String? recordId;
+  final String? clientGeneratedId;
   final String message;
 
   const RegistrationSubmissionResult({
     required this.success,
     required this.mode,
     this.recordId,
+    this.clientGeneratedId,
     required this.message,
   });
 }
@@ -218,8 +220,8 @@ class RegistrationApiService {
       () async {
         try {
           final ownersRes = await _httpClient
-              .get(Uri.parse('$baseUrl/api/v1/registration/owners?limit=50'), headers: headers)
-              .timeout(const Duration(seconds: 4));
+              .get(Uri.parse('$baseUrl/api/v1/registration/owners?limit=200'), headers: headers)
+              .timeout(const Duration(seconds: 6));
           if (ownersRes.statusCode == 200) {
             final body = jsonDecode(ownersRes.body) as Map<String, dynamic>;
             final items = (body['data']?['items'] as List<dynamic>?) ?? [];
@@ -232,7 +234,8 @@ class RegistrationApiService {
               serverOwners.add({
                 'id': item['id'],
                 'clientGeneratedId': null,
-                'label': '$display • NIN: ${person['nin']}',
+                'label':
+                    '$display • NIM: ${person['nin'] ?? "Sans NIM"} • Tél: ${person['phoneNumber'] ?? ""}',
                 'nin': person['nin'],
                 'phoneNumber': person['phoneNumber'],
                 'isOfflineDraft': false,
@@ -244,8 +247,8 @@ class RegistrationApiService {
       () async {
         try {
           final driversRes = await _httpClient
-              .get(Uri.parse('$baseUrl/api/v1/registration/drivers?limit=50'), headers: headers)
-              .timeout(const Duration(seconds: 4));
+              .get(Uri.parse('$baseUrl/api/v1/registration/drivers?limit=200'), headers: headers)
+              .timeout(const Duration(seconds: 6));
           if (driversRes.statusCode == 200) {
             final body = jsonDecode(driversRes.body) as Map<String, dynamic>;
             final items = (body['data']?['items'] as List<dynamic>?) ?? [];
@@ -255,7 +258,7 @@ class RegistrationApiService {
                 'id': item['id'],
                 'clientGeneratedId': null,
                 'label':
-                    '${person['firstName']} ${person['lastName']} • Permis: ${item['drivingLicenseNumber']}',
+                    '${person['firstName']} ${person['lastName']} • Permis: ${item['drivingLicenseNumber'] ?? "Sans N°"}',
                 'nin': person['nin'],
                 'drivingLicenseNumber': item['drivingLicenseNumber'],
                 'isOfflineDraft': false,
@@ -268,7 +271,7 @@ class RegistrationApiService {
         try {
           final syncRes = await _httpClient
               .get(Uri.parse('$baseUrl/api/v1/sync/pull'), headers: headers)
-              .timeout(const Duration(seconds: 4));
+              .timeout(const Duration(seconds: 6));
           if (syncRes.statusCode == 200) {
             final data = (jsonDecode(syncRes.body) as Map<String, dynamic>)['data'] ?? {};
             for (final l in (data['lines'] as List<dynamic>? ?? [])) {
@@ -276,6 +279,16 @@ class RegistrationApiService {
             }
             for (final u in (data['unions'] as List<dynamic>? ?? [])) {
               serverUnions.add(Map<String, dynamic>.from(u as Map));
+            }
+            if (serverOwners.isEmpty) {
+              for (final o in (data['owners'] as List<dynamic>? ?? [])) {
+                serverOwners.add(Map<String, dynamic>.from(o as Map));
+              }
+            }
+            if (serverDrivers.isEmpty) {
+              for (final d in (data['drivers'] as List<dynamic>? ?? [])) {
+                serverDrivers.add(Map<String, dynamic>.from(d as Map));
+              }
             }
           }
         } catch (_) {}
@@ -464,6 +477,26 @@ class RegistrationApiService {
   }
 
   /// Checks local offline drafts for duplicates before saving or submitting.
+  static String? _normalizePhoneKey(dynamic raw) {
+    if (raw == null) return null;
+    var cleaned = raw.toString().replaceAll(RegExp(r'[\s\-\.\(\)]'), '').trim();
+    if (cleaned.isEmpty || cleaned == '+224') return null;
+    if (cleaned.startsWith('00224')) {
+      cleaned = '+224${cleaned.substring(5)}';
+    } else if (!cleaned.startsWith('+224') && cleaned.startsWith('224') && cleaned.length == 12) {
+      cleaned = '+$cleaned';
+    } else if (!cleaned.startsWith('+')) {
+      cleaned = '+224$cleaned';
+    }
+    return cleaned;
+  }
+
+  static String? _normalizeIdentifierKey(dynamic raw) {
+    if (raw == null) return null;
+    final cleaned = raw.toString().replaceAll(RegExp(r'[\s\-]+'), '').trim().toUpperCase();
+    return cleaned.isEmpty ? null : cleaned;
+  }
+
   Future<String?> checkLocalDuplicate({
     required String entityType,
     required Map<String, dynamic> payload,
@@ -476,11 +509,11 @@ class RegistrationApiService {
     );
 
     final nin = payload['nin']?.toString().trim().toUpperCase();
-    final phone = payload['phoneNumber']?.toString().replaceAll(RegExp(r'\s+'), '');
+    final phone = _normalizePhoneKey(payload['phoneNumber']);
     final license = payload['drivingLicenseNumber']?.toString().trim().toUpperCase();
-    final plate = payload['plateNumber']?.toString().trim().toUpperCase();
-    final card = payload['registrationCardNumber']?.toString().trim().toUpperCase();
-    final vin = payload['chassisVin']?.toString().trim().toUpperCase();
+    final plate = _normalizeIdentifierKey(payload['plateNumber']);
+    final card = _normalizeIdentifierKey(payload['registrationCardNumber']);
+    final vin = payload['chassisVin']?.toString().replaceAll(RegExp(r'\s+'), '').trim().toUpperCase();
 
     for (final row in drafts) {
       final rowType = row['entity_type'] as String;
@@ -495,9 +528,8 @@ class RegistrationApiService {
             existing['drivingLicenseNumber'] == license) {
           return 'Doublon détecté : le permis "$license" est déjà enregistré dans votre file hors-ligne.';
         }
-        final existingPhone =
-            existing['phoneNumber']?.toString().replaceAll(RegExp(r'\s+'), '');
-        if (phone != null && phone.isNotEmpty && existingPhone == phone) {
+        final existingPhone = _normalizePhoneKey(existing['phoneNumber']);
+        if (phone != null && existingPhone == phone) {
           return 'Doublon détecté : un chauffeur avec le numéro "$phone" existe déjà dans votre file.';
         }
       }
@@ -506,18 +538,23 @@ class RegistrationApiService {
         if (nin != null && nin.isNotEmpty && existing['nin'] == nin) {
           return 'Doublon détecté : un propriétaire avec le NIN "$nin" est déjà dans votre file hors-ligne.';
         }
+        final existingPhone = _normalizePhoneKey(existing['phoneNumber']);
+        if (phone != null && existingPhone == phone) {
+          return 'Doublon détecté : un propriétaire avec le numéro "$phone" est déjà dans votre file hors-ligne.';
+        }
       }
 
       if (entityType == 'VEHICLE' && rowType == 'VEHICLE') {
-        if (plate != null && plate.isNotEmpty && existing['plateNumber'] == plate) {
-          return 'Doublon détecté : le véhicule immatriculé "$plate" est déjà dans votre file hors-ligne.';
+        final existingPlate = _normalizeIdentifierKey(existing['plateNumber']);
+        final existingCard = _normalizeIdentifierKey(existing['registrationCardNumber']);
+        final existingVin = existing['chassisVin']?.toString().replaceAll(RegExp(r'\s+'), '').trim().toUpperCase();
+        if (plate != null && existingPlate == plate) {
+          return 'Doublon détecté : le véhicule immatriculé "${payload['plateNumber']}" est déjà dans votre file hors-ligne.';
         }
-        if (card != null &&
-            card.isNotEmpty &&
-            existing['registrationCardNumber'] == card) {
-          return 'Doublon détecté : la carte grise "$card" est déjà enregistrée dans votre file.';
+        if (card != null && existingCard == card) {
+          return 'Doublon détecté : la carte grise "${payload['registrationCardNumber']}" est déjà enregistrée dans votre file.';
         }
-        if (vin != null && vin.isNotEmpty && existing['chassisVin'] == vin) {
+        if (vin != null && vin.isNotEmpty && existingVin == vin) {
           return 'Doublon détecté : le châssis VIN "$vin" est déjà enregistré dans votre file.';
         }
       }
@@ -631,7 +668,7 @@ class RegistrationApiService {
               headers: reqHeaders,
               body: jsonEncode(payloadToSubmit),
             )
-            .timeout(const Duration(seconds: 8));
+            .timeout(const Duration(seconds: 25));
 
         if (response.statusCode == 503) {
           final isMaint = await authService.handleMaintenanceResponse(response);
@@ -649,10 +686,34 @@ class RegistrationApiService {
         if ((response.statusCode == 201 || response.statusCode == 200) &&
             body['success'] == true) {
           final data = body['data'] as Map<String, dynamic>? ?? {};
+          final createdId = data['id']?.toString();
+          if (entityType == 'OWNER' && createdId != null && createdId.isNotEmpty) {
+            try {
+              final person = data['person'] as Map<String, dynamic>? ?? {};
+              final fName = person['firstName'] ?? payloadToSubmit['firstName'] ?? '';
+              final lName = person['lastName'] ?? payloadToSubmit['lastName'] ?? '';
+              final bName = data['businessName'] ?? payloadToSubmit['businessName'];
+              final display = (data['ownerType'] ?? payloadToSubmit['ownerType']) == 'ENTREPRISE' &&
+                      (bName?.toString().isNotEmpty ?? false)
+                  ? '$bName ($fName $lName)'.trim()
+                  : '$fName $lName'.trim();
+              final ownerNin = person['nin'] ?? payloadToSubmit['nin'];
+              final ownerPhone = person['phoneNumber'] ?? payloadToSubmit['phoneNumber'];
+              await OfflineDatabase.instance.saveReferenceCatalogCache(owners: [
+                {
+                  'id': createdId,
+                  'label': '$display • NIM: ${ownerNin ?? "Sans NIM"} • Tél: ${ownerPhone ?? ""}',
+                  'nin': ownerNin,
+                  'phoneNumber': ownerPhone,
+                }
+              ]);
+            } catch (_) {}
+          }
           return RegistrationSubmissionResult(
             success: true,
             mode: 'ONLINE',
-            recordId: data['id']?.toString(),
+            recordId: createdId,
+            clientGeneratedId: clientGeneratedId,
             message: body['message']?.toString() ?? 'Synchronisé avec succès sur le serveur AOTUC.',
           );
         }
@@ -696,6 +757,7 @@ class RegistrationApiService {
       success: true,
       mode: 'OFFLINE_QUEUED',
       recordId: clientGeneratedId,
+      clientGeneratedId: clientGeneratedId,
       message:
           'Enregistré localement sur l appareil (chiffré AES-256) — En attente de synchronisation.',
     );

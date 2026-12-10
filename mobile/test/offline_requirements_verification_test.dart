@@ -247,6 +247,12 @@ void main() {
       await tester.ensureVisible(find.byKey(const Key('cam_btn_PERMIS_CONDUIRE')));
       await tester.tap(find.byKey(const Key('cam_btn_PERMIS_CONDUIRE')));
       await tester.pumpAndSettle();
+      await tester.ensureVisible(find.byKey(const Key('cam_btn_PERMIS_CONDUIRE_VERSO')));
+      await tester.tap(find.byKey(const Key('cam_btn_PERMIS_CONDUIRE_VERSO')));
+      await tester.pumpAndSettle();
+      await tester.ensureVisible(find.byKey(const Key('cam_btn_CNI_RECTO')));
+      await tester.tap(find.byKey(const Key('cam_btn_CNI_RECTO')));
+      await tester.pumpAndSettle();
 
       await tester.ensureVisible(find.byKey(const Key('save_offline_draft_button')));
       await tester.tap(find.byKey(const Key('save_offline_draft_button')));

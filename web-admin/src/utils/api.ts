@@ -441,7 +441,195 @@ export interface EncodedPhotoPayload {
   mimeType: string;
   base64Data: string;
   previewUrl: string;
+  dataUrl: string;
   sizeBytes: number;
+}
+
+const ALLOWED_IMAGE_MIME_TYPES = new Set([
+  'image/jpeg',
+  'image/jpg',
+  'image/png',
+  'image/webp',
+  'image/heic',
+  'image/heif',
+]);
+
+function inferExtensionFromName(name: string): string {
+  const match = String(name || '').toLowerCase().match(/\.([a-z0-9]+)$/);
+  return match ? match[1] : '';
+}
+
+function normalizeClientMimeType(file: File): string {
+  const rawType = String(file.type || '').trim().toLowerCase();
+  if (rawType === 'image/jpg') return 'image/jpeg';
+  if (rawType) return rawType;
+  const ext = inferExtensionFromName(file.name);
+  if (ext === 'pdf') return 'application/pdf';
+  if (ext === 'png') return 'image/png';
+  if (ext === 'webp') return 'image/webp';
+  if (ext === 'heic' || ext === 'heif') return `image/${ext}`;
+  if (ext === 'jpg' || ext === 'jpeg') return 'image/jpeg';
+  return '';
+}
+
+function readFileAsDataUrl(file: File): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(String(reader.result || ''));
+    reader.onerror = () => reject(new Error(`Impossible de lire le fichier "${file.name}".`));
+    reader.readAsDataURL(file);
+  });
+}
+
+async function compressImageDataUrlWithCanvas(
+  file: File,
+  rawDataUrl: string,
+  maxDimension = 1400,
+  targetMaxBytes = 900 * 1024
+): Promise<{ dataUrl: string; mimeType: string; sizeBytes: number } | null> {
+  if (typeof document === 'undefined' || typeof Image === 'undefined') return null;
+  const canvas = document.createElement('canvas');
+  if (!canvas || typeof canvas.getContext !== 'function') return null;
+  const ctx = canvas.getContext('2d');
+  if (!ctx) return null;
+
+  const objectUrl = typeof URL !== 'undefined' && typeof URL.createObjectURL === 'function'
+    ? URL.createObjectURL(file)
+    : null;
+
+  try {
+    const img = await new Promise<HTMLImageElement>((resolve, reject) => {
+      const el = new Image();
+      el.onload = () => resolve(el);
+      el.onerror = () => reject(new Error('Impossible de décoder l image sélectionnée.'));
+      el.src = objectUrl || rawDataUrl;
+    });
+
+    const srcW = img.naturalWidth || img.width || 0;
+    const srcH = img.naturalHeight || img.height || 0;
+    if (srcW <= 0 || srcH <= 0) return null;
+
+    const scale = Math.min(1, maxDimension / Math.max(srcW, srcH));
+    canvas.width = Math.max(1, Math.round(srcW * scale));
+    canvas.height = Math.max(1, Math.round(srcH * scale));
+    ctx.fillStyle = '#FFFFFF';
+    ctx.fillRect(0, 0, canvas.width, canvas.height);
+    ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+
+    let quality = 0.82;
+    let outUrl = canvas.toDataURL('image/jpeg', quality);
+    let approxBytes = Math.floor((outUrl.length - 'data:image/jpeg;base64,'.length) * 0.75);
+    if (approxBytes > targetMaxBytes) {
+      quality = 0.68;
+      outUrl = canvas.toDataURL('image/jpeg', quality);
+      approxBytes = Math.floor((outUrl.length - 'data:image/jpeg;base64,'.length) * 0.75);
+    }
+    return { dataUrl: outUrl, mimeType: 'image/jpeg', sizeBytes: approxBytes };
+  } finally {
+    if (objectUrl && typeof URL !== 'undefined' && typeof URL.revokeObjectURL === 'function') {
+      URL.revokeObjectURL(objectUrl);
+    }
+  }
+}
+
+/**
+ * Validates, resizes/compresses oversized browser camera/gallery photos cleanly,
+ * and emits an upload-ready payload without corrupting or oversized-rejecting mobile photos.
+ */
+export async function prepareUploadDocumentFile(
+  file: File,
+  { allowPdf = true, maxDimension = 1400 }: { allowPdf?: boolean; maxDimension?: number } = {}
+): Promise<EncodedPhotoPayload> {
+  const mimeType = normalizeClientMimeType(file);
+  const maxRawBytes = 15 * 1024 * 1024;
+  const maxFinalBytes = 5 * 1024 * 1024;
+
+  if (file.size <= 0) {
+    throw new Error(`Le fichier "${file.name}" est vide.`);
+  }
+  if (file.size > maxRawBytes) {
+    throw new Error('Le fichier sélectionné est trop volumineux (max 15 Mo avant compression).');
+  }
+
+  const isPdf = mimeType === 'application/pdf';
+  if (isPdf) {
+    if (!allowPdf) {
+      throw new Error('Format non autorisé. Veuillez sélectionner une image JPEG ou PNG.');
+    }
+    if (file.size > maxFinalBytes) {
+      throw new Error('Le document PDF dépasse la taille maximale autorisée (5 Mo).');
+    }
+    const dataUrl = await readFileAsDataUrl(file);
+    const parts = dataUrl.split(',');
+    if (parts.length < 2 || !parts[1]) {
+      throw new Error(`Impossible de lire le document "${file.name}".`);
+    }
+    return {
+      originalName: file.name || 'document.pdf',
+      mimeType: 'application/pdf',
+      base64Data: parts[1],
+      previewUrl: dataUrl,
+      dataUrl,
+      sizeBytes: file.size,
+    };
+  }
+
+  if (mimeType && !ALLOWED_IMAGE_MIME_TYPES.has(mimeType)) {
+    throw new Error(
+      allowPdf
+        ? 'Format non autorisé. Veuillez sélectionner une image JPEG/PNG ou un PDF.'
+        : 'Format de photo non autorisé. Veuillez sélectionner une image JPEG ou PNG.'
+    );
+  }
+
+  const rawDataUrl = await readFileAsDataUrl(file);
+  const needsTranscodeOrResize =
+    file.size > 650 * 1024 ||
+    !['image/jpeg', 'image/png'].includes(mimeType);
+
+  let finalDataUrl = rawDataUrl;
+  let finalMime = ['image/jpeg', 'image/png'].includes(mimeType) ? mimeType : 'image/jpeg';
+  let finalSize = file.size;
+
+  if (needsTranscodeOrResize) {
+    try {
+      const compressed = await compressImageDataUrlWithCanvas(file, rawDataUrl, maxDimension);
+      if (compressed && compressed.dataUrl.startsWith('data:image/jpeg;base64,')) {
+        finalDataUrl = compressed.dataUrl;
+        finalMime = 'image/jpeg';
+        finalSize = compressed.sizeBytes;
+      } else if (!['image/jpeg', 'image/png'].includes(mimeType)) {
+        throw new Error('Format d image non supporté par ce navigateur. Utilisez JPEG ou PNG.');
+      }
+    } catch (err: any) {
+      if (!['image/jpeg', 'image/png'].includes(mimeType) || file.size > maxFinalBytes) {
+        throw new Error(err?.message || 'Impossible de préparer l image sélectionnée. Veuillez choisir une image JPEG ou PNG.');
+      }
+    }
+  }
+
+  if (finalSize > maxFinalBytes) {
+    throw new Error('La photo dépasse la taille maximale autorisée (5 Mo) même après compression.');
+  }
+
+  const parts = finalDataUrl.split(',');
+  if (parts.length < 2 || !parts[1]) {
+    throw new Error(`Impossible de lire l image "${file.name}".`);
+  }
+
+  const normalizedName =
+    finalMime === 'image/jpeg' && !/\.(jpe?g)$/i.test(file.name || '')
+      ? `${(file.name || 'photo').replace(/\.[^.]+$/, '')}.jpg`
+      : file.name || 'photo.jpg';
+
+  return {
+    originalName: normalizedName,
+    mimeType: finalMime,
+    base64Data: parts[1],
+    previewUrl: finalDataUrl,
+    dataUrl: finalDataUrl,
+    sizeBytes: finalSize,
+  };
 }
 
 /**
@@ -455,22 +643,12 @@ export async function readFilesAsEncodedPhotos(
   const results: EncodedPhotoPayload[] = [];
 
   for (const file of list) {
-    if (!file.type.startsWith('image/')) continue;
-    const dataUrl = await new Promise<string>((resolve, reject) => {
-      const reader = new FileReader();
-      reader.onload = () => resolve(String(reader.result || ''));
-      reader.onerror = () => reject(new Error(`Impossible de lire ${file.name}`));
-      reader.readAsDataURL(file);
-    });
-    const parts = dataUrl.split(',');
-    if (parts.length < 2 || !parts[1]) continue;
-    results.push({
-      originalName: file.name || 'photo_terrain.jpg',
-      mimeType: file.type || 'image/jpeg',
-      base64Data: parts[1],
-      previewUrl: dataUrl,
-      sizeBytes: file.size,
-    });
+    const mime = normalizeClientMimeType(file);
+    if (!mime.startsWith('image/') && !/\.(jpe?g|png|webp|heic|heif)$/i.test(file.name || '')) {
+      continue;
+    }
+    const prepared = await prepareUploadDocumentFile(file, { allowPdf: false });
+    results.push(prepared);
   }
 
   return results;

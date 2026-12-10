@@ -21,15 +21,14 @@ if (!fs.existsSync(STORAGE_BASE_DIR)) {
 const MAX_FILE_SIZE = 5 * 1024 * 1024; // 5 MB
 
 /**
- * Validates actual binary content (magic numbers) against claimed MIME type.
- * Prevents malicious executable masquerading as an image or PDF.
+ * Detects real binary MIME type from magic numbers (JPEG, PNG, PDF, WebP).
  */
-function verifyMagicBytes(buffer, declaredMime) {
-  if (!buffer || buffer.length < 8) return false;
+function detectMagicMimeType(buffer) {
+  if (!buffer || buffer.length < 8) return null;
 
   // JPEG: FF D8 FF
   if (buffer[0] === 0xff && buffer[1] === 0xd8 && buffer[2] === 0xff) {
-    return declaredMime === 'image/jpeg' || declaredMime === 'image/jpg';
+    return 'image/jpeg';
   }
 
   // PNG: 89 50 4E 47 0D 0A 1A 0A
@@ -43,7 +42,7 @@ function verifyMagicBytes(buffer, declaredMime) {
     buffer[6] === 0x1a &&
     buffer[7] === 0x0a
   ) {
-    return declaredMime === 'image/png';
+    return 'image/png';
   }
 
   // PDF: 25 50 44 46 (%PDF)
@@ -53,13 +52,90 @@ function verifyMagicBytes(buffer, declaredMime) {
     buffer[2] === 0x44 &&
     buffer[3] === 0x46
   ) {
-    return declaredMime === 'application/pdf';
+    return 'application/pdf';
   }
 
-  return false;
+  // WebP: RIFF....WEBP
+  if (
+    buffer.length >= 12 &&
+    buffer[0] === 0x52 &&
+    buffer[1] === 0x49 &&
+    buffer[2] === 0x46 &&
+    buffer[3] === 0x46 &&
+    buffer[8] === 0x57 &&
+    buffer[9] === 0x45 &&
+    buffer[10] === 0x42 &&
+    buffer[11] === 0x50
+  ) {
+    return 'image/webp';
+  }
+
+  return null;
+}
+
+/**
+ * Validates actual binary content (magic numbers) against claimed MIME type.
+ * Prevents malicious executable masquerading as an image or PDF.
+ */
+function verifyMagicBytes(buffer, declaredMime) {
+  const actualMime = detectMagicMimeType(buffer);
+  if (!actualMime) return false;
+
+  const cleanMime = String(declaredMime || '').trim().toLowerCase();
+  if (!cleanMime) return false;
+  if (actualMime === 'image/jpeg') {
+    return cleanMime === 'image/jpeg' || cleanMime === 'image/jpg';
+  }
+  return cleanMime === actualMime;
 }
 
 export class DocumentStorageService {
+  /**
+   * Parses inline base64 (or data URI) payloads, preserving the embedded data-URI MIME type
+   * when accurate so valid PNG/PDF/WebP uploads are never mislabeled as image/jpeg.
+   */
+  static parseInlineBase64Payload(base64Data, { declaredMime = null, originalName = null, fallbackName = 'document.jpg' } = {}) {
+    if (!base64Data || !String(base64Data).trim()) {
+      return { fileBuffer: null, declaredMime: null, originalName: null };
+    }
+    const raw = String(base64Data).trim();
+    const dataUriMatch = raw.match(/^data:([^;]+);base64,/i);
+    const embeddedMime = dataUriMatch ? dataUriMatch[1].trim().toLowerCase() : null;
+    const cleanBase64 = dataUriMatch ? raw.slice(dataUriMatch[0].length) : raw;
+    const fileBuffer = Buffer.from(cleanBase64, 'base64');
+
+    let effectiveMime = declaredMime ? String(declaredMime).trim().toLowerCase() : '';
+    if (effectiveMime === 'image/jpg') effectiveMime = 'image/jpeg';
+
+    if (embeddedMime) {
+      const normalizedEmbedded = embeddedMime === 'image/jpg' ? 'image/jpeg' : embeddedMime;
+      if (!effectiveMime || effectiveMime === 'application/octet-stream' || effectiveMime === 'image/jpeg') {
+        effectiveMime = normalizedEmbedded;
+      }
+    }
+    if (!effectiveMime || effectiveMime === 'application/octet-stream') {
+      effectiveMime = detectMagicMimeType(fileBuffer) || 'image/jpeg';
+    }
+
+    const defaultExt =
+      effectiveMime === 'image/png'
+        ? '.png'
+        : effectiveMime === 'application/pdf'
+          ? '.pdf'
+          : effectiveMime === 'image/webp'
+            ? '.webp'
+            : '.jpg';
+    const resolvedName =
+      originalName && String(originalName).trim()
+        ? String(originalName).trim()
+        : fallbackName.replace(/\.[^.]+$/, '') + defaultExt;
+
+    return {
+      fileBuffer,
+      declaredMime: effectiveMime,
+      originalName: resolvedName,
+    };
+  }
   /**
    * Validates file size, magic bytes, and optional expected SHA-256 hash before DB writes.
    */
@@ -132,16 +208,26 @@ export class DocumentStorageService {
     expectedSha256 = null,
     uploadedByUserId,
   }) {
+    const rawMime = String(declaredMime || 'image/jpeg').trim().toLowerCase();
+    const canonicalMime = rawMime === 'image/jpg' ? 'image/jpeg' : rawMime;
     const hash = DocumentStorageService.validateFileBuffer({
       fileBuffer,
-      declaredMime,
+      declaredMime: canonicalMime,
       originalName,
       expectedSha256,
       uploadedByUserId,
     });
 
     const extension = path.extname(originalName).toLowerCase().replace(/[^a-z0-9]/g, '');
-    const safeExtension = extension ? `.${extension}` : (declaredMime === 'application/pdf' ? '.pdf' : '.jpg');
+    const defaultExt =
+      canonicalMime === 'application/pdf'
+        ? '.pdf'
+        : canonicalMime === 'image/png'
+          ? '.png'
+          : canonicalMime === 'image/webp'
+            ? '.webp'
+            : '.jpg';
+    const safeExtension = extension ? `.${extension}` : defaultExt;
     const safeServerFileName = `${crypto.randomUUID()}${safeExtension}`;
     const destinationPath = path.join(STORAGE_BASE_DIR, safeServerFileName);
 
@@ -154,11 +240,11 @@ export class DocumentStorageService {
       });
     }
 
-    const persistentDataUri = `data:${declaredMime};base64,${fileBuffer.toString('base64')}`;
+    const persistentDataUri = `data:${canonicalMime};base64,${fileBuffer.toString('base64')}`;
     return {
       fileName: safeServerFileName,
       originalName: path.basename(originalName).substring(0, 255),
-      mimeType: declaredMime,
+      mimeType: canonicalMime,
       fileSizeBytes: fileBuffer.length,
       storagePath: persistentDataUri,
       fileHashSha256: hash,

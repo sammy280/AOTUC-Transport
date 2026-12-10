@@ -16,7 +16,7 @@ export const REQUIRED_NEW_VEHICLE_DOCS = [
 ];
 
 // Guinean phone normalization regex: +224 6XX XX XX XX
-const phoneRegex = /^(\+224|00224)?[6][0-9]{8}$/;
+export const phoneRegex = /^(\+224|00224)?[6][0-9]{8}$/;
 
 export function normalizeGuineanPhone(phone) {
   let cleaned = String(phone || '').replace(/[\s\-\.\(\)]/g, '');
@@ -27,6 +27,45 @@ export function normalizeGuineanPhone(phone) {
   }
   return cleaned;
 }
+
+export function normalizeVehiclePlate(plate) {
+  return String(plate || '')
+    .trim()
+    .toUpperCase()
+    .replace(/\s*-\s*/g, '-')
+    .replace(/\s+/g, ' ');
+}
+
+export function buildIdentifierVariants(value) {
+  if (!value) return [];
+  const cleaned = String(value).trim().toUpperCase();
+  if (!cleaned) return [];
+  const variants = new Set([
+    cleaned,
+    normalizeVehiclePlate(cleaned),
+    cleaned.replace(/\s+/g, '-'),
+    cleaned.replace(/[\s\-]+/g, ''),
+    cleaned.replace(/-/g, ' '),
+  ]);
+  return Array.from(variants).filter(Boolean);
+}
+
+export const ALLOWED_DOCUMENT_CATEGORIES = [
+  'PHOTO_PORTRAIT',
+  'CNI_RECTO',
+  'CNI_VERSO',
+  'PERMIS_CONDUIRE',
+  'PERMIS_CONDUIRE_RECTO',
+  'PERMIS_CONDUIRE_VERSO',
+  'CARTE_GRISE',
+  'VISITE_TECHNIQUE',
+  'PHOTO_VEHICULE_AVANT',
+  'PHOTO_VEHICULE_ARRIERE',
+  'PHOTO_VEHICULE_GAUCHE',
+  'PHOTO_VEHICULE_DROITE',
+  'ATTESTATION_SYNDICALE',
+  'AUTRE',
+];
 
 const gpsFields = {
   latitude: z.coerce.number().min(-90).max(90).optional().nullable(),
@@ -46,7 +85,12 @@ const documentStatusPreprocessor = (val) => {
 };
 
 export const inlineDocumentSchema = z.object({
-  category: z.string(),
+  category: z.preprocess(
+    (val) => String(val || '').trim().toUpperCase(),
+    z.enum(ALLOWED_DOCUMENT_CATEGORIES, {
+      errorMap: () => ({ message: 'Catégorie de document invalide.' }),
+    })
+  ),
   status: z.preprocess(documentStatusPreprocessor, z.enum(['VALIDE', 'NON_VALIDE', 'PAS_DISPONIBLE'])).optional(),
   statusNote: z.string().max(500).optional().nullable(),
   originalName: z.string().optional().nullable(),
@@ -67,6 +111,13 @@ function hasNonValidOrUnavailableCategory(documents, categories) {
   });
 }
 
+function requiredTrimmedString(minLength, message) {
+  return z
+    .string({ required_error: message })
+    .transform((v) => String(v || '').trim())
+    .refine((v) => v.length >= minLength, message);
+}
+
 function optionalTrimmedString({ minLength = 0, uppercase = false, message = 'Champ invalide.' } = {}) {
   return z
     .any()
@@ -83,8 +134,8 @@ function optionalTrimmedString({ minLength = 0, uppercase = false, message = 'Ch
 
 export const registerDriverSchema = z
   .object({
-    firstName: z.string().min(2, 'Le prénom doit contenir au moins 2 caractères.'),
-    lastName: z.string().min(2, 'Le nom doit contenir au moins 2 caractères.'),
+    firstName: requiredTrimmedString(2, 'Le prénom doit contenir au moins 2 caractères.'),
+    lastName: requiredTrimmedString(2, 'Le nom doit contenir au moins 2 caractères.'),
     nin: optionalTrimmedString({
       minLength: 5,
       uppercase: true,
@@ -150,8 +201,8 @@ export const registerDriverSchema = z
   });
 
 export const registerOwnerSchema = z.object({
-  firstName: z.string().min(2, 'Le prénom doit contenir au moins 2 caractères.'),
-  lastName: z.string().min(2, 'Le nom doit contenir au moins 2 caractères.'),
+  firstName: requiredTrimmedString(2, 'Le prénom doit contenir au moins 2 caractères.'),
+  lastName: requiredTrimmedString(2, 'Le nom doit contenir au moins 2 caractères.'),
   nin: optionalTrimmedString({
     minLength: 5,
     uppercase: true,
@@ -280,7 +331,7 @@ export const updateVehicleSchema = z.object({
 
 export const registerVehicleSchema = z.object({
   ownerId: z.string().uuid('Le propriétaire est obligatoire.'),
-  plateNumber: z.string().min(4, 'Le numéro d immatriculation est obligatoire.'),
+  plateNumber: requiredTrimmedString(4, 'Le numéro d immatriculation est obligatoire.'),
   registrationCardNumber: optionalTrimmedString({
     minLength: 4,
     uppercase: true,
@@ -311,8 +362,8 @@ export const registerVehicleSchema = z.object({
       'Le numéro de licence AOTUC est généré automatiquement après validation et ne doit pas être saisi manuellement.'
     ),
   vehicleType: z.enum(['TAXI_COLLECTIF', 'MAGBANA_MINIBUS', 'BUS_URBAIN', 'MOTOTAXI', 'CAMION', 'AUTRE']),
-  make: z.string().min(2, 'La marque du véhicule est obligatoire.'),
-  model: z.string().min(1, 'Le modèle du véhicule est obligatoire.'),
+  make: requiredTrimmedString(2, 'La marque du véhicule est obligatoire.'),
+  model: requiredTrimmedString(1, 'Le modèle du véhicule est obligatoire.'),
   year: z.coerce.number().int().min(1970).max(2030).optional().nullable(),
   seatingCapacity: z.coerce.number().int().min(1).max(120).optional().nullable(),
   driverId: z.string().uuid().optional().nullable(),

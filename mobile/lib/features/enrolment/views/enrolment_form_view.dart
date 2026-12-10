@@ -86,6 +86,8 @@ class _EnrolmentFormViewState extends State<EnrolmentFormView> {
   String _drvLicenseCategory = 'B';
   String _drvLicenseStatus = 'VALIDE';
   final _drvLicenseStatusNoteCtrl = TextEditingController();
+  String _drvCniStatus = 'VALIDE';
+  final _drvCniStatusNoteCtrl = TextEditingController();
   String? _drvSelectedCommune;
   String? _drvSelectedUnionId;
   final Map<String, CapturedDocument> _driverDocs = {};
@@ -122,8 +124,10 @@ class _EnrolmentFormViewState extends State<EnrolmentFormView> {
   final _vehInspCertCtrl = TextEditingController();
   final _vehInspCenterCtrl = TextEditingController(text: 'Centre Technique Conakry');
   final _vehInspExpCtrl = TextEditingController(text: '2027-12-31');
-  int? _selectedOwnerIndex;
-  int? _selectedDriverIndex;
+  final _vehOwnerSearchCtrl = TextEditingController();
+  String _vehOwnerSearchQuery = '';
+  String? _selectedOwnerKey;
+  String? _selectedDriverKey;
   String? _selectedLineId;
   final Map<String, CapturedDocument> _vehicleDocs = {};
 
@@ -184,6 +188,7 @@ class _EnrolmentFormViewState extends State<EnrolmentFormView> {
     _drvLicenseCtrl.dispose();
     _drvLicenseExpCtrl.dispose();
     _drvLicenseStatusNoteCtrl.dispose();
+    _drvCniStatusNoteCtrl.dispose();
     _ownFirstNameCtrl.dispose();
     _ownLastNameCtrl.dispose();
     _ownBusinessNameCtrl.dispose();
@@ -198,6 +203,7 @@ class _EnrolmentFormViewState extends State<EnrolmentFormView> {
     _vehVinCtrl.dispose();
     _vehAtrCtrl.dispose();
     _vehAotucLicCtrl.dispose();
+    _vehOwnerSearchCtrl.dispose();
     _vehMakeCtrl.dispose();
     _vehModelCtrl.dispose();
     _vehYearCtrl.dispose();
@@ -255,7 +261,45 @@ class _EnrolmentFormViewState extends State<EnrolmentFormView> {
     return null;
   }
 
-  Future<void> _refreshOutboxAndCatalog({bool awaitNetwork = false}) async {
+  String? _catalogKey(Map<String, dynamic> item) {
+    final id = item['id']?.toString().trim();
+    if (id != null && id.isNotEmpty) return id;
+    final clientId = item['clientGeneratedId']?.toString().trim();
+    if (clientId != null && clientId.isNotEmpty) return 'local:$clientId';
+    return null;
+  }
+
+  Map<String, dynamic>? _findCatalogEntryByKey(
+    List<Map<String, dynamic>> items,
+    String? key,
+  ) {
+    if (key == null || key.isEmpty) return null;
+    for (final item in items) {
+      if (_catalogKey(item) == key) return item;
+    }
+    return null;
+  }
+
+  void _syncSelectionKeys(ReferenceCatalog nextCatalog, {String? preferredOwnerKey}) {
+    if (preferredOwnerKey != null &&
+        _findCatalogEntryByKey(nextCatalog.owners, preferredOwnerKey) != null) {
+      _selectedOwnerKey = preferredOwnerKey;
+    } else if (_selectedOwnerKey == null ||
+        _findCatalogEntryByKey(nextCatalog.owners, _selectedOwnerKey) == null) {
+      _selectedOwnerKey =
+          nextCatalog.owners.isNotEmpty ? _catalogKey(nextCatalog.owners.first) : null;
+    }
+
+    if (_selectedDriverKey != null &&
+        _findCatalogEntryByKey(nextCatalog.drivers, _selectedDriverKey) == null) {
+      _selectedDriverKey = null;
+    }
+  }
+
+  Future<void> _refreshOutboxAndCatalog({
+    bool awaitNetwork = false,
+    String? preferredOwnerKey,
+  }) async {
     final user = widget.authService.currentUser;
     if (user == null) return;
 
@@ -271,9 +315,7 @@ class _EnrolmentFormViewState extends State<EnrolmentFormView> {
         _statusCounts = counts;
         _pendingCount = counts['PENDING'] ?? 0;
         _catalog = localCatalog;
-        if (_catalog.owners.isNotEmpty && _selectedOwnerIndex == null) {
-          _selectedOwnerIndex = 0;
-        }
+        _syncSelectionKeys(localCatalog, preferredOwnerKey: preferredOwnerKey);
       });
     }
 
@@ -282,9 +324,7 @@ class _EnrolmentFormViewState extends State<EnrolmentFormView> {
       if (mounted) {
         setState(() {
           _catalog = netCatalog;
-          if (_catalog.owners.isNotEmpty && _selectedOwnerIndex == null) {
-            _selectedOwnerIndex = 0;
-          }
+          _syncSelectionKeys(netCatalog, preferredOwnerKey: preferredOwnerKey);
         });
       }
     } else if (widget.syncManager == null || widget.syncManager!.isOnline || !widget.syncManager!.hasVerifiedConnectivity) {
@@ -293,9 +333,7 @@ class _EnrolmentFormViewState extends State<EnrolmentFormView> {
         if (mounted) {
           setState(() {
             _catalog = netCatalog;
-            if (_catalog.owners.isNotEmpty && _selectedOwnerIndex == null) {
-              _selectedOwnerIndex = 0;
-            }
+            _syncSelectionKeys(netCatalog, preferredOwnerKey: preferredOwnerKey);
           });
         }
       }).catchError((_) {});
@@ -400,6 +438,38 @@ class _EnrolmentFormViewState extends State<EnrolmentFormView> {
 
   Future<void> _submitDriver({required bool preferOffline}) async {
     if (!_driverFormKey.currentState!.validate()) return;
+
+    final hasPermitRecto =
+        _driverDocs.containsKey('PERMIS_CONDUIRE_RECTO') ||
+        _driverDocs.containsKey('PERMIS_CONDUIRE');
+    final hasPermitVerso = _driverDocs.containsKey('PERMIS_CONDUIRE_VERSO');
+    final hasCniPhoto = _driverDocs.containsKey('CNI_RECTO');
+
+    if (_drvLicenseStatus == 'VALIDE' && !hasPermitRecto) {
+      setState(() {
+        _statusIsError = true;
+        _statusMessage =
+            'La photo du permis de conduire (Recto) est obligatoire lorsque le permis est VALIDE.';
+      });
+      return;
+    }
+    if (_drvLicenseStatus == 'VALIDE' && !hasPermitVerso) {
+      setState(() {
+        _statusIsError = true;
+        _statusMessage =
+            'La photo du permis de conduire (Verso) est obligatoire lorsque le permis est VALIDE.';
+      });
+      return;
+    }
+    if (_drvCniStatus == 'VALIDE' && !hasCniPhoto) {
+      setState(() {
+        _statusIsError = true;
+        _statusMessage =
+            "La photo de la carte d'identité (CNI) est obligatoire lorsque son statut est VALIDE.";
+      });
+      return;
+    }
+
     final user = widget.authService.currentUser!;
 
     setState(() {
@@ -422,13 +492,18 @@ class _EnrolmentFormViewState extends State<EnrolmentFormView> {
           : entry.key;
       final isPermit =
           cat == 'PERMIS_CONDUIRE_RECTO' || cat == 'PERMIS_CONDUIRE_VERSO';
+      final isCni = cat == 'CNI_RECTO' || cat == 'CNI_VERSO';
       driverDocumentsJson.add(
         entry.value.toJson(
           overrideCategory: cat,
-          overrideStatus: isPermit ? _drvLicenseStatus : 'VALIDE',
+          overrideStatus: isPermit
+              ? _drvLicenseStatus
+              : (isCni ? _drvCniStatus : 'VALIDE'),
           overrideStatusNote: isPermit && _drvLicenseStatusNoteCtrl.text.trim().isNotEmpty
               ? _drvLicenseStatusNoteCtrl.text.trim()
-              : null,
+              : (isCni && _drvCniStatusNoteCtrl.text.trim().isNotEmpty
+                  ? _drvCniStatusNoteCtrl.text.trim()
+                  : null),
         ),
       );
     }
@@ -439,6 +514,24 @@ class _EnrolmentFormViewState extends State<EnrolmentFormView> {
         'status': _drvLicenseStatus,
         if (_drvLicenseStatusNoteCtrl.text.trim().isNotEmpty)
           'statusNote': _drvLicenseStatusNoteCtrl.text.trim(),
+      });
+    }
+    if (_drvLicenseStatus != 'VALIDE' &&
+        !driverDocumentsJson.any((d) => d['category'] == 'PERMIS_CONDUIRE_VERSO')) {
+      driverDocumentsJson.add({
+        'category': 'PERMIS_CONDUIRE_VERSO',
+        'status': _drvLicenseStatus,
+        if (_drvLicenseStatusNoteCtrl.text.trim().isNotEmpty)
+          'statusNote': _drvLicenseStatusNoteCtrl.text.trim(),
+      });
+    }
+    if (_drvCniStatus != 'VALIDE' &&
+        !driverDocumentsJson.any((d) => d['category'] == 'CNI_RECTO')) {
+      driverDocumentsJson.add({
+        'category': 'CNI_RECTO',
+        'status': _drvCniStatus,
+        if (_drvCniStatusNoteCtrl.text.trim().isNotEmpty)
+          'statusNote': _drvCniStatusNoteCtrl.text.trim(),
       });
     }
 
@@ -509,6 +602,8 @@ class _EnrolmentFormViewState extends State<EnrolmentFormView> {
           _drvLicenseCtrl.clear();
           _drvLicenseStatus = 'VALIDE';
           _drvLicenseStatusNoteCtrl.clear();
+          _drvCniStatus = 'VALIDE';
+          _drvCniStatusNoteCtrl.clear();
           _driverDocs.clear();
           _previewBytesCache.clear();
         }
@@ -566,7 +661,16 @@ class _EnrolmentFormViewState extends State<EnrolmentFormView> {
       knownOffline: knownOffline,
     );
 
-    await _refreshOutboxAndCatalog(awaitNetwork: false);
+    final createdOwnerKey = res.success
+        ? ((res.mode == 'ONLINE' && res.recordId != null && res.recordId!.isNotEmpty)
+            ? res.recordId!
+            : (res.clientGeneratedId != null ? 'local:${res.clientGeneratedId}' : null))
+        : null;
+
+    await _refreshOutboxAndCatalog(
+      awaitNetwork: false,
+      preferredOwnerKey: createdOwnerKey,
+    );
 
     if (mounted) {
       setState(() {
@@ -593,13 +697,21 @@ class _EnrolmentFormViewState extends State<EnrolmentFormView> {
     if (!_vehicleFormKey.currentState!.validate()) return;
     final user = widget.authService.currentUser!;
 
-    if (_catalog.owners.isEmpty ||
-        _selectedOwnerIndex == null ||
-        _selectedOwnerIndex! >= _catalog.owners.length) {
+    final chosenOwner = _findCatalogEntryByKey(_catalog.owners, _selectedOwnerKey);
+    if (chosenOwner == null) {
       setState(() {
         _statusIsError = true;
         _statusMessage =
             'Veuillez d abord enregistrer ou sélectionner un propriétaire pour ce véhicule.';
+      });
+      return;
+    }
+
+    if (_vehCardStatus == 'VALIDE' && !_vehicleDocs.containsKey('CARTE_GRISE')) {
+      setState(() {
+        _statusIsError = true;
+        _statusMessage =
+            'La photo de la carte grise est obligatoire lorsque son statut est VALIDE.';
       });
       return;
     }
@@ -609,12 +721,7 @@ class _EnrolmentFormViewState extends State<EnrolmentFormView> {
       _statusMessage = null;
     });
 
-    final chosenOwner = _catalog.owners[_selectedOwnerIndex!];
-    final chosenDriver = (_selectedDriverIndex != null &&
-            _selectedDriverIndex! >= 0 &&
-            _selectedDriverIndex! < _catalog.drivers.length)
-        ? _catalog.drivers[_selectedDriverIndex!]
-        : null;
+    final chosenDriver = _findCatalogEntryByKey(_catalog.drivers, _selectedDriverKey);
 
     final vehicleDocumentsJson = <Map<String, dynamic>>[];
     for (final entry in _vehicleDocs.entries) {
@@ -642,14 +749,15 @@ class _EnrolmentFormViewState extends State<EnrolmentFormView> {
       'ownerId': chosenOwner['id'],
       'ownerClientGeneratedId': chosenOwner['clientGeneratedId'],
       'ownerNin': chosenOwner['nin'],
+      'ownerPhone': chosenOwner['phoneNumber'],
       'driverId': chosenDriver?['id'],
       'driverClientGeneratedId': chosenDriver?['clientGeneratedId'],
       'transportLineId': _selectedLineId,
-      'plateNumber': _vehPlateCtrl.text.trim().toUpperCase(),
+      'plateNumber': _vehPlateCtrl.text.trim().toUpperCase().replaceAll(RegExp(r'\s+'), ' '),
       'registrationCardNumber': _vehCardCtrl.text.trim().isEmpty
           ? null
           : _vehCardCtrl.text.trim().toUpperCase(),
-      'chassisVin': _vehVinCtrl.text.trim().toUpperCase(),
+      'chassisVin': _vehVinCtrl.text.replaceAll(RegExp(r'\s+'), '').trim().toUpperCase(),
       'atrNumber': _vehAtrCtrl.text.trim().isEmpty ? null : _vehAtrCtrl.text.trim().toUpperCase(),
       'aotucLicenseNumber': _vehAotucLicCtrl.text.trim().isEmpty ? null : _vehAotucLicCtrl.text.trim().toUpperCase(),
       'vehicleType': _vehType,
@@ -683,7 +791,11 @@ class _EnrolmentFormViewState extends State<EnrolmentFormView> {
       knownOffline: knownOffline,
     );
 
-    await _refreshOutboxAndCatalog(awaitNetwork: false);
+    final preservedOwnerKey = _selectedOwnerKey;
+    await _refreshOutboxAndCatalog(
+      awaitNetwork: false,
+      preferredOwnerKey: preservedOwnerKey,
+    );
 
     if (mounted) {
       setState(() {
@@ -699,6 +811,8 @@ class _EnrolmentFormViewState extends State<EnrolmentFormView> {
           _vehMakeCtrl.clear();
           _vehModelCtrl.clear();
           _vehInspCertCtrl.clear();
+          _selectedDriverKey = null;
+          _selectedLineId = null;
           _vehCardStatus = 'VALIDE';
           _vehCardStatusNoteCtrl.clear();
           _vehicleDocs.clear();
@@ -1254,9 +1368,9 @@ class _EnrolmentFormViewState extends State<EnrolmentFormView> {
                 height: 42,
                 fit: BoxFit.cover,
                 errorBuilder: (_, __, ___) => const Icon(
-                  Icons.check_circle,
+                  Icons.broken_image_outlined,
                   size: 22,
-                  color: Color(0xFF16A34A),
+                  color: Color(0xFFD97706),
                 ),
               ),
             )
@@ -1723,12 +1837,63 @@ class _EnrolmentFormViewState extends State<EnrolmentFormView> {
           _buildDocumentCaptureRow(
             docsMap: _driverDocs,
             category: 'PERMIS_CONDUIRE_VERSO',
-            label: 'Permis de Conduire (Face Arrière / Verso)',
+            label: _drvLicenseStatus == 'VALIDE'
+                ? 'Permis de Conduire (Verso — Obligatoire)'
+                : 'Permis de Conduire (Verso — Photo optionnelle)',
           ),
+          const SizedBox(height: 8),
+          Row(
+            children: [
+              Expanded(
+                child: DropdownButtonFormField<String>(
+                  key: const Key('driver_cni_status_dropdown'),
+                  isExpanded: true,
+                  initialValue: _drvCniStatus,
+                  decoration: const InputDecoration(
+                    labelText: "Statut Carte d'Identité (CNI)",
+                    border: OutlineInputBorder(),
+                    contentPadding: EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+                  ),
+                  items: const [
+                    DropdownMenuItem(
+                      value: 'VALIDE',
+                      child: Text('VALIDE', overflow: TextOverflow.ellipsis, style: TextStyle(fontSize: 12)),
+                    ),
+                    DropdownMenuItem(
+                      value: 'NON_VALIDE',
+                      child: Text('NON VALIDE', overflow: TextOverflow.ellipsis, style: TextStyle(fontSize: 12)),
+                    ),
+                    DropdownMenuItem(
+                      value: 'PAS_DISPONIBLE',
+                      child: Text('PAS DISPONIBLE', overflow: TextOverflow.ellipsis, style: TextStyle(fontSize: 12)),
+                    ),
+                  ],
+                  onChanged: (v) {
+                    if (v != null) setState(() => _drvCniStatus = v);
+                  },
+                ),
+              ),
+              const SizedBox(width: 8),
+              Expanded(
+                child: TextFormField(
+                  key: const Key('driver_cni_status_note_input'),
+                  controller: _drvCniStatusNoteCtrl,
+                  decoration: const InputDecoration(
+                    labelText: 'Note statut CNI (optionnel)',
+                    border: OutlineInputBorder(),
+                    contentPadding: EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+                  ),
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 8),
           _buildDocumentCaptureRow(
             docsMap: _driverDocs,
             category: 'CNI_RECTO',
-            label: 'Pièce d Identité Nationale (CNI / Passeport)',
+            label: _drvCniStatus == 'VALIDE'
+                ? 'Pièce d Identité Nationale (CNI — Photo obligatoire)'
+                : 'Pièce d Identité Nationale (CNI — Photo optionnelle)',
           ),
           const SizedBox(height: 12),
           _buildSubmitButtons(
@@ -1995,32 +2160,62 @@ class _EnrolmentFormViewState extends State<EnrolmentFormView> {
           ),
           const SizedBox(height: 10),
 
-          // Owner Association Dropdown
-          DropdownButtonFormField<int>(
-            key: const Key('vehicle_owner_dropdown'),
-            isExpanded: true,
-            initialValue: (_selectedOwnerIndex != null &&
-                    _selectedOwnerIndex! < _catalog.owners.length)
-                ? _selectedOwnerIndex
-                : null,
+          // Owner Search & Stable Association Dropdown
+          TextField(
+            key: const Key('vehicle_owner_search_input'),
+            controller: _vehOwnerSearchCtrl,
             decoration: const InputDecoration(
-              labelText: 'Propriétaire du Véhicule *',
+              labelText: 'Rechercher un propriétaire existant (nom, NIM, tél)',
+              prefixIcon: Icon(Icons.search, size: 18),
               border: OutlineInputBorder(),
               contentPadding: EdgeInsets.symmetric(horizontal: 10, vertical: 8),
             ),
-            hint: const Text('Sélectionnez un propriétaire enregistré'),
-            items: List.generate(
-              _catalog.owners.length,
-              (i) => DropdownMenuItem<int>(
-                value: i,
-                child: Text(
-                  _catalog.owners[i]['label'].toString(),
-                  overflow: TextOverflow.ellipsis,
-                  style: const TextStyle(fontSize: 11),
+            onChanged: (val) => setState(() => _vehOwnerSearchQuery = val.trim().toLowerCase()),
+          ),
+          const SizedBox(height: 8),
+          Builder(
+            builder: (context) {
+              final filteredOwners = _vehOwnerSearchQuery.isEmpty
+                  ? _catalog.owners
+                  : _catalog.owners.where((o) {
+                      final txt = '${o['label']} ${o['nin'] ?? ''} ${o['phoneNumber'] ?? ''}'
+                          .toLowerCase();
+                      return txt.contains(_vehOwnerSearchQuery);
+                    }).toList();
+
+              final currentKeyInFiltered = filteredOwners.any((o) => _catalogKey(o) == _selectedOwnerKey)
+                  ? _selectedOwnerKey
+                  : (filteredOwners.isNotEmpty ? _catalogKey(filteredOwners.first) : null);
+
+              return DropdownButtonFormField<String?>(
+                key: const Key('vehicle_owner_dropdown'),
+                isExpanded: true,
+                initialValue: currentKeyInFiltered,
+                decoration: const InputDecoration(
+                  labelText: 'Propriétaire du Véhicule * (multi-véhicules autorisé)',
+                  border: OutlineInputBorder(),
+                  contentPadding: EdgeInsets.symmetric(horizontal: 10, vertical: 8),
                 ),
-              ),
-            ),
-            onChanged: (v) => setState(() => _selectedOwnerIndex = v),
+                hint: Text(
+                  filteredOwners.isEmpty && _vehOwnerSearchQuery.isNotEmpty
+                      ? 'Aucun propriétaire trouvé pour cette recherche'
+                      : 'Sélectionnez un propriétaire enregistré',
+                ),
+                items: filteredOwners
+                    .map(
+                      (o) => DropdownMenuItem<String?>(
+                        value: _catalogKey(o),
+                        child: Text(
+                          o['label'].toString(),
+                          overflow: TextOverflow.ellipsis,
+                          style: const TextStyle(fontSize: 11),
+                        ),
+                      ),
+                    )
+                    .toList(),
+                onChanged: (v) => setState(() => _selectedOwnerKey = v),
+              );
+            },
           ),
           const SizedBox(height: 10),
 
@@ -2163,8 +2358,8 @@ class _EnrolmentFormViewState extends State<EnrolmentFormView> {
                   key: const Key('vehicle_aotuc_lic_input'),
                   controller: _vehAotucLicCtrl,
                   decoration: const InputDecoration(
-                    labelText: 'Numéro de licence AOTUC',
-                    hintText: 'Licence AOTUC',
+                    labelText: 'N° Licence AOTUC (auto)',
+                    hintText: 'Laisser vide (auto-généré)',
                     border: OutlineInputBorder(),
                     contentPadding: EdgeInsets.symmetric(horizontal: 10, vertical: 8),
                   ),
@@ -2206,33 +2401,39 @@ class _EnrolmentFormViewState extends State<EnrolmentFormView> {
           const SizedBox(height: 10),
 
           // Assigned Driver & Transport Line
-          DropdownButtonFormField<int?>(
-            key: const Key('vehicle_driver_dropdown'),
-            isExpanded: true,
-            initialValue: _selectedDriverIndex,
-            decoration: const InputDecoration(
-              labelText: 'Chauffeur Affecté (optionnel)',
-              border: OutlineInputBorder(),
-              contentPadding: EdgeInsets.symmetric(horizontal: 10, vertical: 8),
-            ),
-            items: [
-              const DropdownMenuItem<int?>(
-                value: null,
-                child: Text('Aucun chauffeur affecté pour l instant'),
-              ),
-              ...List.generate(
-                _catalog.drivers.length,
-                (i) => DropdownMenuItem<int?>(
-                  value: i,
-                  child: Text(
-                    _catalog.drivers[i]['label'].toString(),
-                    overflow: TextOverflow.ellipsis,
-                    style: const TextStyle(fontSize: 11),
-                  ),
+          Builder(
+            builder: (context) {
+              final safeDriverKey = _catalog.drivers.any((d) => _catalogKey(d) == _selectedDriverKey)
+                  ? _selectedDriverKey
+                  : null;
+              return DropdownButtonFormField<String?>(
+                key: const Key('vehicle_driver_dropdown'),
+                isExpanded: true,
+                initialValue: safeDriverKey,
+                decoration: const InputDecoration(
+                  labelText: 'Chauffeur Affecté (optionnel)',
+                  border: OutlineInputBorder(),
+                  contentPadding: EdgeInsets.symmetric(horizontal: 10, vertical: 8),
                 ),
-              ),
-            ],
-            onChanged: (v) => setState(() => _selectedDriverIndex = v),
+                items: [
+                  const DropdownMenuItem<String?>(
+                    value: null,
+                    child: Text('Aucun chauffeur affecté pour l instant'),
+                  ),
+                  ..._catalog.drivers.map(
+                    (d) => DropdownMenuItem<String?>(
+                      value: _catalogKey(d),
+                      child: Text(
+                        d['label'].toString(),
+                        overflow: TextOverflow.ellipsis,
+                        style: const TextStyle(fontSize: 11),
+                      ),
+                    ),
+                  ),
+                ],
+                onChanged: (v) => setState(() => _selectedDriverKey = v),
+              );
+            },
           ),
           const SizedBox(height: 10),
 

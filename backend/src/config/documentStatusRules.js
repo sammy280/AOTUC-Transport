@@ -9,6 +9,8 @@ export const DOCUMENT_STATUS_LABELS = {
 };
 
 export const STATUS_GOVERNED_DOC_CATEGORIES = new Set([
+  'CNI_RECTO',
+  'CNI_VERSO',
   'PERMIS_CONDUIRE',
   'PERMIS_CONDUIRE_RECTO',
   'PERMIS_CONDUIRE_VERSO',
@@ -112,6 +114,9 @@ export function validateRegistrationDocuments(
 
     if (hasNewPhoto || (allowMissingIfNonValidOrUnavailable && status !== 'VALIDE')) {
       satisfiedCategories.add(cat);
+      if (cat === 'PERMIS_CONDUIRE') {
+        satisfiedCategories.add('PERMIS_CONDUIRE_RECTO');
+      }
     }
   }
 

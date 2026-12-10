@@ -209,6 +209,17 @@ class SyncManager extends ChangeNotifier {
     if (errorCode == null || errorCode.isEmpty) return true;
     const nonAutoRetryCodes = {
       'DOCUMENT_INTEGRITY_MISMATCH',
+      'DOCUMENT_PHOTO_REQUIRED_WHEN_VALID',
+      'INVALID_FILE_SIGNATURE',
+      'INVALID_DOCUMENT_STATUS',
+      'MISSING_REQUIRED_DOCUMENTS',
+      'OWNER_NOT_FOUND',
+      'RECORD_ARCHIVED',
+      'INVALID_VIN_FORMAT',
+      'MISSING_DRIVER_FIELDS',
+      'MISSING_OWNER_FIELDS',
+      'MISSING_VEHICLE_FIELDS',
+      'INVALID_PHONE_FORMAT',
       'SYNC_CONFLICT',
       'HTTP_400',
       'HTTP_401',
@@ -268,6 +279,8 @@ class SyncManager extends ChangeNotifier {
             (data['activeSerialNumbers'] as List<dynamic>?) ?? [];
         final fieldAssignments = (data['fieldAssignments'] as List<dynamic>?) ?? [];
         final unions = (data['unions'] as List<dynamic>?) ?? [];
+        final owners = (data['owners'] as List<dynamic>?) ?? [];
+        final drivers = (data['drivers'] as List<dynamic>?) ?? [];
 
         if (publicKeys.isNotEmpty) {
           await OfflineDatabase.instance.savePublicKeysBatch(publicKeys);
@@ -283,6 +296,18 @@ class SyncManager extends ChangeNotifier {
         }
         if (unions.isNotEmpty) {
           await OfflineDatabase.instance.saveUnionsBatch(unions);
+        }
+        if (owners.isNotEmpty || drivers.isNotEmpty) {
+          await OfflineDatabase.instance.saveReferenceCatalogCache(
+            owners: owners
+                .whereType<Map>()
+                .map((e) => Map<String, dynamic>.from(e))
+                .toList(),
+            drivers: drivers
+                .whereType<Map>()
+                .map((e) => Map<String, dynamic>.from(e))
+                .toList(),
+          );
         }
         notifyListeners();
         return true;

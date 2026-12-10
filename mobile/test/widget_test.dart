@@ -570,11 +570,21 @@ void main() {
         await tester.pumpAndSettle();
         expect(find.textContaining('9.59841'), findsOneWidget);
 
-        // 2. Capture Driver Portrait via Camera button
+        // 2. Capture Driver Portrait + Permis Recto/Verso + CNI via Camera buttons
         await tester.ensureVisible(find.byKey(const Key('cam_btn_PHOTO_PORTRAIT')));
         await tester.tap(find.byKey(const Key('cam_btn_PHOTO_PORTRAIT')));
         await tester.pumpAndSettle();
         expect(find.textContaining('photo_portrait.jpg'), findsOneWidget);
+
+        await tester.ensureVisible(find.byKey(const Key('cam_btn_PERMIS_CONDUIRE')));
+        await tester.tap(find.byKey(const Key('cam_btn_PERMIS_CONDUIRE')));
+        await tester.pumpAndSettle();
+        await tester.ensureVisible(find.byKey(const Key('cam_btn_PERMIS_CONDUIRE_VERSO')));
+        await tester.tap(find.byKey(const Key('cam_btn_PERMIS_CONDUIRE_VERSO')));
+        await tester.pumpAndSettle();
+        await tester.ensureVisible(find.byKey(const Key('cam_btn_CNI_RECTO')));
+        await tester.tap(find.byKey(const Key('cam_btn_CNI_RECTO')));
+        await tester.pumpAndSettle();
 
         // 3. Fill & Submit Driver Online
         await tester.ensureVisible(find.byKey(const Key('driver_firstname_input')));
@@ -591,7 +601,7 @@ void main() {
         expect(find.byKey(const Key('registration_status_banner')), findsOneWidget);
         expect(serverDrivers.length, 1);
         expect(serverDrivers.first['person']['latitude'], closeTo(9.598412, 0.0001));
-        expect((serverDrivers.first['documents'] as List).length, 1);
+        expect((serverDrivers.first['documents'] as List).length, 4);
 
         // 4. Switch to Owner tab (2. Propriétaire) and register a Company Owner (ENTREPRISE)
         await tester.ensureVisible(find.byKey(const Key('tab_owner_registration')));
@@ -633,7 +643,11 @@ void main() {
         await tester.enterText(find.byKey(const Key('vehicle_model_input')), 'HiAce');
         await tester.tap(find.byKey(const Key('cam_btn_PHOTO_VEHICULE_AVANT')));
         await tester.pumpAndSettle();
+        await tester.ensureVisible(find.byKey(const Key('cam_btn_CARTE_GRISE')));
+        await tester.tap(find.byKey(const Key('cam_btn_CARTE_GRISE')));
+        await tester.pumpAndSettle();
 
+        await tester.ensureVisible(find.byKey(const Key('submit_vehicle_online_button')));
         await tester.tap(find.byKey(const Key('submit_vehicle_online_button')));
         await tester.pumpAndSettle();
 
@@ -1557,6 +1571,19 @@ void main() {
 
         expect(find.textContaining('portrait_capture_2.jpg'), findsOneWidget);
 
+        // Mark Permis & CNI as PAS DISPONIBLE so portrait retake test doesn't require extra scans
+        await tester.ensureVisible(find.byKey(const Key('driver_license_status_dropdown')));
+        await tester.tap(find.byKey(const Key('driver_license_status_dropdown')));
+        await tester.pumpAndSettle();
+        await tester.tap(find.text('PAS DISPONIBLE').last);
+        await tester.pumpAndSettle();
+
+        await tester.ensureVisible(find.byKey(const Key('driver_cni_status_dropdown')));
+        await tester.tap(find.byKey(const Key('driver_cni_status_dropdown')));
+        await tester.pumpAndSettle();
+        await tester.tap(find.text('PAS DISPONIBLE').last);
+        await tester.pumpAndSettle();
+
         // Save encrypted offline draft
         final saveOfflineBtn = find.byKey(const Key('save_offline_draft_button'));
         await tester.ensureVisible(saveOfflineBtn);
@@ -1575,8 +1602,8 @@ void main() {
         expect(payload['emergencyContactName'], 'Aissatou Barry');
         expect(payload['emergencyContactRelation'], 'Famille');
         final docs = payload['documents'] as List<dynamic>;
-        expect(docs.length, 1);
-        expect((docs.first as Map)['originalName'], 'portrait_capture_2.jpg');
+        final portraitEntry = docs.firstWhere((d) => (d as Map)['category'] == 'PHOTO_PORTRAIT') as Map;
+        expect(portraitEntry['originalName'], 'portrait_capture_2.jpg');
       },
     );
   });
