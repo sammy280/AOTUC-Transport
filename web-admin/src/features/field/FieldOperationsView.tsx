@@ -55,20 +55,9 @@ export const FieldOperationsView: React.FC<FieldOperationsViewProps> = ({ curren
   const [error, setError] = useState<string | null>(null);
 
   const isChef = currentUser.role === 'CHEF_SERVICE';
-  const chefCommuneName = isChef && currentUser.communeId
-    ? CONAKRY_COMMUNES.find(
-        (c) =>
-          currentUser.communeName &&
-          c.name.toLowerCase() === currentUser.communeName.trim().toLowerCase()
-      )?.name ||
-      currentUser.communeName ||
-      ''
-    : '';
 
-  // Filters
-  const [communeFilter, setCommuneFilter] = useState<string>(
-    isChef ? chefCommuneName : 'ALL'
-  );
+  // Filters — Chef de Service now works across all communes with working commune filter
+  const [communeFilter, setCommuneFilter] = useState<string>('ALL');
   const [statusFilter, setStatusFilter] = useState<string>('ALL');
   const [searchTerm, setSearchTerm] = useState<string>('');
 
@@ -156,8 +145,8 @@ export const FieldOperationsView: React.FC<FieldOperationsViewProps> = ({ curren
 
       // 1. Dashboard summary
       const sumUrl = buildApiUrl(
-        isChef && currentUser.communeId
-          ? `/api/v1/field-operations/dashboard-summary?communeId=${currentUser.communeId}`
+        communeFilter !== 'ALL'
+          ? `/api/v1/field-operations/dashboard-summary?communeId=${encodeURIComponent(communeFilter)}`
           : '/api/v1/field-operations/dashboard-summary'
       );
       const sumRes = await fetch(sumUrl, { headers });
@@ -466,9 +455,7 @@ export const FieldOperationsView: React.FC<FieldOperationsViewProps> = ({ curren
                 Phase 6 — Opérations de Terrain
               </span>
               <span className="text-xs text-slate-500 dark:text-slate-400">
-                {isChef
-                  ? `Territoire : Commune de ${currentUser.communeName || 'Matoto'}`
-                  : 'Portée Nationale — 5 Communes de Conakry'}
+                Portée Intercommunale — 13 Communes du Grand Conakry
               </span>
             </div>
             <h1 className="text-xl font-bold text-slate-900 dark:text-slate-100 mt-1">
@@ -750,23 +737,14 @@ export const FieldOperationsView: React.FC<FieldOperationsViewProps> = ({ curren
           <select
             value={communeFilter}
             onChange={(e) => setCommuneFilter(e.target.value)}
-            disabled={isChef}
             className="px-2.5 py-1.5 text-xs rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-800 dark:text-slate-200"
           >
-            {isChef ? (
-              <option value={chefCommuneName}>
-                {chefCommuneName || 'Aucune commune assignée'}
+            <option value="ALL">Toutes les Communes</option>
+            {CONAKRY_COMMUNES.map((c) => (
+              <option key={c.code} value={c.name}>
+                {c.name}
               </option>
-            ) : (
-              <>
-                <option value="ALL">Toutes les Communes</option>
-                {CONAKRY_COMMUNES.map((c) => (
-                  <option key={c.code} value={c.name}>
-                    {c.name}
-                  </option>
-                ))}
-              </>
-            )}
+            ))}
           </select>
 
           {/* Status Filter */}
@@ -1097,23 +1075,14 @@ export const FieldOperationsView: React.FC<FieldOperationsViewProps> = ({ curren
                     required
                     value={createForm.communeId}
                     onChange={(e) => setCreateForm({ ...createForm, communeId: e.target.value })}
-                    disabled={isChef}
                     className="w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-900 dark:text-slate-100"
                   >
-                    {isChef && currentUser.communeId ? (
-                      <option value={currentUser.communeId}>
-                        {chefCommuneName || currentUser.communeName || 'Ma commune'}
+                    <option value="">Sélectionner une commune</option>
+                    {CONAKRY_COMMUNES.map((c) => (
+                      <option key={c.code} value={c.name}>
+                        {c.name}
                       </option>
-                    ) : (
-                      <>
-                        <option value="">Sélectionner une commune</option>
-                        {CONAKRY_COMMUNES.map((c) => (
-                          <option key={c.code} value={c.name}>
-                            {c.name}
-                          </option>
-                        ))}
-                      </>
-                    )}
+                    ))}
                   </select>
                 </div>
 
@@ -1193,11 +1162,7 @@ export const FieldOperationsView: React.FC<FieldOperationsViewProps> = ({ curren
                   </label>
                   <div className="max-h-28 overflow-y-auto rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800/50 p-2 grid grid-cols-1 sm:grid-cols-2 gap-1.5">
                     {fieldAgents
-                      .filter(
-                        (a) =>
-                          a.id !== createForm.assignedUserId &&
-                          (!createForm.communeId || !a.communeId || a.communeId === createForm.communeId)
-                      )
+                      .filter((a) => a.id !== createForm.assignedUserId)
                       .map((agent) => {
                         const checked = createForm.contributorUserIds.includes(agent.id);
                         return (

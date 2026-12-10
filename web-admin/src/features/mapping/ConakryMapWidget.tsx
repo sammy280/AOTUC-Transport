@@ -44,9 +44,14 @@ export const ConakryMapWidget: React.FC<ConakryMapWidgetProps> = ({
   const polylinesLayerGroup = useRef<L.LayerGroup | null>(null);
   const markersLayerGroup = useRef<L.LayerGroup | null>(null);
 
-  // Default commune filter: if user has a specific assigned commune (e.g. CHEF_SERVICE), scope to it if available
+  const isIntercommunal =
+    currentUser.role === 'SUPER_ADMIN' ||
+    currentUser.role === 'DIRECTOR' ||
+    currentUser.role === 'IT' ||
+    currentUser.role === 'CHEF_SERVICE' ||
+    currentUser.role === 'AGENT_TERRAIN';
   const defaultFilter =
-    currentUser.communeName && CONAKRY_COMMUNES.includes(currentUser.communeName)
+    !isIntercommunal && currentUser.communeName && CONAKRY_COMMUNES.includes(currentUser.communeName)
       ? currentUser.communeName
       : initialCommune;
 
@@ -194,7 +199,7 @@ export const ConakryMapWidget: React.FC<ConakryMapWidgetProps> = ({
     (isDistributor
       ? 'Cartographie Réseau & Points de Vente — Conakry'
       : isChefService
-      ? `Système d Information Géographique — Commune de ${currentUser.communeName || 'Matoto'}`
+      ? 'Système d Information Géographique — Réseau Conakry (13 Communes)'
       : 'Système d Information Géographique (SIG) — Réseau Conakry');
 
   const resolvedSubtitle =

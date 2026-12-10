@@ -555,10 +555,15 @@ export class ValidationService {
     const enriched = await this.enrichRequest(request);
     const effectiveCommuneId = enriched?.communeId || request.communeId;
 
-    // Scope check: Chef de Service / Agent Terrain can only access their assigned commune (fail-closed)
+    // Intercommunal operational roles (Director, SuperAdmin, IT, Chef Service, Agent Terrain) can access all communes
     const userRoles = actorUser.roles || [];
-    const isGlobal = userRoles.includes('SUPER_ADMIN') || userRoles.includes('DIRECTOR') || userRoles.includes('IT');
-    if (!isGlobal) {
+    const isIntercommunal =
+      userRoles.includes('SUPER_ADMIN') ||
+      userRoles.includes('DIRECTOR') ||
+      userRoles.includes('IT') ||
+      userRoles.includes('CHEF_SERVICE') ||
+      userRoles.includes('AGENT_TERRAIN');
+    if (!isIntercommunal) {
       if (!actorUser.communeId || !effectiveCommuneId || actorUser.communeId !== effectiveCommuneId) {
         throw new AppError(
           'Accès refusé. Ce dossier relève d une autre commune ou votre périmètre territorial est manquant.',
@@ -582,9 +587,14 @@ export class ValidationService {
     const safeLimit = Math.min(200, Math.max(1, Number(limit) || 50));
 
     const userRoles = actorUser?.roles || [];
-    const isGlobal = userRoles.includes('SUPER_ADMIN') || userRoles.includes('DIRECTOR') || userRoles.includes('IT');
+    const isGlobal =
+      userRoles.includes('SUPER_ADMIN') ||
+      userRoles.includes('DIRECTOR') ||
+      userRoles.includes('IT') ||
+      userRoles.includes('CHEF_SERVICE') ||
+      userRoles.includes('AGENT_TERRAIN');
 
-    // Non-global roles (CHEF_SERVICE, AGENT_TERRAIN) require an assigned communeId (fail-closed)
+    // Other restricted roles (if any) without communeId return empty list cleanly
     if (!isGlobal && !actorUser?.communeId) {
       return {
         items: [],

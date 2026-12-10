@@ -227,23 +227,22 @@ export const DashboardOverview: React.FC<DashboardOverviewProps> = ({
   }
 
   // --------------------------------------------------------------------------
-  // ROLE 3: HEAD OF SERVICE (L2 - COMMUNE SCOPED) DASHBOARD
+  // ROLE 3: HEAD OF SERVICE (L2 - INTERCOMMUNAL) DASHBOARD
   // --------------------------------------------------------------------------
   if (currentUser.role === 'CHEF_SERVICE') {
-    const scopedCommune = currentUser.communeName || 'Ma Commune';
     const chefStats = [
       {
-        title: `Chauffeurs (${scopedCommune})`,
+        title: 'Chauffeurs (Toutes Communes)',
         value: liveSummary.driversTotal !== null ? String(liveSummary.driversTotal) : '—',
-        subtitle: 'Enrôlés dans votre périmètre',
+        subtitle: 'Enrôlés sur les 13 communes',
         icon: Users,
         color: 'text-blue-600',
         bgColor: 'bg-blue-50',
       },
       {
-        title: `Véhicules (${scopedCommune})`,
+        title: 'Véhicules (Toutes Communes)',
         value: liveSummary.vehiclesTotal !== null ? String(liveSummary.vehiclesTotal) : '—',
-        subtitle: 'Dans votre périmètre communal',
+        subtitle: 'Parc public intercommunal',
         icon: Car,
         color: 'text-emerald-600',
         bgColor: 'bg-emerald-50',
@@ -278,10 +277,10 @@ export const DashboardOverview: React.FC<DashboardOverviewProps> = ({
           <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-4">
             <div>
               <div className="text-[10px] uppercase font-black tracking-wider text-slate-500 dark:text-slate-400">
-                PÉRIMÈTRE TERRITORIAL NIVEAU 2 • {scopedCommune}
+                PÉRIMÈTRE TERRITORIAL NIVEAU 2 • INTERCOMMUNAL (13 COMMUNES)
               </div>
               <h1 className="text-xl font-black text-slate-900 dark:text-white tracking-tight">
-                Tableau de Bord — Chef de Service ({scopedCommune})
+                Tableau de Bord — Chef des Agents (Intercommunal)
               </h1>
               <p className="text-xs text-slate-500 dark:text-slate-400">
                 Instruction hiérarchique, contrôle anti-fraude et transmission des dossiers validés au Directeur.
@@ -292,7 +291,7 @@ export const DashboardOverview: React.FC<DashboardOverviewProps> = ({
               className="w-full sm:w-auto justify-center flex items-center space-x-2 bg-blue-600 hover:bg-blue-700 text-white text-xs font-bold px-4 py-2.5 rounded-xl shadow-md transition cursor-pointer min-h-[44px]"
             >
               <Send className="w-4 h-4" />
-              <span>Instruire les Dossiers {scopedCommune} (N2)</span>
+              <span>Instruire les Dossiers (N2)</span>
             </button>
           </div>
         </div>
@@ -329,16 +328,16 @@ export const DashboardOverview: React.FC<DashboardOverviewProps> = ({
           currentUser={currentUser}
           height="360px"
           onOpenFullMap={() => navigateTo('mapping')}
-          initialCommune={scopedCommune}
-          title={`Cartographie Réseau & Arrêts Régulés — ${scopedCommune}`}
-          subtitle="Implantation des arrêts, couloirs urbains et circulation dans le périmètre communal."
+          initialCommune="TOUTES"
+          title="Cartographie Réseau & Arrêts Régulés — Grand Conakry"
+          subtitle="Implantation des arrêts, couloirs urbains et couverture intercommunale (13 communes)."
         />
 
-        {/* Territorial Scope Card */}
+        {/* Intercommunal Operations Banner */}
         <div className="p-4 bg-emerald-50 border border-emerald-200 rounded-xl flex items-start space-x-3 text-xs text-emerald-900">
           <CheckCircle2 className="w-4 h-4 text-emerald-600 flex-shrink-0 mt-0.5" />
           <div>
-            <span className="font-bold">Découpage Territorial Garanti :</span> Votre compte est configuré pour examiner exclusivement les dossiers émis dans votre commune d affectation ({scopedCommune}). Tout accès à une autre commune est bloqué par le serveur (HTTP 403).
+            <span className="font-bold">Portée Intercommunale Active :</span> Votre compte Chef de Service (Niveau 2) peut consulter et traiter les dossiers sur l ensemble des 13 communes tout en conservant le circuit de validation hiérarchique (Agent L1 → Chef des Agents L2 → Directeur L3).
           </div>
         </div>
       </div>
@@ -346,7 +345,7 @@ export const DashboardOverview: React.FC<DashboardOverviewProps> = ({
   }
 
   // --------------------------------------------------------------------------
-  // ROLE 4: FIELD AGENT (L1 - MATOTO) DASHBOARD
+  // ROLE 4: FIELD AGENT (L1 - INTERCOMMUNAL) DASHBOARD
   // --------------------------------------------------------------------------
   if (currentUser.role === 'AGENT_TERRAIN') {
     const agentStats = [
@@ -361,7 +360,7 @@ export const DashboardOverview: React.FC<DashboardOverviewProps> = ({
       {
         title: 'En Cours d Instruction L2',
         value: '4 Dossiers',
-        subtitle: 'En attente avis Chef Matoto',
+        subtitle: 'En attente avis Chef des Agents',
         icon: Clock,
         color: 'text-amber-600',
         bgColor: 'bg-amber-50',

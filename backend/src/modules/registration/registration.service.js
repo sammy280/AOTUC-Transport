@@ -19,50 +19,52 @@ const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12
 
 /**
  * Resolves a commune UUID from either a UUID, a commune code (e.g. 'MTT', 'KLM'), or a commune name (e.g. 'Matoto').
+ * Always prioritizes rawCommune when provided; uses fallbackCommuneId only when rawCommune is absent/unmatched.
  */
 async function resolveCommuneId(rawCommune, fallbackCommuneId = null) {
-  if (fallbackCommuneId && UUID_REGEX.test(String(fallbackCommuneId).trim())) {
-    return String(fallbackCommuneId).trim();
-  }
-  if (!rawCommune) return fallbackCommuneId || null;
-  const trimmed = String(rawCommune).trim();
-  if (!trimmed || trimmed.toUpperCase() === 'ALL') return fallbackCommuneId || null;
-  if (UUID_REGEX.test(trimmed)) return trimmed;
+  const resolveSingle = async (val) => {
+    if (!val) return null;
+    const trimmed = String(val).trim();
+    if (!trimmed || trimmed.toUpperCase() === 'ALL') return null;
+    if (UUID_REGEX.test(trimmed)) return trimmed;
 
-  const upper = trimmed.toUpperCase();
-  const slugStripped = upper.replace(/^(COMM-|CM-)/, '');
+    const upper = trimmed.toUpperCase();
+    const slugStripped = upper.replace(/^(COMM-|CM-)/, '');
 
-  const found = await prisma.commune.findFirst({
-    where: {
-      OR: [
-        { id: trimmed },
-        { code: { equals: trimmed, mode: 'insensitive' } },
-        { code: { equals: slugStripped, mode: 'insensitive' } },
-        { name: { equals: trimmed, mode: 'insensitive' } },
-        { name: { equals: slugStripped, mode: 'insensitive' } },
-      ],
-    },
-    select: { id: true },
-  });
+    const found = await prisma.commune.findFirst({
+      where: {
+        OR: [
+          { id: trimmed },
+          { code: { equals: trimmed, mode: 'insensitive' } },
+          { code: { equals: slugStripped, mode: 'insensitive' } },
+          { name: { equals: trimmed, mode: 'insensitive' } },
+          { name: { equals: slugStripped, mode: 'insensitive' } },
+        ],
+      },
+      select: { id: true },
+    });
+    return found ? found.id : null;
+  };
 
-  return found ? found.id : fallbackCommuneId || null;
+  const resolvedPrimary = await resolveSingle(rawCommune);
+  if (resolvedPrimary) return resolvedPrimary;
+
+  return resolveSingle(fallbackCommuneId);
 }
 
 function isGlobalRegistrationAuthority(actorUser) {
   const roles = actorUser?.roles || [];
-  return roles.includes('SUPER_ADMIN') || roles.includes('DIRECTOR') || roles.includes('IT');
+  return (
+    roles.includes('SUPER_ADMIN') ||
+    roles.includes('DIRECTOR') ||
+    roles.includes('IT') ||
+    roles.includes('CHEF_SERVICE') ||
+    roles.includes('AGENT_TERRAIN')
+  );
 }
 
 function assertRegistrationScope(actorUser, entityCommuneId, entityLabel = 'dossier') {
   if (isGlobalRegistrationAuthority(actorUser)) return;
-  const isChefService = actorUser?.roles?.includes('CHEF_SERVICE');
-  if (isChefService && (!actorUser?.communeId || !entityCommuneId || actorUser.communeId !== entityCommuneId)) {
-    throw new AppError(
-      `Accès refusé. Ce ${entityLabel} relève d une autre commune ou votre périmètre territorial est manquant.`,
-      403,
-      'FORBIDDEN_COMMUNE_SCOPE'
-    );
-  }
   if (actorUser?.communeId && entityCommuneId && actorUser.communeId !== entityCommuneId) {
     throw new AppError(
       `Accès refusé. Ce ${entityLabel} relève d une autre commune.`,
@@ -363,9 +365,9 @@ export class RegistrationService {
       }
     }
 
-    // Resolve communeId from actorUser.communeId, data.communeId, or data.commune
+    // Resolve communeId prioritizing explicitly chosen commune in dossier, falling back to actorUser.communeId
     const communeId = await resolveCommuneId(
-      actorUser.communeId || data.communeId || data.commune,
+      data.communeId || data.commune || actorUser.communeId,
       actorUser.communeId
     );
     const hasGps =
@@ -541,7 +543,7 @@ export class RegistrationService {
     }
 
     const communeId = await resolveCommuneId(
-      actorUser.communeId || data.communeId || data.commune,
+      data.communeId || data.commune || actorUser.communeId,
       actorUser.communeId
     );
     const hasGps =
@@ -722,8 +724,9 @@ export class RegistrationService {
       }
     }
 
-    // 2. Scope check: If agent is restricted, owner must belong to agent's commune
+    // 2. Scope check: intercommunal roles (Agent, Chef, Director, SuperAdmin, IT) can link vehicles across communes
     if (
+      !isGlobalRegistrationAuthority(actorUser) &&
       actorUser.communeId &&
       owner.person.communeId &&
       actorUser.communeId !== owner.person.communeId
@@ -777,8 +780,8 @@ export class RegistrationService {
     }
 
     const communeId = await resolveCommuneId(
-      actorUser.communeId || owner.person?.communeId || data.communeId || data.commune,
-      actorUser.communeId
+      data.communeId || data.commune || owner.person?.communeId || actorUser.communeId,
+      owner.person?.communeId || actorUser.communeId
     );
 
     const hasGps =
@@ -1131,11 +1134,11 @@ export class RegistrationService {
     }
     const skip = (safePage - 1) * safeLimit;
     let filterCommuneId = undefined;
-    const hasExplicitFilter = Boolean(communeId);
-    if (communeId) {
+    const hasExplicitFilter = Boolean(communeId && String(communeId).toUpperCase() !== 'ALL');
+    if (hasExplicitFilter) {
       filterCommuneId = await resolveCommuneId(communeId);
     }
-    if (actorUser.communeId) {
+    if (!isGlobal && actorUser.communeId) {
       filterCommuneId = actorUser.communeId;
     }
 
@@ -1151,7 +1154,7 @@ export class RegistrationService {
       ...(filterCommuneId
         ? {
             person:
-              hasExplicitFilter && !actorUser.communeId
+              hasExplicitFilter && (!actorUser.communeId || isGlobal)
                 ? { communeId: filterCommuneId }
                 : {
                     OR: [

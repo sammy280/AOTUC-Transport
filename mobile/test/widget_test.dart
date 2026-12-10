@@ -182,11 +182,11 @@ void main() {
         expect(find.text('Sekou Conte'), findsOneWidget);
         expect(find.textContaining('Matoto'), findsWidgets);
 
-        // Verify commune is locked for field agent on Enrolment tab
+        // Verify Agent Terrain has intercommunal access (commune dropdown available, not locked)
         await tester.tap(find.text('Enrôlement Terrain'));
         await tester.pumpAndSettle();
-        expect(find.byKey(const Key('locked_commune_banner')), findsOneWidget);
-        expect(find.byKey(const Key('commune_dropdown')), findsNothing);
+        expect(find.byKey(const Key('commune_dropdown')), findsOneWidget);
+        expect(find.byKey(const Key('locked_commune_banner')), findsNothing);
 
         // 7. Logout clears secure store and returns to LoginView
         await tester.tap(find.byKey(const Key('logout_button')));

@@ -47,9 +47,9 @@ export const MissionReportsTab: React.FC<MissionReportsTabProps> = ({
   const [isLoading, setIsLoading] = useState<boolean>(true);
   const [error, setError] = useState<string | null>(null);
 
-  // Filters
+  // Filters — intercommunal access with active commune filter
   const [statusFilter, setStatusFilter] = useState<string>('ALL');
-  const [communeFilter, setCommuneFilter] = useState<string>(currentUser.communeId || 'ALL');
+  const [communeFilter, setCommuneFilter] = useState<string>('ALL');
   const [searchTerm, setSearchTerm] = useState<string>('');
 
   // Modals / Drawers
@@ -435,13 +435,10 @@ export const MissionReportsTab: React.FC<MissionReportsTabProps> = ({
         <div>
           <select
             value={communeFilter}
-            disabled={currentUser.role === 'CHEF_SERVICE'}
             onChange={(e) => setCommuneFilter(e.target.value)}
-            className="w-full py-1.5 px-2.5 text-xs bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700 rounded-lg focus:outline-none focus:ring-2 focus:ring-primary-500 text-slate-900 dark:text-white disabled:opacity-60"
+            className="w-full py-1.5 px-2.5 text-xs bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700 rounded-lg focus:outline-none focus:ring-2 focus:ring-primary-500 text-slate-900 dark:text-white"
           >
-            {currentUser.role !== 'CHEF_SERVICE' && (
-              <option value="ALL">Toutes les communes</option>
-            )}
+            <option value="ALL">Toutes les communes</option>
             {OFFICIAL_COMMUNES.map((c) => (
               <option key={c.code} value={c.name}>
                 {c.name}

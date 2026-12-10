@@ -127,18 +127,18 @@ describe('Milestone 3 — Multi-Level Validation Workflow & Integrity Gates', ()
     });
   });
 
-  describe('4. Territorial Commune Scope Isolation', () => {
-    it('STRICTLY REJECTS Chef de Service of Kaloum attempting to review a Matoto dossier', () => {
-      expect(() => {
-        ValidationStateMachine.evaluate({
-          currentStatus: 'SOUMIS_NIVEAU2',
-          action: 'FORWARD_TO_L3',
-          reviewerUser: { id: 'chef-kaloum-01', roles: ['CHEF_SERVICE'], communeId: 'commune-kaloum' },
-          submitterId: 'agent-matoto-01',
-          comment: null,
-          requestCommuneId: 'commune-matoto', // DIFFERENT COMMUNE!
-        });
-      }).toThrow('Accès refusé. Vous ne pouvez valider que les dossiers rattachés à votre commune');
+  describe('4. Intercommunal L2 Processing (CHEF_SERVICE)', () => {
+    it('ALLOWS Chef de Service of Kaloum to review a Matoto dossier at Level 2 (while preserving L1->L2->L3 order)', () => {
+      const result = ValidationStateMachine.evaluate({
+        currentStatus: 'SOUMIS_NIVEAU2',
+        action: 'FORWARD_TO_L3',
+        reviewerUser: { id: 'chef-kaloum-01', roles: ['CHEF_SERVICE'], communeId: 'commune-kaloum' },
+        submitterId: 'agent-matoto-01',
+        comment: null,
+        requestCommuneId: 'commune-matoto',
+      });
+      expect(result.newStatus).toBe('EN_ATTENTE_NIVEAU3');
+      expect(result.newLevel).toBe(3);
     });
   });
 

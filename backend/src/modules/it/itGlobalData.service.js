@@ -498,6 +498,10 @@ async function inspectRecordDependencies(db, moduleKey, id, actorId) {
         revVersions,
         teams,
         auths,
+        opConvs,
+        respConvs,
+        chatMsgs,
+        chatAtts,
       ] = await Promise.all([
         db.userRole.count({ where: { userId: id } }),
         db.refreshToken.count({ where: { userId: id } }),
@@ -521,6 +525,10 @@ async function inspectRecordDependencies(db, moduleKey, id, actorId) {
         db.missionReportVersion.count({ where: { reviewedByUserId: id } }),
         db.fieldTeam.count({ where: { leaderId: id } }),
         db.authority.count({ where: { registeredByUserId: id } }),
+        db.conversation.count({ where: { operatorUserId: id } }),
+        db.conversation.count({ where: { responsibleUserId: id } }),
+        db.chatMessage.count({ where: { senderId: id } }),
+        db.chatAttachment.count({ where: { uploadedByUserId: id } }),
       ]);
       addDep('userRoles', roles, 'REQUIRED', 'Rôles assignés (UserRole)');
       addDep('refreshTokens', tokens, 'REQUIRED', 'Jetons de session (RefreshToken)');
@@ -544,6 +552,9 @@ async function inspectRecordDependencies(db, moduleKey, id, actorId) {
       addDep('fieldInspections', inspections, 'REQUIRED', 'Inspections terrain effectuées');
       addDep('leadAuthorMissionReports', leadReports, 'REQUIRED', 'Rapports de mission rédigés');
       addDep('submittedReportVersions', subVersions, 'REQUIRED', 'Versions de rapports soumises');
+      addDep('conversations', opConvs + respConvs, 'REQUIRED', 'Conversations messagerie');
+      addDep('chatMessages', chatMsgs, 'REQUIRED', 'Messages chat envoyés');
+      addDep('chatAttachments', chatAtts, 'REQUIRED', 'Pièces jointes messagerie');
       break;
     }
 
@@ -797,6 +808,22 @@ async function inspectRecordDependencies(db, moduleKey, id, actorId) {
       break;
     }
 
+    case 'conversation': {
+      const [msgs, atts] = await Promise.all([
+        db.chatMessage.count({ where: { conversationId: id } }),
+        db.chatAttachment.count({ where: { conversationId: id } }),
+      ]);
+      addDep('chatMessages', msgs, 'REQUIRED', 'Messages de la conversation');
+      addDep('chatAttachments', atts, 'REQUIRED', 'Pièces jointes de la conversation');
+      break;
+    }
+
+    case 'chatMessage': {
+      const atts = await db.chatAttachment.count({ where: { messageId: id } });
+      addDep('chatAttachments', atts, 'REQUIRED', 'Pièces jointes du message');
+      break;
+    }
+
     default:
       break;
   }
@@ -985,6 +1012,15 @@ async function deleteCascadeForModule(tx, moduleKey, id, record, deletedDeps, de
 
       const fl = await tx.financialLedgerEntry.deleteMany({ where: { actorUserId: id } });
       if (fl.count) deletedDeps.financialLedgerEntries = fl.count;
+
+      const userChatAtt = await tx.chatAttachment.deleteMany({ where: { uploadedByUserId: id } });
+      if (userChatAtt.count) deletedDeps.chatAttachments = (deletedDeps.chatAttachments || 0) + userChatAtt.count;
+      const userChatMsg = await tx.chatMessage.deleteMany({ where: { senderId: id } });
+      if (userChatMsg.count) deletedDeps.chatMessages = (deletedDeps.chatMessages || 0) + userChatMsg.count;
+      const userConvs = await tx.conversation.deleteMany({
+        where: { OR: [{ operatorUserId: id }, { responsibleUserId: id }] },
+      });
+      if (userConvs.count) deletedDeps.conversations = (deletedDeps.conversations || 0) + userConvs.count;
 
       await tx.user.delete({ where: { id } });
       break;

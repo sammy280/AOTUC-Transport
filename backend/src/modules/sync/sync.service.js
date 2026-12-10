@@ -194,10 +194,16 @@ export class SyncService {
     try {
       const roles = actorUser?.roles || [];
       const isGlobal =
-        roles.includes('SUPER_ADMIN') || roles.includes('DIRECTOR') || roles.includes('IT');
+        roles.includes('SUPER_ADMIN') ||
+        roles.includes('DIRECTOR') ||
+        roles.includes('IT') ||
+        roles.includes('CHEF_SERVICE') ||
+        roles.includes('AGENT_TERRAIN');
       const isAgent =
-        roles.includes('AGENT_TERRAIN') && !roles.includes('CHEF_SERVICE') && !isGlobal;
-      const effectiveCommuneId = !isGlobal && actorUser?.communeId ? actorUser.communeId : communeId;
+        roles.includes('AGENT_TERRAIN') && !roles.includes('CHEF_SERVICE') && !roles.includes('SUPER_ADMIN') && !roles.includes('DIRECTOR') && !roles.includes('IT');
+      const effectiveCommuneId = !isGlobal && actorUser?.communeId
+        ? actorUser.communeId
+        : (communeId && String(communeId).toUpperCase() !== 'ALL' ? communeId : null);
 
       fieldAssignments = await prisma.fieldAssignment.findMany({
         where: {

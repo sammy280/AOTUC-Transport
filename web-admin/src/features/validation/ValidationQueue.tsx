@@ -98,6 +98,12 @@ export const ValidationQueue: React.FC<ValidationQueueProps> = ({ currentUser })
   const isSuperAdmin = currentUser.role === 'SUPER_ADMIN';
   const isIT = currentUser.role === 'IT';
   const isGlobalAuthority = isDirector || isSuperAdmin || isIT;
+  const isIntercommunalScope =
+    isGlobalAuthority ||
+    currentUser.role === 'CHEF_SERVICE' ||
+    currentUser.role === 'AGENT_TERRAIN' ||
+    Boolean((currentUser as any).roles?.includes('CHEF_SERVICE')) ||
+    Boolean((currentUser as any).roles?.includes('AGENT_TERRAIN'));
   const isChefAgents =
     !isGlobalAuthority &&
     (currentUser.role === 'CHEF_SERVICE' ||
@@ -142,10 +148,10 @@ export const ValidationQueue: React.FC<ValidationQueueProps> = ({ currentUser })
       if (appliedSearch) {
         params.append('search', appliedSearch);
       }
-      if (isChefAgents && currentUser.communeId) {
-        params.append('communeId', currentUser.communeId);
-      } else if (isGlobalAuthority && filterCommune !== 'ALL') {
+      if (isIntercommunalScope && filterCommune !== 'ALL') {
         params.append('communeId', filterCommune);
+      } else if (!isIntercommunalScope && currentUser.communeId) {
+        params.append('communeId', currentUser.communeId);
       }
 
       const res = await fetch(buildApiUrl(`/api/v1/validation/requests?${params.toString()}`), {
@@ -382,7 +388,7 @@ export const ValidationQueue: React.FC<ValidationQueueProps> = ({ currentUser })
       if (!isDriver && editForm.chassisVin && editForm.chassisVin.trim() !== (entity.chassisVin || '').trim()) {
         payload.chassisVin = editForm.chassisVin.trim().toUpperCase();
       }
-      if (isGlobalAuthority && editForm.commune) {
+      if (isIntercommunalScope && editForm.commune) {
         payload.commune = editForm.commune;
       }
 
@@ -596,7 +602,7 @@ export const ValidationQueue: React.FC<ValidationQueueProps> = ({ currentUser })
               <option value="OWNER_ENROLMENT">Propriétaires</option>
             </select>
 
-            {isGlobalAuthority ? (
+            {isIntercommunalScope ? (
               <select
                 value={filterCommune}
                 onChange={(e) => {
@@ -1126,17 +1132,10 @@ export const ValidationQueue: React.FC<ValidationQueueProps> = ({ currentUser })
                       currentUser?.id &&
                       selectedItem.submitterId === currentUser.id
                   );
-                  const isForeignCommune = Boolean(
-                    isChefAgents &&
-                      currentUser?.communeId &&
-                      selectedItem?.communeId &&
-                      currentUser.communeId !== selectedItem.communeId
-                  );
                   const canChefValidateL2 =
                     (isChefAgents || (isIT && canApproveL2)) &&
                     selectedStatus === 'SOUMIS_NIVEAU2' &&
-                    !isOwnSubmission &&
-                    !isForeignCommune;
+                    !isOwnSubmission;
                   const canDirectorValidateL3 =
                     (isDirector || isSuperAdmin || (isIT && canApproveL3)) &&
                     selectedStatus === 'EN_ATTENTE_NIVEAU3' &&
@@ -1216,7 +1215,6 @@ export const ValidationQueue: React.FC<ValidationQueueProps> = ({ currentUser })
                             </div>
                           </div>
                           {canCorrectDossier &&
-                            !isForeignCommune &&
                             (selectedItem.entityType === 'DRIVER_ENROLMENT' ||
                               selectedItem.entityType === 'VEHICLE_ENROLMENT') &&
                             (selectedItem as any).targetEntity && (
@@ -1229,18 +1227,6 @@ export const ValidationQueue: React.FC<ValidationQueueProps> = ({ currentUser })
                                 <span>Corriger les informations du dossier</span>
                               </button>
                             )}
-                        </div>
-                      );
-                    }
-
-                    if (isForeignCommune) {
-                      return (
-                        <div className="p-3.5 bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800 rounded-xl flex items-start space-x-2.5 text-xs text-amber-900 dark:text-amber-200">
-                          <AlertCircle className="w-4 h-4 text-amber-600 dark:text-amber-400 shrink-0 mt-0.5" />
-                          <div>
-                            <span className="font-bold block">Périmètre Territorial Distinct</span>
-                            <span>Ce dossier relève de la commune de <strong>{selectedItem.communeName}</strong>. Votre compétence d instruction est circonscrite à votre commune d affectation.</span>
-                          </div>
                         </div>
                       );
                     }
@@ -1779,7 +1765,7 @@ export const ValidationQueue: React.FC<ValidationQueueProps> = ({ currentUser })
                       className="w-full px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-900 text-slate-900 dark:text-white"
                     />
                   </div>
-                  {isGlobalAuthority && (
+                  {isIntercommunalScope && (
                     <div>
                       <label className="font-bold text-slate-700 dark:text-slate-300 block mb-1">Commune</label>
                       <select
@@ -1873,7 +1859,7 @@ export const ValidationQueue: React.FC<ValidationQueueProps> = ({ currentUser })
                       className="w-full px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-900 text-slate-900 dark:text-white"
                     />
                   </div>
-                  {isGlobalAuthority && (
+                  {isIntercommunalScope && (
                     <div>
                       <label className="font-bold text-slate-700 dark:text-slate-300 block mb-1">Commune</label>
                       <select

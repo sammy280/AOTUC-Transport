@@ -120,21 +120,20 @@ export class FieldOperationsService {
    * Enforces role & territory restrictions.
    */
   static enforceTerritoryScope(user, targetCommuneId) {
-    const isSuperOrDirector =
+    const isIntercommunal =
       user.roles?.includes('SUPER_ADMIN') ||
       user.roles?.includes('DIRECTOR') ||
-      user.roles?.includes('IT');
-    if (isSuperOrDirector) return; // National scope
+      user.roles?.includes('IT') ||
+      user.roles?.includes('CHEF_SERVICE') ||
+      user.roles?.includes('AGENT_TERRAIN');
+    if (isIntercommunal) return; // Intercommunal scope
 
-    const isChefService = user.roles?.includes('CHEF_SERVICE');
-    if (isChefService) {
-      if (!user.communeId || user.communeId !== targetCommuneId) {
-        throw new AppError(
-          'Accès refusé : votre rôle de Chef de Service est restreint strictement à votre commune d affectation.',
-          403,
-          'TERRITORY_RESTRICTION'
-        );
-      }
+    if (user.communeId && targetCommuneId && user.communeId !== targetCommuneId) {
+      throw new AppError(
+        'Accès refusé : votre compte est restreint à votre commune d affectation.',
+        403,
+        'TERRITORY_RESTRICTION'
+      );
     }
   }
 
@@ -189,17 +188,16 @@ export class FieldOperationsService {
       );
     }
 
-    const isGlobal =
+    const isIntercommunalSupervisor =
       actorUser?.roles?.includes('SUPER_ADMIN') ||
       actorUser?.roles?.includes('DIRECTOR') ||
-      actorUser?.roles?.includes('IT');
+      actorUser?.roles?.includes('IT') ||
+      actorUser?.roles?.includes('CHEF_SERVICE');
 
-    const isChefService = actorUser?.roles?.includes('CHEF_SERVICE') && !isGlobal;
-
-    if (isChefService) {
-      if (agent.communeId && actorUser.communeId && agent.communeId !== actorUser.communeId) {
+    if (!isIntercommunalSupervisor) {
+      if (agent.communeId && actorUser?.communeId && agent.communeId !== actorUser.communeId) {
         throw new AppError(
-          `Accès refusé : En tant que Chef de Service, vous ne pouvez assigner que des agents affectés à votre propre commune.`,
+          'Accès refusé : vous ne pouvez assigner que des agents affectés à votre propre commune.',
           403,
           'AGENT_COMMUNE_MISMATCH'
         );
@@ -215,26 +213,16 @@ export class FieldOperationsService {
   static async listAssignments(user, query = {}) {
     const where = {};
 
-    // 1. Territorial and multi-agent scoping
-    const isAgent = user.roles?.includes('AGENT_TERRAIN') && !user.roles?.includes('CHEF_SERVICE') && !user.roles?.includes('SUPER_ADMIN') && !user.roles?.includes('DIRECTOR');
-    const isChef = user.roles?.includes('CHEF_SERVICE') && !user.roles?.includes('SUPER_ADMIN') && !user.roles?.includes('DIRECTOR');
+    // 1. Role scoping (Agent Terrain sees assigned missions across any commune; Chef Service & Direction can filter by any commune)
+    const isAgent = user.roles?.includes('AGENT_TERRAIN') && !user.roles?.includes('CHEF_SERVICE') && !user.roles?.includes('SUPER_ADMIN') && !user.roles?.includes('DIRECTOR') && !user.roles?.includes('IT');
 
     if (isAgent) {
       where.OR = [
         { assignedUserId: user.id },
         { assignedAgents: { some: { agentUserId: user.id } } },
       ];
-    } else if (isChef) {
-      if (!user.communeId) {
-        return {
-          total: 0,
-          page: query.page || 1,
-          limit: query.limit || 50,
-          assignments: [],
-        };
-      }
-      where.communeId = user.communeId;
-    } else if (query.communeId) {
+    }
+    if (query.communeId && String(query.communeId).toUpperCase() !== 'ALL') {
       const resolved = await this.resolveCommune(query.communeId);
       if (resolved) where.communeId = resolved.id;
     }
@@ -1132,30 +1120,10 @@ export class FieldOperationsService {
    * progress by commune, agent performance, distinguishing online server records from pending offline syncs.
    */
   static async getDashboardSummary(user, query = {}) {
-    const isChef = user.roles?.includes('CHEF_SERVICE') && !user.roles?.includes('SUPER_ADMIN') && !user.roles?.includes('DIRECTOR');
-    if (isChef && !user.communeId) {
-      return {
-        totalAssignments: 0,
-        activeAssignments: 0,
-        completedAssignments: 0,
-        assignedAgentsCount: 0,
-        registrationsToday: 0,
-        todayBreakdown: { peopleToday: 0, vehiclesToday: 0 },
-        targetsSummary: {
-          targetPeople: 0,
-          actualPeople: 0,
-          peoplePercent: 0,
-          targetVehicles: 0,
-          actualVehicles: 0,
-          vehiclesPercent: 0,
-          overallPercent: 0,
-        },
-        totalReceiptsIssued: 0,
-        communeBreakdown: [],
-        timestamp: new Date().toISOString(),
-      };
-    }
-    const scopedCommuneId = isChef ? user.communeId : (query.communeId ? (await this.resolveCommune(query.communeId))?.id : null);
+    const scopedCommuneId =
+      query.communeId && String(query.communeId).toUpperCase() !== 'ALL'
+        ? (await this.resolveCommune(query.communeId))?.id || null
+        : null;
 
     const assignmentWhere = scopedCommuneId ? { communeId: scopedCommuneId } : {};
 
@@ -1195,6 +1163,7 @@ export class FieldOperationsService {
     };
     const vehicleWhereToday = {
       createdAt: { gte: todayStart },
+      ...(scopedCommuneId ? { owner: { person: { communeId: scopedCommuneId } } } : {}),
     };
 
     const peopleToday = await prisma.person.count({ where: personWhereToday });
@@ -1390,22 +1359,12 @@ export class FieldOperationsService {
     const safePage = Math.max(1, Number(query.page) || 1);
     const safeLimit = Math.min(200, Math.max(1, Number(query.limit) || 50));
     const where = {};
-    const isChef = user.roles?.includes('CHEF_SERVICE') && !user.roles?.includes('SUPER_ADMIN') && !user.roles?.includes('DIRECTOR');
-    const isAgent = user.roles?.includes('AGENT_TERRAIN') && !user.roles?.includes('CHEF_SERVICE') && !user.roles?.includes('SUPER_ADMIN') && !user.roles?.includes('DIRECTOR');
+    const isAgent = user.roles?.includes('AGENT_TERRAIN') && !user.roles?.includes('CHEF_SERVICE') && !user.roles?.includes('SUPER_ADMIN') && !user.roles?.includes('DIRECTOR') && !user.roles?.includes('IT');
 
     if (isAgent) {
       where.agentUserId = user.id;
-    } else if (isChef) {
-      if (!user.communeId) {
-        return {
-          total: 0,
-          page: safePage,
-          limit: safeLimit,
-          receipts: [],
-        };
-      }
-      where.communeId = user.communeId;
-    } else if (query.communeId) {
+    }
+    if (query.communeId && String(query.communeId).toUpperCase() !== 'ALL') {
       const resolved = await this.resolveCommune(query.communeId);
       if (resolved) where.communeId = resolved.id;
     }
@@ -1482,11 +1441,8 @@ export class FieldOperationsService {
    * Team Management
    */
   static async listTeams(user) {
-    const isChef = user.roles?.includes('CHEF_SERVICE') && !user.roles?.includes('SUPER_ADMIN') && !user.roles?.includes('DIRECTOR');
-    const where = isChef && user.communeId ? { communeId: user.communeId } : {};
-
     return await prisma.fieldTeam.findMany({
-      where,
+      where: {},
       include: {
         commune: { select: { id: true, code: true, name: true } },
         leader: { select: { id: true, firstName: true, lastName: true, phoneNumber: true } },

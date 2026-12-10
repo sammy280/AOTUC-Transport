@@ -84,6 +84,9 @@ export const PERMISSIONS = {
   GLOBAL_DATA_MANAGE: 'it.global_data.manage',
   RECORDS_EDIT_ANY: 'records.edit_any',
   AUDIT_LOGS_DELETE: 'audit_logs.delete',
+  CHAT_ACCESS: 'chat.access',
+  CHAT_RESPOND: 'chat.respond',
+  CHAT_MANAGE_ALL: 'chat.manage_all',
 } as const;
 
 export type PermissionKey = typeof PERMISSIONS[keyof typeof PERMISSIONS];
@@ -120,6 +123,9 @@ export const ROLE_PERMISSIONS: Record<RoleType, PermissionKey[]> = {
     PERMISSIONS.AUTHORITIES_CREATE,
     PERMISSIONS.AUTHORITIES_UPDATE,
     PERMISSIONS.AUTHORITIES_DELETE,
+    PERMISSIONS.CHAT_ACCESS,
+    PERMISSIONS.CHAT_RESPOND,
+    PERMISSIONS.CHAT_MANAGE_ALL,
   ],
   SUPER_ADMIN: [
     PERMISSIONS.USERS_READ,
@@ -152,6 +158,9 @@ export const ROLE_PERMISSIONS: Record<RoleType, PermissionKey[]> = {
     PERMISSIONS.AUTHORITIES_CREATE,
     PERMISSIONS.AUTHORITIES_UPDATE,
     PERMISSIONS.AUTHORITIES_DELETE,
+    PERMISSIONS.CHAT_ACCESS,
+    PERMISSIONS.CHAT_RESPOND,
+    PERMISSIONS.CHAT_MANAGE_ALL,
   ],
   IT: [
     PERMISSIONS.USERS_READ,
@@ -214,6 +223,9 @@ export const ROLE_PERMISSIONS: Record<RoleType, PermissionKey[]> = {
     PERMISSIONS.BACKUP_MANAGE,
     PERMISSIONS.BACKUP_RESTORE,
     PERMISSIONS.SYSTEM_DIAGNOSTICS,
+    PERMISSIONS.CHAT_ACCESS,
+    PERMISSIONS.CHAT_RESPOND,
+    PERMISSIONS.CHAT_MANAGE_ALL,
   ],
   CHEF_SERVICE: [
     PERMISSIONS.APPLICATIONS_REVIEW_L2,
@@ -237,6 +249,8 @@ export const ROLE_PERMISSIONS: Record<RoleType, PermissionKey[]> = {
     PERMISSIONS.MISSION_REPORTS_READ,
     PERMISSIONS.MISSION_REPORTS_REVIEW,
     PERMISSIONS.UNIONS_READ,
+    PERMISSIONS.CHAT_ACCESS,
+    PERMISSIONS.CHAT_RESPOND,
   ],
   AGENT_TERRAIN: [
     PERMISSIONS.DRIVERS_CREATE,
@@ -253,21 +267,25 @@ export const ROLE_PERMISSIONS: Record<RoleType, PermissionKey[]> = {
     PERMISSIONS.MISSION_REPORTS_SUBMIT,
     PERMISSIONS.MISSION_REPORTS_READ,
     PERMISSIONS.UNIONS_READ,
+    PERMISSIONS.CHAT_ACCESS,
   ],
   DISTRIBUTEUR: [
     PERMISSIONS.TICKETS_SELL,
     PERMISSIONS.TRANSACTIONS_READ_OWN,
     PERMISSIONS.TRANSACTIONS_CREATE,
     PERMISSIONS.TRANSACTIONS_REVERSE,
+    PERMISSIONS.CHAT_ACCESS,
   ],
   SYNDICAT: [
     PERMISSIONS.DRIVERS_READ,
     PERMISSIONS.CREDENTIALS_VERIFY,
     PERMISSIONS.UNIONS_READ,
+    PERMISSIONS.CHAT_ACCESS,
   ],
   AUTHORITY: [
     PERMISSIONS.AUTHORITIES_READ,
     PERMISSIONS.FINANCIAL_REPORTS_READ,
+    PERMISSIONS.CHAT_ACCESS,
   ],
 };
 
@@ -277,6 +295,7 @@ export const ROLE_PERMISSIONS: Record<RoleType, PermissionKey[]> = {
 export const ROLE_ALLOWED_TABS: Record<RoleType, string[]> = {
   DIRECTOR: [
     'dashboard',
+    'messages',
     'authorities',
     'field',
     'enrolment',
@@ -290,6 +309,7 @@ export const ROLE_ALLOWED_TABS: Record<RoleType, string[]> = {
   ],
   SUPER_ADMIN: [
     'dashboard',
+    'messages',
     'authorities',
     'field',
     'validation',
@@ -303,6 +323,7 @@ export const ROLE_ALLOWED_TABS: Record<RoleType, string[]> = {
   ],
   IT: [
     'dashboard',
+    'messages',
     'it-console',
     'field',
     'enrolment',
@@ -318,6 +339,7 @@ export const ROLE_ALLOWED_TABS: Record<RoleType, string[]> = {
   ],
   CHEF_SERVICE: [
     'dashboard',
+    'messages',
     'field',
     'validation',
     'enrolment',
@@ -328,6 +350,7 @@ export const ROLE_ALLOWED_TABS: Record<RoleType, string[]> = {
   ],
   AGENT_TERRAIN: [
     'dashboard',
+    'messages',
     'field',
     'enrolment',
     'unions',
@@ -336,16 +359,19 @@ export const ROLE_ALLOWED_TABS: Record<RoleType, string[]> = {
   ],
   DISTRIBUTEUR: [
     'dashboard',
+    'messages',
     'ticketing',
     'mapping',
   ],
   SYNDICAT: [
     'dashboard',
+    'messages',
     'unions',
     'mapping',
   ],
   AUTHORITY: [
     'dashboard',
+    'messages',
   ],
 };
 

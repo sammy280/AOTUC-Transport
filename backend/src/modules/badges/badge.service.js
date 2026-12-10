@@ -193,17 +193,7 @@ export class BadgeService {
         'FORBIDDEN_ROLE'
       );
     }
-
-    if (isChef && !isDirector && !isIT) {
-      const driverCommuneId = driver?.person?.communeId || null;
-      if (actorUser.communeId && driverCommuneId && actorUser.communeId !== driverCommuneId) {
-        throw new AppError(
-          'Accès refusé : vous ne pouvez valider ou rejeter que les badges des chauffeurs rattachés à votre commune.',
-          403,
-          'FORBIDDEN_COMMUNE_SCOPE'
-        );
-      }
-    }
+    // CHEF_SERVICE operates across all communes cleanly while keeping L2/L3 role authority distinct.
   }
 
   /**
@@ -511,7 +501,9 @@ export class BadgeService {
     const isGlobal =
       userRoles.includes('SUPER_ADMIN') ||
       userRoles.includes('DIRECTOR') ||
-      userRoles.includes('IT');
+      userRoles.includes('IT') ||
+      userRoles.includes('CHEF_SERVICE') ||
+      userRoles.includes('AGENT_TERRAIN');
 
     let effectiveCommuneId = undefined;
     if (!isGlobal && actorUser?.communeId) {
@@ -823,7 +815,9 @@ export class BadgeService {
     const isGlobal =
       userRoles.includes('SUPER_ADMIN') ||
       userRoles.includes('DIRECTOR') ||
-      userRoles.includes('IT');
+      userRoles.includes('IT') ||
+      userRoles.includes('CHEF_SERVICE') ||
+      userRoles.includes('AGENT_TERRAIN');
 
     if (
       !isGlobal &&
@@ -1357,7 +1351,9 @@ export class BadgeService {
     const isGlobal =
       userRoles.includes('SUPER_ADMIN') ||
       userRoles.includes('DIRECTOR') ||
-      userRoles.includes('IT');
+      userRoles.includes('IT') ||
+      userRoles.includes('CHEF_SERVICE') ||
+      userRoles.includes('AGENT_TERRAIN');
 
     if (
       !isGlobal &&
@@ -1449,7 +1445,9 @@ export class BadgeService {
     const isGlobal =
       userRoles.includes('SUPER_ADMIN') ||
       userRoles.includes('DIRECTOR') ||
-      userRoles.includes('IT');
+      userRoles.includes('IT') ||
+      userRoles.includes('CHEF_SERVICE') ||
+      userRoles.includes('AGENT_TERRAIN');
 
     if (
       !isGlobal &&

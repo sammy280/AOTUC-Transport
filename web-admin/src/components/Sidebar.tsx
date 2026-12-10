@@ -13,6 +13,7 @@ import {
   Building2,
   ShieldCheck,
   Database,
+  MessageSquare,
   X,
   LogOut,
 } from 'lucide-react';
@@ -24,6 +25,7 @@ interface SidebarProps {
   currentTab: string;
   onSelectTab: (tab: string) => void;
   pendingCount: number;
+  chatUnreadCount?: number;
   currentUser: UserContext;
   isOpenMobile?: boolean;
   onCloseMobile?: () => void;
@@ -35,6 +37,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
   currentTab,
   onSelectTab,
   pendingCount,
+  chatUnreadCount = 0,
   currentUser,
   isOpenMobile = false,
   onCloseMobile,
@@ -43,6 +46,12 @@ export const Sidebar: React.FC<SidebarProps> = ({
 }) => {
   const allMenuItems = [
     { id: 'dashboard', label: 'Tableau de bord', icon: LayoutDashboard },
+    {
+      id: 'messages',
+      label: 'Messagerie AOTUC',
+      icon: MessageSquare,
+      badge: chatUnreadCount > 0 ? chatUnreadCount : null,
+    },
     { id: 'it-console', label: 'IT — Contrôle Informatique', icon: Database },
     { id: 'field', label: 'Opérations de Terrain', icon: Compass },
     {

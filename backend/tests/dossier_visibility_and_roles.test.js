@@ -301,7 +301,7 @@ describe('Dossier Visibility, Document Streaming, Corrections & Hierarchy RBAC',
     expect(docStream.statusCode).toBe(200);
   });
 
-  it('4 & 9. Blocks cross-commune CHEF_SERVICE access (403) and unauthorized role (DISTRIBUTEUR 403)', async () => {
+  it('4 & 9. Grants intercommunal CHEF_SERVICE access (200) while blocking unauthorized role (DISTRIBUTEUR 403)', async () => {
     const [crossVr, crossDrv, crossVeh, crossDoc, distDrv, distVal] = await Promise.all([
       request(app)
         .get(`/api/v1/validation/requests/${matotoDriverVrId}`)
@@ -323,10 +323,10 @@ describe('Dossier Visibility, Document Streaming, Corrections & Hierarchy RBAC',
         .set('Authorization', `Bearer ${distributeurToken}`),
     ]);
 
-    expect(crossVr.statusCode).toBe(403);
-    expect(crossDrv.statusCode).toBe(403);
-    expect(crossVeh.statusCode).toBe(403);
-    expect(crossDoc.statusCode).toBe(403);
+    expect(crossVr.statusCode).toBe(200);
+    expect(crossDrv.statusCode).toBe(200);
+    expect(crossVeh.statusCode).toBe(200);
+    expect(crossDoc.statusCode).toBe(200);
     expect(distDrv.statusCode).toBe(403);
     expect(distVal.statusCode).toBe(403);
   });

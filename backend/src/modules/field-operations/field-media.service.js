@@ -212,30 +212,20 @@ export class FieldMediaService {
       userRoles.includes('SUPER_ADMIN') ||
       userRoles.includes('DIRECTOR') ||
       userRoles.includes('IT');
+    const isIntercommunal = isGlobal || userRoles.includes('CHEF_SERVICE');
 
-    if (!isGlobal && assignment) {
-      const isChef = userRoles.includes('CHEF_SERVICE');
-      if (isChef) {
-        if (!actorUser.communeId || assignment.communeId !== actorUser.communeId) {
-          throw new AppError(
-            'Accès refusé : cette photo appartient à une mission d une autre commune.',
-            403,
-            'FORBIDDEN_COMMUNE_SCOPE'
-          );
-        }
-      } else {
-        const isAssigned =
-          assignment.assignedUserId === actorUser.id ||
-          doc.inspection?.agentUserId === actorUser.id ||
-          doc.missionReport?.leadAuthorId === actorUser.id ||
-          assignment.assignedAgents?.some((a) => a.agentUserId === actorUser.id);
-        if (!isAssigned) {
-          throw new AppError(
-            'Accès refusé : vous n êtes pas assigné à cette mission.',
-            403,
-            'FORBIDDEN_ASSIGNMENT'
-          );
-        }
+    if (!isIntercommunal && assignment) {
+      const isAssigned =
+        assignment.assignedUserId === actorUser.id ||
+        doc.inspection?.agentUserId === actorUser.id ||
+        doc.missionReport?.leadAuthorId === actorUser.id ||
+        assignment.assignedAgents?.some((a) => a.agentUserId === actorUser.id);
+      if (!isAssigned) {
+        throw new AppError(
+          'Accès refusé : vous n êtes pas assigné à cette mission.',
+          403,
+          'FORBIDDEN_ASSIGNMENT'
+        );
       }
     }
 

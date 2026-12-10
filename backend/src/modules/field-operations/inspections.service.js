@@ -80,10 +80,9 @@ export class InspectionsService {
     const skip = (Number(page) - 1) * Number(limit);
     const where = {};
 
-    const isAgent = user.roles?.includes('AGENT_TERRAIN') && !user.roles?.includes('CHEF_SERVICE') && !user.roles?.includes('SUPER_ADMIN') && !user.roles?.includes('DIRECTOR');
-    const isChef = user.roles?.includes('CHEF_SERVICE') && !user.roles?.includes('SUPER_ADMIN') && !user.roles?.includes('DIRECTOR');
+    const isAgent = user.roles?.includes('AGENT_TERRAIN') && !user.roles?.includes('CHEF_SERVICE') && !user.roles?.includes('SUPER_ADMIN') && !user.roles?.includes('DIRECTOR') && !user.roles?.includes('IT');
 
-    // 1. Territorial and ownership scoping
+    // 1. Role & optional commune filter (Chef & Agent work across all communes)
     if (isAgent) {
       where.OR = [
         { agentUserId: user.id },
@@ -96,9 +95,8 @@ export class InspectionsService {
           },
         },
       ];
-    } else if (isChef) {
-      where.communeId = user.communeId;
-    } else if (communeId) {
+    }
+    if (communeId && String(communeId).toUpperCase() !== 'ALL') {
       where.communeId = communeId;
     }
 
@@ -222,8 +220,7 @@ export class InspectionsService {
       throw new AppError('Contrôle de terrain introuvable.', 404, 'INSPECTION_NOT_FOUND');
     }
 
-    const isAgent = user.roles?.includes('AGENT_TERRAIN') && !user.roles?.includes('CHEF_SERVICE') && !user.roles?.includes('SUPER_ADMIN') && !user.roles?.includes('DIRECTOR');
-    const isChef = user.roles?.includes('CHEF_SERVICE') && !user.roles?.includes('SUPER_ADMIN') && !user.roles?.includes('DIRECTOR');
+    const isAgent = user.roles?.includes('AGENT_TERRAIN') && !user.roles?.includes('CHEF_SERVICE') && !user.roles?.includes('SUPER_ADMIN') && !user.roles?.includes('DIRECTOR') && !user.roles?.includes('IT');
 
     if (isAgent) {
       const isAssigned = inspection.agentUserId === user.id ||
@@ -231,10 +228,6 @@ export class InspectionsService {
         inspection.assignment.assignedAgents?.some((a) => a.agentUserId === user.id);
       if (!isAssigned) {
         throw new AppError('Accès refusé : vous ne pouvez consulter que vos propres contrôles.', 403, 'FORBIDDEN');
-      }
-    } else if (isChef) {
-      if (inspection.communeId !== user.communeId) {
-        throw new AppError('Accès interdit : ce contrôle appartient à une autre commune.', 403, 'FORBIDDEN_COMMUNE_MISMATCH');
       }
     }
 
@@ -270,19 +263,14 @@ export class InspectionsService {
       );
     }
 
-    // Scoping check for agents
-    const isAgent = user.roles?.includes('AGENT_TERRAIN') && !user.roles?.includes('CHEF_SERVICE') && !user.roles?.includes('SUPER_ADMIN') && !user.roles?.includes('DIRECTOR');
-    const isChef = user.roles?.includes('CHEF_SERVICE') && !user.roles?.includes('SUPER_ADMIN') && !user.roles?.includes('DIRECTOR');
+    // Scoping check for agents (across all communes)
+    const isAgent = user.roles?.includes('AGENT_TERRAIN') && !user.roles?.includes('CHEF_SERVICE') && !user.roles?.includes('SUPER_ADMIN') && !user.roles?.includes('DIRECTOR') && !user.roles?.includes('IT');
 
     if (isAgent) {
       const isAssigned = assignment.assignedUserId === user.id ||
         assignment.assignedAgents.some((a) => a.agentUserId === user.id);
       if (!isAssigned) {
         throw new AppError('Accès refusé : vous n êtes pas assigné à cette mission de terrain.', 403, 'FORBIDDEN_ASSIGNMENT');
-      }
-    } else if (isChef) {
-      if (assignment.communeId !== user.communeId) {
-        throw new AppError('Accès refusé : la mission appartient à une autre commune.', 403, 'FORBIDDEN_COMMUNE');
       }
     }
 

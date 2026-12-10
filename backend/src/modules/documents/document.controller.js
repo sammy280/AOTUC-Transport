@@ -8,7 +8,12 @@ import {
 
 function assertDocumentScope(actorUser, targetCommuneId, entityLabel = 'dossier') {
   const roles = actorUser?.roles || [];
-  const isGlobal = roles.includes('SUPER_ADMIN') || roles.includes('DIRECTOR') || roles.includes('IT');
+  const isGlobal =
+    roles.includes('SUPER_ADMIN') ||
+    roles.includes('DIRECTOR') ||
+    roles.includes('IT') ||
+    roles.includes('CHEF_SERVICE') ||
+    roles.includes('AGENT_TERRAIN');
   if (isGlobal) return;
   if (!actorUser?.communeId || !targetCommuneId || actorUser.communeId !== targetCommuneId) {
     throw new AppError(

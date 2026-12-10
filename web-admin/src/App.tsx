@@ -20,6 +20,7 @@ import FieldOperationsView from './features/field/FieldOperationsView';
 import UnionManagementView from './features/unions/UnionManagementView';
 import AuthorityManagementView from './features/authorities/AuthorityManagementView';
 import ITManagementView from './features/it/ITManagementView';
+import MessagingView from './features/chat/MessagingView';
 import ToastContainer from './components/ToastContainer';
 import LoginView from './features/auth/LoginView';
 import AccessDenied from './components/AccessDenied';
@@ -297,6 +298,8 @@ export const App: React.FC = () => {
   const [isMobileMenuOpen, setIsMobileMenuOpen] = useState<boolean>(false);
   const [notifications, setNotifications] = useState<NotificationItem[]>(INITIAL_NOTIFICATIONS);
   const [toasts, setToasts] = useState<ToastMessage[]>([]);
+  const [chatUnreadCount, setChatUnreadCount] = useState<number>(0);
+  const prevUnreadCountRef = React.useRef<number>(0);
 
   const showToast = (type: ToastMessage['type'], title: string, message: string) => {
     const newToast: ToastMessage = {
@@ -312,6 +315,44 @@ export const App: React.FC = () => {
       setToasts((prev) => prev.filter((t) => t.id !== newToast.id));
     }, 4500);
   };
+
+  React.useEffect(() => {
+    if (!isAuthenticated || !currentUser?.id || isOfflineSession) return;
+    if (typeof navigator !== 'undefined' && !navigator.onLine) return;
+
+    let cancelled = false;
+    const pollUnreadChat = async () => {
+      const token = getStoredAuthToken();
+      if (!token) return;
+      try {
+        const res = await fetch(buildApiUrl('/api/v1/chat/unread-summary'), {
+          headers: { Authorization: `Bearer ${token}` },
+        });
+        if (!res.ok || cancelled) return;
+        const body = await res.json().catch(() => null);
+        const total = Number(body?.data?.unreadMessages ?? body?.data?.totalUnread ?? 0);
+        const prev = prevUnreadCountRef.current;
+        prevUnreadCountRef.current = total;
+        setChatUnreadCount(total);
+        if (total > prev && currentTab !== 'messages') {
+          showToast(
+            'info',
+            'Nouveau message AOTUC',
+            `Vous avez ${total} message(s) non lu(s) dans la messagerie interne.`
+          );
+        }
+      } catch {
+        // Silent fallback on transient offline states
+      }
+    };
+
+    pollUnreadChat();
+    const timerId = window.setInterval(pollUnreadChat, 12000);
+    return () => {
+      cancelled = true;
+      window.clearInterval(timerId);
+    };
+  }, [isAuthenticated, currentUser?.id, isOfflineSession, currentTab]);
 
   const handleDismissToast = (id: string) => {
     setToasts((prev) => prev.filter((t) => t.id !== id));
@@ -372,6 +413,8 @@ export const App: React.FC = () => {
     clearActiveOfflineSession();
     clearStoredAuthSession();
     setIsOfflineSession(false);
+    setChatUnreadCount(0);
+    prevUnreadCountRef.current = 0;
     setUser(null);
     setIsAuthenticated(false);
     showToast('info', 'Session Clôturée', 'Vous avez été déconnecté avec succès du système AOTUC.');
@@ -536,6 +579,7 @@ export const App: React.FC = () => {
             setIsMobileMenuOpen(false);
           }}
           pendingCount={notifications.filter((n) => !n.isRead && n.category === 'VALIDATION').length}
+          chatUnreadCount={chatUnreadCount}
           currentUser={currentUser}
           isOpenMobile={isMobileMenuOpen}
           onCloseMobile={() => setIsMobileMenuOpen(false)}
@@ -605,6 +649,19 @@ export const App: React.FC = () => {
 
               {currentTab === 'audit' && (
                 <AuditSecurityLogView currentUser={currentUser} />
+              )}
+
+              {currentTab === 'messages' && (
+                <MessagingView
+                  currentUser={currentUser}
+                  onUnreadCountChange={(count) => {
+                    prevUnreadCountRef.current = count;
+                    setChatUnreadCount(count);
+                  }}
+                  onNewMessageAlert={(senderName, preview) => {
+                    showToast('info', `Nouveau message de ${senderName}`, preview);
+                  }}
+                />
               )}
             </>
           )}

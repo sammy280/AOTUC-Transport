@@ -29,6 +29,7 @@ import {
   RotateCcw,
   Trash2,
   Building2,
+  MapPin,
 } from 'lucide-react';
 import { UserContext } from '../../types';
 import { buildApiUrl, getStoredAuthToken, getStoredAuthUser, parseApiResponse } from '../../utils/api';
@@ -185,14 +186,16 @@ export const RegistrationDesk: React.FC<RegistrationDeskProps> = ({ currentUser 
     typeof (currentUser as any)?.commune === 'string'
       ? (currentUser as any).commune
       : (currentUser as any)?.commune?.name || currentUser?.communeName;
-  const isGlobalRole =
+  const isIntercommunalRole =
     currentUser?.role === 'SUPER_ADMIN' ||
     currentUser?.role === 'DIRECTOR' ||
     currentUser?.role === 'IT' ||
-    currentUser?.role === 'AUTHORITY';
-  const assignedCommune = !isGlobalRole && currentUser?.communeId ? rawCommuneName || null : null;
+    currentUser?.role === 'AUTHORITY' ||
+    currentUser?.role === 'CHEF_SERVICE' ||
+    currentUser?.role === 'AGENT_TERRAIN';
+  const assignedCommune = !isIntercommunalRole && currentUser?.communeId ? rawCommuneName || null : null;
   const isCommuneLocked = Boolean(assignedCommune);
-  const lockedCommune = assignedCommune || 'Matoto';
+  const lockedCommune = assignedCommune || rawCommuneName || 'Matoto';
   const canEditRecords = hasRolePermission(currentUser?.role || 'AGENT_TERRAIN', PERMISSIONS.DRIVERS_UPDATE);
   const isITRole = currentUser?.role === 'IT';
   const canArchiveRecords = hasRolePermission(currentUser?.role || 'AGENT_TERRAIN', PERMISSIONS.RECORDS_ARCHIVE);
@@ -3693,6 +3696,10 @@ export const RegistrationDesk: React.FC<RegistrationDeskProps> = ({ currentUser 
                               <span>Chauffeur: {activeDriver.person?.firstName} {activeDriver.person?.lastName}</span>
                             </div>
                           )}
+                          <div className="text-slate-500 flex items-center">
+                            <MapPin className="w-3 h-3 mr-1 text-slate-400" />
+                            <span>Commune: {v.owner?.person?.commune?.name || 'Conakry'}</span>
+                          </div>
                         </div>
 
                         <button
@@ -3761,17 +3768,17 @@ export const RegistrationDesk: React.FC<RegistrationDeskProps> = ({ currentUser 
                                 Prop: {v.owner?.person?.firstName} {v.owner?.person?.lastName}
                                 {v.owner?.businessName ? ` (${v.owner.businessName})` : ''}
                               </div>
-                              {activeDriver ? (
+                              {activeDriver && (
                                 <div className="text-[11px] text-emerald-700 font-semibold mt-0.5 flex items-center">
                                   <UserCheck className="w-3 h-3 mr-1" />
                                   Chauffeur: {activeDriver.person?.firstName}{' '}
                                   {activeDriver.person?.lastName}
                                 </div>
-                              ) : (
-                                <div className="text-[11px] text-slate-400">
-                                   {v.owner?.person?.commune?.name || 'Conakry'}
-                                </div>
                               )}
+                              <div className="text-[11px] text-slate-500 flex items-center mt-0.5">
+                                <MapPin className="w-3 h-3 mr-1 text-slate-400" />
+                                {v.owner?.person?.commune?.name || 'Conakry'}
+                              </div>
                             </td>
                             <td className="py-3.5 px-4">
                               <div className="flex flex-wrap items-center gap-1.5">

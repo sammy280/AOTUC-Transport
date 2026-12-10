@@ -372,7 +372,7 @@ class _EnrolmentFormViewState extends State<EnrolmentFormView> {
       'dateOfBirth': _drvDobCtrl.text.trim().isEmpty ? null : _drvDobCtrl.text.trim(),
       'address': _drvAddressCtrl.text.trim().isEmpty ? null : _drvAddressCtrl.text.trim(),
       'commune': effectiveCommune,
-      'communeId': user.communeId,
+      if (user.isCommuneRestricted && user.communeId != null) 'communeId': user.communeId,
       'drivingLicenseNumber': _drvLicenseCtrl.text.trim().isEmpty
           ? null
           : _drvLicenseCtrl.text.trim().toUpperCase(),
@@ -447,7 +447,7 @@ class _EnrolmentFormViewState extends State<EnrolmentFormView> {
       'email': _ownEmailCtrl.text.trim().isEmpty ? null : _ownEmailCtrl.text.trim(),
       'address': _ownAddressCtrl.text.trim().isEmpty ? null : _ownAddressCtrl.text.trim(),
       'commune': effectiveCommune,
-      'communeId': user.communeId,
+      if (user.isCommuneRestricted && user.communeId != null) 'communeId': user.communeId,
       'unionId': _ownSelectedUnionId,
       'registeredByUserId': user.id,
       if (_currentGps?.hasCoordinates == true) ...{
@@ -559,7 +559,7 @@ class _EnrolmentFormViewState extends State<EnrolmentFormView> {
           : _vehInspCertCtrl.text.trim().toUpperCase(),
       'inspectionCenter': _vehInspCenterCtrl.text.trim(),
       'inspectionExpirationDate': _vehInspExpCtrl.text.trim(),
-      'communeId': user.communeId,
+      if (user.isCommuneRestricted && user.communeId != null) 'communeId': user.communeId,
       'registeredByUserId': user.id,
       if (_currentGps?.hasCoordinates == true) ...{
         'latitude': _currentGps!.latitude,
@@ -637,7 +637,8 @@ class _EnrolmentFormViewState extends State<EnrolmentFormView> {
       'headquartersAddress': _unionAddressCtrl.text.trim().isEmpty
           ? null
           : _unionAddressCtrl.text.trim(),
-      'communeId': user.communeId,
+      if ((_unionSelectedCommune == null || user.isCommuneRestricted) && user.communeId != null)
+        'communeId': user.communeId,
       'commune': _unionSelectedCommune ?? user.assignedCommuneName,
       'status': 'ACTIF',
       'registeredByUserId': user.id,

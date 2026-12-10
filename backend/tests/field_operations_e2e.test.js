@@ -108,19 +108,23 @@ describe('AOTUC Field Operations — Consolidated End-to-End Test Suite', () => 
   // 1. AGENT MANAGEMENT & TERRITORIAL SCOPING
   // =========================================================================
   describe('1. Agent Management & Territorial Scoping', () => {
-    it('Chef de Service CANNOT create an agent in another commune', async () => {
+    it('Chef de Service can create an AGENT_TERRAIN in another commune (intercommunal access)', async () => {
       const res = await request(app)
         .post('/api/v1/field/agents')
         .set('Authorization', `Bearer ${chefKaloumToken}`)
         .send({
-          firstName: 'Illegal',
+          firstName: 'Intercommunal',
           lastName: 'CrossCommune',
-          phoneNumber: '+224629990111',
-          communeId: matotoCommune.id, // Kaloum chef trying to create in Matoto!
+          phoneNumber: `+224629${Math.floor(100000 + Math.random() * 900000)}`,
+          communeId: matotoCommune.id,
         });
 
-      expect(res.status).toBe(403);
-      expect(res.body.success).toBe(false);
+      expect(res.status).toBe(201);
+      expect(res.body.success).toBe(true);
+      const created = res.body.data || res.body.agent;
+      expect(created.communeId).toBe(matotoCommune.id);
+      await prisma.userRole.deleteMany({ where: { userId: created.id } });
+      await prisma.user.deleteMany({ where: { id: created.id } });
     });
 
     it('Chef de Service CANNOT create a SUPER_ADMIN or DIRECTOR account', async () => {

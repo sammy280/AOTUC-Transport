@@ -29,9 +29,9 @@ export const AgentsManagementTab: React.FC<AgentsManagementTabProps> = ({ curren
   const [isLoading, setIsLoading] = useState<boolean>(true);
   const [error, setError] = useState<string | null>(null);
 
-  // Filters
+  // Filters — Chef de Service now sees agents across all communes with working commune filter
   const isChef = currentUser.role === 'CHEF_SERVICE';
-  const [communeFilter, setCommuneFilter] = useState<string>(currentUser.communeId || 'ALL');
+  const [communeFilter, setCommuneFilter] = useState<string>('ALL');
   const [statusFilter, setStatusFilter] = useState<string>('ALL');
   const [searchTerm, setSearchTerm] = useState<string>('');
 
@@ -85,7 +85,7 @@ export const AgentsManagementTab: React.FC<AgentsManagementTabProps> = ({ curren
     try {
       const token = getStoredAuthToken();
       const params = new URLSearchParams();
-      if (communeFilter !== 'ALL' && !isChef) params.append('communeId', communeFilter);
+      if (communeFilter !== 'ALL') params.append('communeId', communeFilter);
       if (statusFilter !== 'ALL') params.append('status', statusFilter);
       if (searchTerm) params.append('search', searchTerm);
 
@@ -131,7 +131,7 @@ export const AgentsManagementTab: React.FC<AgentsManagementTabProps> = ({ curren
       if (createForm.employeeNumber) payload.employeeNumber = createForm.employeeNumber.trim();
       if (createForm.address) payload.address = createForm.address.trim();
       if (createForm.password) payload.password = createForm.password.trim();
-      if (!isChef && createForm.communeId) payload.communeId = createForm.communeId;
+      if (createForm.communeId) payload.communeId = createForm.communeId;
 
       const res = await fetch(buildApiUrl('/api/v1/field/agents'), {
         method: 'POST',
@@ -313,20 +313,18 @@ export const AgentsManagementTab: React.FC<AgentsManagementTabProps> = ({ curren
               />
             </div>
 
-            {!isChef && (
-              <select
-                value={communeFilter}
-                onChange={(e) => setCommuneFilter(e.target.value)}
-                className="text-xs bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg px-2.5 py-2 text-slate-700 dark:text-slate-300 focus:outline-none focus:ring-1 focus:ring-emerald-500"
-              >
-                <option value="ALL">Toutes les Communes</option>
-                {OFFICIAL_COMMUNES.map((c) => (
-                  <option key={c.code} value={c.name}>
-                    {c.name}
-                  </option>
-                ))}
-              </select>
-            )}
+            <select
+              value={communeFilter}
+              onChange={(e) => setCommuneFilter(e.target.value)}
+              className="text-xs bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg px-2.5 py-2 text-slate-700 dark:text-slate-300 focus:outline-none focus:ring-1 focus:ring-emerald-500"
+            >
+              <option value="ALL">Toutes les Communes</option>
+              {OFFICIAL_COMMUNES.map((c) => (
+                <option key={c.code} value={c.name}>
+                  {c.name}
+                </option>
+              ))}
+            </select>
 
             <select
               value={statusFilter}
@@ -597,26 +595,24 @@ export const AgentsManagementTab: React.FC<AgentsManagementTabProps> = ({ curren
                 </div>
               </div>
 
-              {!isChef && (
-                <div>
-                  <label className="block text-[11px] font-semibold text-slate-600 dark:text-slate-300 mb-1">
-                    Commune d Affectation *
-                  </label>
-                  <select
-                    required
-                    value={createForm.communeId}
-                    onChange={(e) => setCreateForm({ ...createForm, communeId: e.target.value })}
-                    className="w-full px-3 py-2 text-xs bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg text-slate-900 dark:text-slate-100"
-                  >
-                    <option value="">Sélectionnez la commune</option>
-                    {OFFICIAL_COMMUNES.map((c) => (
-                      <option key={c.code} value={c.name}>
-                        {c.name} ({c.code})
-                      </option>
-                    ))}
-                  </select>
-                </div>
-              )}
+              <div>
+                <label className="block text-[11px] font-semibold text-slate-600 dark:text-slate-300 mb-1">
+                  Commune d Affectation *
+                </label>
+                <select
+                  required
+                  value={createForm.communeId}
+                  onChange={(e) => setCreateForm({ ...createForm, communeId: e.target.value })}
+                  className="w-full px-3 py-2 text-xs bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg text-slate-900 dark:text-slate-100"
+                >
+                  <option value="">Sélectionnez la commune</option>
+                  {OFFICIAL_COMMUNES.map((c) => (
+                    <option key={c.code} value={c.name}>
+                      {c.name} ({c.code})
+                    </option>
+                  ))}
+                </select>
+              </div>
 
               <div>
                 <label className="block text-[11px] font-semibold text-slate-600 dark:text-slate-300 mb-1">

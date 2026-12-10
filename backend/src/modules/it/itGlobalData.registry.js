@@ -45,6 +45,7 @@ export const DOMAIN_LABELS = {
   FIELD_OPERATIONS: 'Missions Terrain, Inspections & Rapports',
   TICKETING_FINANCE: 'Billetterie, Lots, Ventes & Grand Livre',
   AUDIT_SYSTEM: 'Journaux d Audit & Maintenance Système',
+  MESSAGING: 'Messagerie Interne Opérateurs ↔ Responsables',
 };
 
 const field = (name, label, type = 'string', opts = {}) => ({
@@ -1188,6 +1189,81 @@ export const IT_GLOBAL_MODULES = {
       subtitle: r.reason || r.message?.slice(0, 70) || '-',
       code: r.id,
       status: r.isEnabled ? 'ENABLED' : 'DISABLED',
+    }),
+  },
+
+  // ===========================================================================
+  // 9. MESSAGERIE INTERNE AOTUC
+  // ===========================================================================
+  conversation: {
+    moduleKey: 'conversation',
+    domain: 'MESSAGING',
+    labelFr: 'Conversations Messagerie',
+    tableName: 'conversations',
+    delegate: 'conversation',
+    searchFields: ['id', 'subject', 'lastMessagePreview', 'operatorUserId', 'responsibleUserId'],
+    include: {
+      operatorUser: { select: { id: true, firstName: true, lastName: true, email: true } },
+      responsibleUser: { select: { id: true, firstName: true, lastName: true, email: true } },
+      commune: true,
+      _count: { select: { messages: true, attachments: true } },
+    },
+    orderBy: { lastMessageAt: 'desc' },
+    supportsDetach: false,
+    dependencyNotes: 'Gère ChatMessage[] et ChatAttachment[] associés.',
+    editableFields: [
+      field('subject', 'Sujet', 'string', { nullable: true }),
+      field('status', 'Statut conversation', 'enum', { enumValues: ['OPEN', 'RESOLVED', 'CLOSED'] }),
+      field('responsibleUserId', 'ID Responsable AOTUC', 'string', { minLength: 1 }),
+      field('communeId', 'ID Commune', 'string', { nullable: true }),
+    ],
+    formatSummary: (r) => ({
+      title: r.subject || 'Conversation AOTUC',
+      subtitle: `${r.operatorUser ? `${r.operatorUser.firstName} ${r.operatorUser.lastName}` : r.operatorUserId} ↔ ${r.responsibleUser ? `${r.responsibleUser.firstName} ${r.responsibleUser.lastName}` : r.responsibleUserId}`,
+      code: r.status,
+      status: `${r._count?.messages ?? 0} msg(s)`,
+    }),
+  },
+
+  chatMessage: {
+    moduleKey: 'chatMessage',
+    domain: 'MESSAGING',
+    labelFr: 'Messages Chat',
+    tableName: 'chat_messages',
+    delegate: 'chatMessage',
+    searchFields: ['id', 'conversationId', 'senderName', 'senderRole', 'body'],
+    include: {
+      conversation: { select: { id: true, subject: true } },
+      _count: { select: { attachments: true } },
+    },
+    orderBy: { createdAt: 'desc' },
+    supportsDetach: false,
+    dependencyNotes: 'Gère ChatAttachment[] du message.',
+    editableFields: [field('body', 'Contenu message', 'string', { nullable: true })],
+    formatSummary: (r) => ({
+      title: `${r.senderName} (${r.senderRole})`,
+      subtitle: r.body?.slice(0, 80) || '[Pièce jointe]',
+      code: r.senderRole,
+      status: `${r._count?.attachments ?? 0} PJ`,
+    }),
+  },
+
+  chatAttachment: {
+    moduleKey: 'chatAttachment',
+    domain: 'MESSAGING',
+    labelFr: 'Pièces Jointes Messagerie',
+    tableName: 'chat_attachments',
+    delegate: 'chatAttachment',
+    searchFields: ['id', 'originalName', 'mimeType', 'conversationId', 'messageId'],
+    orderBy: { createdAt: 'desc' },
+    supportsDetach: false,
+    dependencyNotes: 'Supprime également le fichier cache local s il existe.',
+    editableFields: [field('originalName', 'Nom original', 'string', { minLength: 1 })],
+    formatSummary: (r) => ({
+      title: r.originalName,
+      subtitle: `${r.mimeType} • ${r.fileSizeBytes} o`,
+      code: r.mimeType,
+      status: 'ATTACHED',
     }),
   },
 };

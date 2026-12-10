@@ -46,8 +46,7 @@ export class MissionReportsService {
     const skip = (Number(page) - 1) * Number(limit);
     const where = {};
 
-    const isAgent = user.roles?.includes('AGENT_TERRAIN') && !user.roles?.includes('CHEF_SERVICE') && !user.roles?.includes('SUPER_ADMIN') && !user.roles?.includes('DIRECTOR');
-    const isChef = user.roles?.includes('CHEF_SERVICE') && !user.roles?.includes('SUPER_ADMIN') && !user.roles?.includes('DIRECTOR');
+    const isAgent = user.roles?.includes('AGENT_TERRAIN') && !user.roles?.includes('CHEF_SERVICE') && !user.roles?.includes('SUPER_ADMIN') && !user.roles?.includes('DIRECTOR') && !user.roles?.includes('IT');
 
     if (isAgent) {
       where.OR = [
@@ -61,9 +60,8 @@ export class MissionReportsService {
           },
         },
       ];
-    } else if (isChef) {
-      where.assignment = { communeId: user.communeId };
-    } else if (communeId) {
+    }
+    if (communeId && String(communeId).toUpperCase() !== 'ALL') {
       where.assignment = { communeId };
     }
 
@@ -205,8 +203,7 @@ export class MissionReportsService {
       throw new AppError('Rapport de mission introuvable.', 404, 'REPORT_NOT_FOUND');
     }
 
-    const isAgent = user.roles?.includes('AGENT_TERRAIN') && !user.roles?.includes('CHEF_SERVICE') && !user.roles?.includes('SUPER_ADMIN') && !user.roles?.includes('DIRECTOR');
-    const isChef = user.roles?.includes('CHEF_SERVICE') && !user.roles?.includes('SUPER_ADMIN') && !user.roles?.includes('DIRECTOR');
+    const isAgent = user.roles?.includes('AGENT_TERRAIN') && !user.roles?.includes('CHEF_SERVICE') && !user.roles?.includes('SUPER_ADMIN') && !user.roles?.includes('DIRECTOR') && !user.roles?.includes('IT');
 
     if (isAgent) {
       const isAssigned = report.leadAuthorId === user.id ||
@@ -214,10 +211,6 @@ export class MissionReportsService {
         report.assignment.assignedAgents?.some((a) => a.agentUserId === user.id);
       if (!isAssigned) {
         throw new AppError('Accès refusé : vous n êtes pas autorisé à consulter ce rapport.', 403, 'FORBIDDEN');
-      }
-    } else if (isChef) {
-      if (report.assignment.communeId !== user.communeId) {
-        throw new AppError('Accès interdit : ce rapport appartient à une autre commune.', 403, 'FORBIDDEN_COMMUNE_MISMATCH');
       }
     }
 
@@ -286,8 +279,7 @@ export class MissionReportsService {
       return null;
     }
 
-    const isAgent = user.roles?.includes('AGENT_TERRAIN') && !user.roles?.includes('CHEF_SERVICE') && !user.roles?.includes('SUPER_ADMIN') && !user.roles?.includes('DIRECTOR');
-    const isChef = user.roles?.includes('CHEF_SERVICE') && !user.roles?.includes('SUPER_ADMIN') && !user.roles?.includes('DIRECTOR');
+    const isAgent = user.roles?.includes('AGENT_TERRAIN') && !user.roles?.includes('CHEF_SERVICE') && !user.roles?.includes('SUPER_ADMIN') && !user.roles?.includes('DIRECTOR') && !user.roles?.includes('IT');
 
     if (isAgent) {
       const isAssigned = report.leadAuthorId === user.id ||
@@ -295,10 +287,6 @@ export class MissionReportsService {
         report.assignment.assignedAgents?.some((a) => a.agentUserId === user.id);
       if (!isAssigned) {
         throw new AppError('Accès refusé : vous n êtes pas autorisé à consulter ce rapport.', 403, 'FORBIDDEN');
-      }
-    } else if (isChef) {
-      if (report.assignment.communeId !== user.communeId) {
-        throw new AppError('Accès interdit : ce rapport appartient à une autre commune.', 403, 'FORBIDDEN_COMMUNE_MISMATCH');
       }
     }
 
@@ -767,7 +755,8 @@ export class MissionReportsService {
       user.roles?.includes('AGENT_TERRAIN') &&
       !user.roles?.includes('CHEF_SERVICE') &&
       !user.roles?.includes('SUPER_ADMIN') &&
-      !user.roles?.includes('DIRECTOR');
+      !user.roles?.includes('DIRECTOR') &&
+      !user.roles?.includes('IT');
     if (isAgent) {
       const isAssigned =
         report.leadAuthorId === user.id ||
@@ -775,10 +764,6 @@ export class MissionReportsService {
         report.assignment.assignedAgents?.some((a) => a.agentUserId === user.id);
       if (!isAssigned) {
         throw new AppError('Accès refusé : vous devez être membre de la mission pour ajouter des photos.', 403, 'FORBIDDEN');
-      }
-    } else if (user.roles?.includes('CHEF_SERVICE') && !user.roles?.includes('SUPER_ADMIN') && !user.roles?.includes('DIRECTOR')) {
-      if (!user.communeId || report.assignment.communeId !== user.communeId) {
-        throw new AppError('Accès interdit : ce rapport appartient à une autre commune.', 403, 'FORBIDDEN_COMMUNE_MISMATCH');
       }
     }
 
@@ -858,12 +843,6 @@ export class MissionReportsService {
 
     if (!report) {
       throw new AppError('Rapport de mission introuvable.', 404, 'REPORT_NOT_FOUND');
-    }
-
-    if (isChef && !isSuperOrDirector) {
-      if (report.assignment.communeId !== user.communeId) {
-        throw new AppError('Accès refusé : ce rapport appartient à une autre commune.', 403, 'FORBIDDEN_COMMUNE_MISMATCH');
-      }
     }
 
     if (report.status === 'DRAFT') {

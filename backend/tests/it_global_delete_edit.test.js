@@ -164,7 +164,7 @@ describe('AOTUC — Global IT Delete & Edit Authority Across ALL Modules + Indep
 
     expect(modRes.statusCode).toBe(200);
     const { modules, protectedTargets } = modRes.body.data;
-    expect(modules.length).toBe(39);
+    expect(modules.length).toBe(42);
     expect(protectedTargets).toContain('it_security_traces');
     expect(protectedTargets).toContain('_prisma_migrations');
 
@@ -177,6 +177,7 @@ describe('AOTUC — Global IT Delete & Edit Authority Across ALL Modules + Indep
       'fieldTeam', 'fieldAssignment', 'fieldAssignmentAgent', 'fieldReceipt', 'fieldInspection', 'inspectionDocument', 'missionReport', 'missionReportVersion',
       'ticketTariff', 'ticketBatch', 'ticketSale', 'financialAccount', 'financialLedgerEntry',
       'auditLog', 'systemMaintenanceState',
+      'conversation', 'chatMessage', 'chatAttachment',
     ];
 
     const keys = modules.map((m) => m.moduleKey);

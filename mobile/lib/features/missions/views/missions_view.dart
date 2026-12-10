@@ -25,6 +25,7 @@ class _MissionsViewState extends State<MissionsView> {
   bool _isLoading = true;
   List<Map<String, dynamic>> _missions = [];
   String _statusFilter = 'ALL'; // ALL | ACTIVE | COMPLETED
+  String _communeFilter = 'ALL';
   String? _errorBanner;
 
   @override
@@ -60,20 +61,31 @@ class _MissionsViewState extends State<MissionsView> {
     }
   }
 
+  List<String> get _availableCommunes {
+    final names = <String>{};
+    for (final m in _missions) {
+      final c = (m['commune'] is Map) ? (m['commune']['name'] ?? '').toString().trim() : '';
+      if (c.isNotEmpty) names.add(c);
+    }
+    final sorted = names.toList()..sort();
+    return sorted;
+  }
+
   List<Map<String, dynamic>> get _filteredMissions {
-    if (_statusFilter == 'ALL') return _missions;
-    if (_statusFilter == 'ACTIVE') {
-      return _missions.where((m) {
-        final st = (m['status'] ?? '').toString().toUpperCase();
+    return _missions.where((m) {
+      if (_communeFilter != 'ALL') {
+        final c = (m['commune'] is Map) ? (m['commune']['name'] ?? '').toString().trim() : '';
+        if (c.toLowerCase() != _communeFilter.toLowerCase()) return false;
+      }
+      if (_statusFilter == 'ALL') return true;
+      final st = (m['status'] ?? '').toString().toUpperCase();
+      if (_statusFilter == 'ACTIVE') {
         return st == 'ASSIGNED' ||
             st == 'IN_PROGRESS' ||
             st == 'PLANNED' ||
             st == 'AWAITING_REPORT' ||
             st == 'CHANGES_REQUESTED';
-      }).toList();
-    }
-    return _missions.where((m) {
-      final st = (m['status'] ?? '').toString().toUpperCase();
+      }
       return st == 'COMPLETED' || st == 'APPROVED' || st == 'SUBMITTED';
     }).toList();
   }
@@ -148,6 +160,18 @@ class _MissionsViewState extends State<MissionsView> {
                 selected: _statusFilter == 'COMPLETED',
                 onSelected: (_) => setState(() => _statusFilter = 'COMPLETED'),
               ),
+              if (_availableCommunes.isNotEmpty)
+                DropdownButton<String>(
+                  key: const Key('missions_commune_filter'),
+                  value: _availableCommunes.contains(_communeFilter) ? _communeFilter : 'ALL',
+                  underline: const SizedBox.shrink(),
+                  style: const TextStyle(fontSize: 11, color: Colors.black87, fontWeight: FontWeight.w600),
+                  items: [
+                    const DropdownMenuItem(value: 'ALL', child: Text('Toutes communes')),
+                    ..._availableCommunes.map((c) => DropdownMenuItem(value: c, child: Text(c))),
+                  ],
+                  onChanged: (v) => setState(() => _communeFilter = v ?? 'ALL'),
+                ),
             ],
           ),
           const SizedBox(height: 10),

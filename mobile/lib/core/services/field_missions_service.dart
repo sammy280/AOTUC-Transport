@@ -105,7 +105,7 @@ class FieldMissionsService {
     }
     final allRows = await OfflineDatabase.instance.getAllFieldAssignments();
     return allRows
-        .where((r) => user.roles.contains('DIRECTOR') || user.roles.contains('SUPER_ADMIN') || r['assigned_user_id'] == user.id)
+        .where((r) => user.roles.contains('DIRECTOR') || user.roles.contains('SUPER_ADMIN') || user.roles.contains('CHEF_SERVICE') || user.roles.contains('IT') || r['assigned_user_id'] == user.id)
         .map(_normalizeOfflineRow)
         .toList();
   }

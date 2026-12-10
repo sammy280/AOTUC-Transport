@@ -212,21 +212,22 @@ describe('Phase 6 — Field Operations, Assignments, Progress Tracking & Proof o
     createdAssignmentId = res.body.data.id;
   });
 
-  test('Scenario 2: Chef de Service Matoto CANNOT create an assignment in Kaloum (Territorial Scope Enforced)', async () => {
+  test('Scenario 2: Chef de Service Matoto CAN create an assignment in Kaloum (Intercommunal Access)', async () => {
     const res = await request(app)
       .post('/api/v1/field-operations/assignments')
       .set('Authorization', `Bearer ${chefMatotoToken}`)
       .send({
-        title: `Mission Illégale Kaloum ${testSuffix}`,
-        communeId: kaloumCommune.id, // Kaloum != Matoto
+        title: `Mission Intercommunale Kaloum ${testSuffix}`,
+        communeId: kaloumCommune.id,
         locationName: 'Madina Marché',
         startDate: new Date().toISOString(),
         targetPeople: 10,
         targetVehicles: 5,
       });
 
-    expect(res.status).toBe(403);
-    expect(res.body.code).toBe('TERRITORY_RESTRICTION');
+    expect(res.status).toBe(201);
+    expect(res.body.data.commune.id).toBe(kaloumCommune.id);
+    await prisma.fieldAssignment.deleteMany({ where: { id: res.body.data.id } });
   });
 
   test('Scenario 3: Chef de Service Matoto CAN create an assignment within Matoto', async () => {
@@ -285,15 +286,22 @@ describe('Phase 6 — Field Operations, Assignments, Progress Tracking & Proof o
     }
   });
 
-  test('Scenario 6: Chef de Service Matoto only sees Matoto assignments', async () => {
-    const res = await request(app)
-      .get('/api/v1/field-operations/assignments')
-      .set('Authorization', `Bearer ${chefMatotoToken}`);
+  test('Scenario 6: Chef de Service Matoto accesses intercommunal assignments and can filter strictly by Matoto', async () => {
+    const [resAll, resFiltered] = await Promise.all([
+      request(app)
+        .get('/api/v1/field-operations/assignments')
+        .set('Authorization', `Bearer ${chefMatotoToken}`),
+      request(app)
+        .get(`/api/v1/field-operations/assignments?communeId=${matotoCommune.id}`)
+        .set('Authorization', `Bearer ${chefMatotoToken}`),
+    ]);
 
-    expect(res.status).toBe(200);
-    expect(res.body.success).toBe(true);
+    expect(resAll.status).toBe(200);
+    expect(resAll.body.success).toBe(true);
+    expect(resAll.body.assignments.some((a) => a.communeId === kaloumCommune.id)).toBe(true);
 
-    for (const a of res.body.assignments) {
+    expect(resFiltered.status).toBe(200);
+    for (const a of resFiltered.body.assignments) {
       expect(a.communeId).toBe(matotoCommune.id);
     }
   });
@@ -535,20 +543,22 @@ describe('Phase 6 — Field Operations, Assignments, Progress Tracking & Proof o
     }
   });
 
-  test('Scenario 18: Chef de Service Matoto CANNOT assign an agent from Kaloum (403 AGENT_COMMUNE_MISMATCH)', async () => {
+  test('Scenario 18: Chef de Service Matoto CAN assign an agent from Kaloum to a Matoto mission (Intercommunal)', async () => {
     const res = await request(app)
       .post('/api/v1/field-operations/assignments')
       .set('Authorization', `Bearer ${chefMatotoToken}`)
       .send({
-        title: `Mission Commune Mismatch ${testSuffix}`,
+        title: `Mission Intercommunale ${testSuffix}`,
         communeId: matotoCommune.id,
         locationName: 'Rond-point Matoto',
         assignedUserId: agentKaloumUser.id,
         startDate: new Date().toISOString(),
       });
 
-    expect(res.status).toBe(403);
-    expect(res.body.code).toBe('AGENT_COMMUNE_MISMATCH');
+    expect(res.status).toBe(201);
+    expect(res.body.data.assignedUserId).toBe(agentKaloumUser.id);
+    await prisma.fieldAssignmentAgent.deleteMany({ where: { assignmentId: res.body.data.id } });
+    await prisma.fieldAssignment.deleteMany({ where: { id: res.body.data.id } });
   });
 
   test('Scenario 19: Dedicated field agents list returns only active AGENT_TERRAIN accounts', async () => {
@@ -570,16 +580,21 @@ describe('Phase 6 — Field Operations, Assignments, Progress Tracking & Proof o
     }
   });
 
-  test('Scenario 20: Chef de Service only sees field agents from their own commune in agent list', async () => {
-    const res = await request(app)
+  test('Scenario 20: Chef de Service sees intercommunal field agents and can filter by communeId', async () => {
+    const resAll = await request(app)
       .get('/api/v1/field/agents?role=AGENT_TERRAIN&status=ACTIVE')
       .set('Authorization', `Bearer ${chefMatotoToken}`);
 
-    expect(res.status).toBe(200);
-    expect(res.body.success).toBe(true);
-    expect(Array.isArray(res.body.data)).toBe(true);
+    expect(resAll.status).toBe(200);
+    expect(resAll.body.success).toBe(true);
+    expect(Array.isArray(resAll.body.data)).toBe(true);
 
-    for (const agent of res.body.data) {
+    const resFiltered = await request(app)
+      .get(`/api/v1/field/agents?role=AGENT_TERRAIN&status=ACTIVE&communeId=${matotoCommune.id}`)
+      .set('Authorization', `Bearer ${chefMatotoToken}`);
+
+    expect(resFiltered.status).toBe(200);
+    for (const agent of resFiltered.body.data) {
       expect(agent.communeId).toBe(matotoCommune.id);
     }
   });

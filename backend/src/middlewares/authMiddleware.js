@@ -369,8 +369,8 @@ export function requireRoles(...allowedRoles) {
 
 /**
  * Enforces Organizational Territorial Scope (Commune)
- * - DIRECTOR has national scope for operational dossiers.
- * - CHEF_SERVICE and AGENT_TERRAIN are strictly restricted to their assigned communeId.
+ * - DIRECTOR, SUPER_ADMIN, IT, CHEF_SERVICE, and AGENT_TERRAIN have intercommunal scope across all communes.
+ * - Other scoped roles (e.g. SYNDICAT/DISTRIBUTEUR when bound to a communeId) remain restricted.
  * @param {string} sourceLocation 'params', 'query', or 'body'
  * @param {string} fieldName Name of the field containing communeId
  */
@@ -380,11 +380,13 @@ export function requireCommuneScope(sourceLocation = 'params', fieldName = 'comm
       return next(new AppError('Authentification requise.', 401, 'UNAUTHORIZED'));
     }
 
-    // Director, Super Admin, and IT have national/global scope across all communes
+    // Intercommunal operational & administrative roles access all communes cleanly
     if (
       req.user.roles.includes('DIRECTOR') ||
       req.user.roles.includes('SUPER_ADMIN') ||
-      req.user.roles.includes('IT')
+      req.user.roles.includes('IT') ||
+      req.user.roles.includes('CHEF_SERVICE') ||
+      req.user.roles.includes('AGENT_TERRAIN')
     ) {
       return next();
     }

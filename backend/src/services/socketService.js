@@ -1,9 +1,15 @@
+import { EventEmitter } from 'events';
 import { Server } from 'socket.io';
 import jwt from 'jsonwebtoken';
 import config from '../config/index.js';
 import logger from '../utils/logger.js';
+import prisma from '../utils/prisma.js';
 
 let ioInstance = null;
+const chatEventBus = new EventEmitter();
+chatEventBus.setMaxListeners(500);
+
+const MANAGER_ROLES = ['DIRECTOR', 'SUPER_ADMIN', 'IT'];
 
 export class SocketService {
   /**
@@ -21,7 +27,9 @@ export class SocketService {
 
     // JWT Authentication Middleware for WebSockets
     ioInstance.use((socket, next) => {
-      const token = socket.handshake.auth?.token || socket.handshake.headers?.authorization?.split(' ')[1];
+      const token =
+        socket.handshake.auth?.token ||
+        socket.handshake.headers?.authorization?.split(' ')[1];
 
       if (!token) {
         return next(new Error('Authentification WebSocket requise. Jeton absent.'));
@@ -35,7 +43,7 @@ export class SocketService {
           communeId: decoded.communeId || null,
         };
         next();
-      } catch (err) {
+      } catch {
         return next(new Error('Jeton WebSocket invalide.'));
       }
     });
@@ -43,6 +51,9 @@ export class SocketService {
     ioInstance.on('connection', (socket) => {
       const user = socket.user;
       logger.info('WebSocket client connected', { userId: user.id, roles: user.roles });
+
+      // Always join user's own private room so targeted notifications & chat events arrive
+      socket.join(`user:${user.id}`);
 
       // Join rooms by role
       user.roles.forEach((role) => {
@@ -54,19 +65,26 @@ export class SocketService {
         socket.join(`commune:${user.communeId}`);
       }
 
-      // Handle internal chat messaging
-      socket.on('chat:send_message', (data) => {
-        const chatPayload = {
-          senderId: user.id,
-          message: data.message,
-          timestamp: new Date().toISOString(),
-          targetRoom: data.targetRoom || 'all',
-        };
-
-        if (data.targetRoom) {
-          ioInstance.to(data.targetRoom).emit('chat:new_message', chatPayload);
-        } else {
-          ioInstance.emit('chat:new_message', chatPayload);
+      // Authorized conversation room join (strict participant or manager check)
+      socket.on('chat:join_conversation', async (data) => {
+        try {
+          const conversationId = typeof data === 'string' ? data : data?.conversationId;
+          if (!conversationId) return;
+          const conv = await prisma.conversation.findUnique({
+            where: { id: conversationId },
+            select: { id: true, operatorUserId: true, responsibleUserId: true },
+          });
+          if (!conv) return;
+          const isManager = user.roles.some((r) => MANAGER_ROLES.includes(r));
+          if (
+            conv.operatorUserId === user.id ||
+            conv.responsibleUserId === user.id ||
+            isManager
+          ) {
+            socket.join(`conversation:${conv.id}`);
+          }
+        } catch (err) {
+          logger.warn('Socket chat:join_conversation failed', { error: err.message });
         }
       });
 
@@ -79,7 +97,7 @@ export class SocketService {
   }
 
   /**
-   * Emits an event to a specific room or to all connected clients.
+   * Emits an event to a specific Socket.IO room or to all connected clients.
    */
   static emitNotification(room, event, data) {
     if (!ioInstance) return;
@@ -88,6 +106,27 @@ export class SocketService {
     } else {
       ioInstance.emit(event, data);
     }
+  }
+
+  /**
+   * Emits a private chat real-time event to specific user IDs (via both Socket.IO & SSE listeners).
+   */
+  static emitChatUserEvent(userIds = [], event, payload) {
+    const uniqueIds = [...new Set(userIds.filter(Boolean).map(String))];
+    for (const uid of uniqueIds) {
+      if (ioInstance) {
+        ioInstance.to(`user:${uid}`).emit(event, payload);
+      }
+      chatEventBus.emit(`user:${uid}`, { event, payload, timestamp: new Date().toISOString() });
+    }
+  }
+
+  static subscribeChatUserEvents(userId, listener) {
+    const channel = `user:${userId}`;
+    chatEventBus.on(channel, listener);
+    return () => {
+      chatEventBus.off(channel, listener);
+    };
   }
 
   static getIO() {

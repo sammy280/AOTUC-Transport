@@ -33,14 +33,13 @@ interface InspectionsTabProps {
   assignments: FieldAssignmentItem[];
 }
 
-export const InspectionsTab: React.FC<InspectionsTabProps> = ({ currentUser, assignments }) => {
+export const InspectionsTab: React.FC<InspectionsTabProps> = ({ currentUser: _currentUser, assignments }) => {
   const [inspections, setInspections] = useState<FieldInspectionItem[]>([]);
   const [isLoading, setIsLoading] = useState<boolean>(true);
   const [error, setError] = useState<string | null>(null);
 
-  // Filters
-  const isChef = currentUser.role === 'CHEF_SERVICE';
-  const [communeFilter, setCommuneFilter] = useState<string>(currentUser.communeId || 'ALL');
+  // Filters — intercommunal access with active commune filter
+  const [communeFilter, setCommuneFilter] = useState<string>('ALL');
   const [outcomeFilter, setOutcomeFilter] = useState<string>('ALL');
   const [missionFilter, setMissionFilter] = useState<string>('ALL');
   const [searchTerm, setSearchTerm] = useState<string>('');
@@ -80,7 +79,7 @@ export const InspectionsTab: React.FC<InspectionsTabProps> = ({ currentUser, ass
     try {
       const token = getStoredAuthToken();
       const params = new URLSearchParams();
-      if (communeFilter !== 'ALL' && !isChef) params.append('communeId', communeFilter);
+      if (communeFilter !== 'ALL') params.append('communeId', communeFilter);
       if (outcomeFilter !== 'ALL') params.append('outcome', outcomeFilter);
       if (missionFilter !== 'ALL') params.append('missionId', missionFilter);
       if (searchTerm) params.append('search', searchTerm);
@@ -105,7 +104,7 @@ export const InspectionsTab: React.FC<InspectionsTabProps> = ({ currentUser, ass
     } finally {
       setIsLoading(false);
     }
-  }, [communeFilter, outcomeFilter, missionFilter, searchTerm, isChef]);
+  }, [communeFilter, outcomeFilter, missionFilter, searchTerm]);
 
   useEffect(() => {
     fetchInspections();
@@ -323,20 +322,18 @@ export const InspectionsTab: React.FC<InspectionsTabProps> = ({ currentUser, ass
               <option value="NOT_ASSESSED">Non Évalué</option>
             </select>
 
-            {!isChef && (
-              <select
-                value={communeFilter}
-                onChange={(e) => setCommuneFilter(e.target.value)}
-                className="text-xs bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg px-2.5 py-2 text-slate-700 dark:text-slate-300 focus:outline-none focus:ring-1 focus:ring-emerald-500"
-              >
-                <option value="ALL">Toutes les Communes</option>
-                {OFFICIAL_COMMUNES.map((c) => (
-                  <option key={c.code} value={c.name}>
-                    {c.name}
-                  </option>
-                ))}
-              </select>
-            )}
+            <select
+              value={communeFilter}
+              onChange={(e) => setCommuneFilter(e.target.value)}
+              className="text-xs bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg px-2.5 py-2 text-slate-700 dark:text-slate-300 focus:outline-none focus:ring-1 focus:ring-emerald-500"
+            >
+              <option value="ALL">Toutes les Communes</option>
+              {OFFICIAL_COMMUNES.map((c) => (
+                <option key={c.code} value={c.name}>
+                  {c.name}
+                </option>
+              ))}
+            </select>
 
             <button
               onClick={fetchInspections}

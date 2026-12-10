@@ -36,6 +36,7 @@ model Commune {
   fieldTeams         FieldTeam[]
   fieldReceipts      FieldReceipt[]
   fieldInspections   FieldInspection[]     @relation("CommuneFieldInspections")
+  conversations      Conversation[]
 
   @@map("communes")
 }
@@ -131,6 +132,10 @@ model User {
   reviewedMissionReports      MissionReport[]        @relation("ReviewedMissionReports")
   submittedReportVersions     MissionReportVersion[] @relation("SubmittedReportVersions")
   reviewedReportVersions      MissionReportVersion[] @relation("ReviewedReportVersions")
+  operatorConversations       Conversation[]         @relation("OperatorConversations")
+  responsibleConversations    Conversation[]         @relation("ResponsibleConversations")
+  sentChatMessages            ChatMessage[]          @relation("SentChatMessages")
+  uploadedChatAttachments     ChatAttachment[]       @relation("UploadedChatAttachments")
 
 
   @@index([phoneNumber])
@@ -1397,4 +1402,87 @@ model ItSecurityTrace {
   @@index([targetRecordId])
   @@index([createdAt])
   @@map("it_security_traces")
+}
+
+// ============================================================================
+// 12. INTERNAL MESSAGING (Operators <-> AOTUC Responsibles)
+// ============================================================================
+
+enum ConversationStatus {
+  OPEN
+  RESOLVED
+  CLOSED
+}
+
+model Conversation {
+  id                 String             @id @default(uuid())
+  subject            String?
+  status             ConversationStatus @default(OPEN)
+  operatorUserId     String             @map("operator_user_id")
+  responsibleUserId  String             @map("responsible_user_id")
+  communeId          String?            @map("commune_id")
+  lastMessageAt      DateTime           @default(now()) @map("last_message_at")
+  lastMessagePreview String?            @map("last_message_preview")
+  closedAt           DateTime?          @map("closed_at")
+  closedByUserId     String?            @map("closed_by_user_id")
+  createdAt          DateTime           @default(now()) @map("created_at")
+  updatedAt          DateTime           @updatedAt @map("updated_at")
+
+  operatorUser    User             @relation("OperatorConversations", fields: [operatorUserId], references: [id], onDelete: Restrict)
+  responsibleUser User             @relation("ResponsibleConversations", fields: [responsibleUserId], references: [id], onDelete: Restrict)
+  commune         Commune?         @relation(fields: [communeId], references: [id], onDelete: SetNull)
+  messages        ChatMessage[]
+  attachments     ChatAttachment[]
+
+  @@index([operatorUserId])
+  @@index([responsibleUserId])
+  @@index([communeId])
+  @@index([status])
+  @@index([lastMessageAt])
+  @@map("conversations")
+}
+
+model ChatMessage {
+  id                  String    @id @default(uuid())
+  conversationId      String    @map("conversation_id")
+  senderId            String    @map("sender_id")
+  senderName          String    @map("sender_name")
+  senderRole          String    @map("sender_role")
+  body                String?
+  isSystemMessage     Boolean   @default(false) @map("is_system_message")
+  readByOperatorAt    DateTime? @map("read_by_operator_at")
+  readByResponsibleAt DateTime? @map("read_by_responsible_at")
+  createdAt           DateTime  @default(now()) @map("created_at")
+
+  conversation Conversation     @relation(fields: [conversationId], references: [id], onDelete: Cascade)
+  sender       User             @relation("SentChatMessages", fields: [senderId], references: [id], onDelete: Restrict)
+  attachments  ChatAttachment[]
+
+  @@index([conversationId])
+  @@index([senderId])
+  @@index([createdAt])
+  @@map("chat_messages")
+}
+
+model ChatAttachment {
+  id               String   @id @default(uuid())
+  messageId        String   @map("message_id")
+  conversationId   String   @map("conversation_id")
+  uploadedByUserId String   @map("uploaded_by_user_id")
+  fileName         String   @map("file_name")
+  originalName     String   @map("original_name")
+  mimeType         String   @map("mime_type")
+  fileSizeBytes    Int      @map("file_size_bytes")
+  storagePath      String   @map("storage_path")
+  fileHashSha256   String   @map("file_hash_sha256")
+  createdAt        DateTime @default(now()) @map("created_at")
+
+  message        ChatMessage  @relation(fields: [messageId], references: [id], onDelete: Cascade)
+  conversation   Conversation @relation(fields: [conversationId], references: [id], onDelete: Cascade)
+  uploadedByUser User         @relation("UploadedChatAttachments", fields: [uploadedByUserId], references: [id], onDelete: Restrict)
+
+  @@index([messageId])
+  @@index([conversationId])
+  @@index([uploadedByUserId])
+  @@map("chat_attachments")
 }

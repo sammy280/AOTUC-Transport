@@ -177,18 +177,18 @@ describe('Chef des Agents Validation Workflow & Rejection Remarks Suite', () => 
       }).toThrow('Conflit d intérêt : vous ne pouvez pas approuver');
     });
 
-    it('enforces territorial commune scope: Chef of Kaloum cannot review Matoto dossier', () => {
-      expect(() => {
-        ValidationStateMachine.evaluate({
-          currentStatus: 'SOUMIS_NIVEAU2',
-          action: 'FORWARD_TO_L3',
-          reviewerUser: chefKaloumUser,
-          submitterId: agentUser.id,
-          comment: null,
-          requestCommuneId: 'test-matoto-commune-id', // Matoto != Kaloum
-          entityType: 'DRIVER_ENROLMENT',
-        });
-      }).toThrow('Accès refusé. Vous ne pouvez valider que les dossiers rattachés à votre commune');
+    it('supports intercommunal Level 2 review: Chef of Kaloum can forward Matoto dossier to L3', () => {
+      const result = ValidationStateMachine.evaluate({
+        currentStatus: 'SOUMIS_NIVEAU2',
+        action: 'FORWARD_TO_L3',
+        reviewerUser: chefKaloumUser,
+        submitterId: agentUser.id,
+        comment: null,
+        requestCommuneId: 'test-matoto-commune-id',
+        entityType: 'DRIVER_ENROLMENT',
+      });
+      expect(result.newStatus).toBe('EN_ATTENTE_NIVEAU3');
+      expect(result.newLevel).toBe(3);
     });
   });
 

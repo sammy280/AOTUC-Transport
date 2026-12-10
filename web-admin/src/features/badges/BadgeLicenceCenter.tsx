@@ -202,6 +202,7 @@ export const BadgeLicenceCenter: React.FC<{ currentUser?: UserContext }> = ({ cu
   const [searchQuery, setSearchQuery] = useState<string>('');
   const [debouncedSearch, setDebouncedSearch] = useState<string>('');
   const [statusFilter, setStatusFilter] = useState<'ALL' | BadgeWorkflowStatus>('ALL');
+  const [communeFilter, setCommuneFilter] = useState<string>('ALL');
   const [currentPage, setCurrentPage] = useState<number>(1);
   const [pageSize, setPageSize] = useState<number>(15);
   const [totalBadges, setTotalBadges] = useState<number>(0);
@@ -256,16 +257,13 @@ export const BadgeLicenceCenter: React.FC<{ currentUser?: UserContext }> = ({ cu
     return isSuperAdmin || isDirector || isChefService || isIT;
   }, [currentUser, isSuperAdmin, isDirector, isChefService, isIT]);
 
-  // Check if current user can validate a specific driver's badge (respecting commune scope for CHEF_SERVICE)
+  // Check if current user can validate a specific driver's badge (CHEF_SERVICE has intercommunal access)
   const canValidateRecord = useCallback(
     (record: BadgeRecord | null): boolean => {
       if (!record || !canValidateBadge) return false;
-      if (isChefService && !isDirector && !isIT && currentUser?.communeId && record.communeId) {
-        return currentUser.communeId === record.communeId;
-      }
       return true;
     },
-    [canValidateBadge, isChefService, isDirector, currentUser?.communeId]
+    [canValidateBadge]
   );
 
   // Debounce search input and reset to page 1 when filters change
@@ -462,6 +460,9 @@ export const BadgeLicenceCenter: React.FC<{ currentUser?: UserContext }> = ({ cu
       if (statusFilter !== 'ALL' && b.badgeWorkflowStatus !== statusFilter) {
         return false;
       }
+      if (communeFilter !== 'ALL' && b.commune.toLowerCase() !== communeFilter.toLowerCase()) {
+        return false;
+      }
       if (!q) return true;
       return (
         b.driverName.toLowerCase().includes(q) ||
@@ -475,7 +476,7 @@ export const BadgeLicenceCenter: React.FC<{ currentUser?: UserContext }> = ({ cu
         b.commune.toLowerCase().includes(q)
       );
     });
-  }, [badges, searchQuery, statusFilter]);
+  }, [badges, searchQuery, statusFilter, communeFilter]);
 
   const getRecordPortraitUrl = useCallback(
     (record: BadgeRecord | null | undefined): string | null => {
@@ -1240,24 +1241,37 @@ export const BadgeLicenceCenter: React.FC<{ currentUser?: UserContext }> = ({ cu
             </h2>
 
             {activeTab === 'badges' && (
-              <div className="relative w-full sm:w-72">
-                <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
-                <input
-                  type="text"
-                  value={searchQuery}
-                  onChange={(e) => setSearchQuery(e.target.value)}
-                  placeholder="Nom, N° Permis, NIN ou N° AOTUC..."
-                  className="w-full pl-8 pr-7 py-1.5 text-xs rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-blue-500"
-                />
-                {searchQuery && (
-                  <button
-                    type="button"
-                    onClick={() => setSearchQuery('')}
-                    className="absolute right-2 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600"
-                  >
-                    <X className="w-3.5 h-3.5" />
-                  </button>
-                )}
+              <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2 w-full sm:w-auto">
+                <select
+                  value={communeFilter}
+                  onChange={(e) => setCommuneFilter(e.target.value)}
+                  aria-label="Filtrer les badges par commune"
+                  className="px-2.5 py-1.5 text-xs font-semibold rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-900 dark:text-slate-100"
+                >
+                  <option value="ALL">Toutes Communes</option>
+                  {Array.from(new Set(badges.map((b) => b.commune).filter(Boolean))).sort().map((c) => (
+                    <option key={c} value={c}>{c}</option>
+                  ))}
+                </select>
+                <div className="relative w-full sm:w-64">
+                  <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+                  <input
+                    type="text"
+                    value={searchQuery}
+                    onChange={(e) => setSearchQuery(e.target.value)}
+                    placeholder="Nom, N° Permis, NIN ou N° AOTUC..."
+                    className="w-full pl-8 pr-7 py-1.5 text-xs rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-blue-500"
+                  />
+                  {searchQuery && (
+                    <button
+                      type="button"
+                      onClick={() => setSearchQuery('')}
+                      className="absolute right-2 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600"
+                    >
+                      <X className="w-3.5 h-3.5" />
+                    </button>
+                  )}
+                </div>
               </div>
             )}
           </div>

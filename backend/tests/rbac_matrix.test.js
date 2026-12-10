@@ -244,27 +244,27 @@ describe('AOTUC Transport System — Complete 24-Scenario RBAC & Security Verifi
   });
 
   // ============================================================================
-  // Scenario 6: L2 cannot access Kaloum applications
+  // Scenario 6: L2 can review and forward applications across all 13 communes (intercommunal)
   // ============================================================================
-  it('Scenario 6: L2 cannot review or approve Kaloum applications (cross-commune restriction)', async () => {
-    // 1. State machine cross-commune rejection
-    expect(() => {
-      ValidationStateMachine.evaluate({
-        currentStatus: 'SOUMIS_NIVEAU2',
-        action: 'FORWARD_TO_L3',
-        reviewerUser: { id: 'usr-chf-matoto', roles: ['CHEF_SERVICE'], communeId: 'cm-matoto' },
-        submitterId: 'usr-agt-kaloum',
-        comment: null,
-        requestCommuneId: 'cm-kaloum', // Cross-commune violation
-      });
-    }).toThrow('Accès refusé. Vous ne pouvez valider que les dossiers rattachés à votre commune');
+  it('Scenario 6: L2 can review and approve Kaloum applications cleanly (intercommunal scope)', async () => {
+    // 1. State machine allows cross-commune L2 review while enforcing hierarchy & conflict-of-interest
+    const evaluation = ValidationStateMachine.evaluate({
+      currentStatus: 'SOUMIS_NIVEAU2',
+      action: 'FORWARD_TO_L3',
+      reviewerUser: { id: 'usr-chf-matoto', roles: ['CHEF_SERVICE'], communeId: 'cm-matoto' },
+      submitterId: 'usr-agt-kaloum',
+      comment: null,
+      requestCommuneId: 'cm-kaloum',
+    });
+    expect(evaluation.newStatus).toBe('EN_ATTENTE_NIVEAU3');
+    expect(evaluation.newLevel).toBe(3);
 
-    // 2. HTTP endpoint commune scope rejection
+    // 2. HTTP endpoint commune scope grants intercommunal access to CHEF_SERVICE
     const res = await request(app)
       .get('/api/v1/auth/test-scope/cm-kaloum')
       .set('Authorization', `Bearer ${chefMatotoToken}`);
-    expect(res.statusCode).toBe(403);
-    expect(res.body.code).toBe('FORBIDDEN_COMMUNE_SCOPE');
+    expect(res.statusCode).toBe(200);
+    expect(res.body.success).toBe(true);
   });
 
   // ============================================================================
@@ -537,21 +537,38 @@ describe('AOTUC Transport System — Complete 24-Scenario RBAC & Security Verifi
   });
 
   // ============================================================================
-  // Scenario 20: Territory restrictions are strictly enforced at database and API level
+  // Scenario 20: Intercommunal scope for AGENT_TERRAIN & CHEF_SERVICE while preserving non-intercommunal role scope
   // ============================================================================
-  it('Scenario 20: Territory restrictions are strictly enforced at database and API level', async () => {
-    // Agent Matoto tries to access Kaloum scope
+  it('Scenario 20: Intercommunal access applies to AGENT_TERRAIN and CHEF_SERVICE while preserving scoped restrictions on other roles', async () => {
+    // Agent Matoto accesses Kaloum scope -> allowed (intercommunal policy)
     const resCrossCommune = await request(app)
       .get('/api/v1/auth/test-scope/cm-kaloum')
       .set('Authorization', `Bearer ${agentMatotoToken}`);
-    expect(resCrossCommune.statusCode).toBe(403);
-    expect(resCrossCommune.body.code).toBe('FORBIDDEN_COMMUNE_SCOPE');
+    expect(resCrossCommune.statusCode).toBe(200);
 
     // Agent Matoto accesses their own Matoto scope -> allowed
     const resSameCommune = await request(app)
       .get('/api/v1/auth/test-scope/cm-matoto')
       .set('Authorization', `Bearer ${agentMatotoToken}`);
     expect(resSameCommune.statusCode).toBe(200);
+
+    // Scoped SYNDICAT role cannot cross into another commune (requireCommuneScope)
+    const { requireCommuneScope } = await import('../src/middlewares/authMiddleware.js');
+    let scopeErr = null;
+    requireCommuneScope('params', 'communeId')(
+      {
+        user: { id: 'syn-matoto', roles: ['SYNDICAT'], communeId: 'cm-matoto' },
+        params: { communeId: 'cm-kaloum' },
+        originalUrl: '/api/v1/auth/test-scope/cm-kaloum',
+      },
+      {},
+      (err) => {
+        scopeErr = err;
+      }
+    );
+    expect(scopeErr).toBeTruthy();
+    expect(scopeErr.statusCode).toBe(403);
+    expect(scopeErr.code).toBe('FORBIDDEN_COMMUNE_SCOPE');
 
     // Director (national scope communeId: null) -> allowed across all territories
     const resDirector = await request(app)

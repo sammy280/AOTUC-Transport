@@ -197,10 +197,13 @@ class MobileUser {
   }
 
   /// Whether this user is restricted to a single assigned commune.
+  /// DIRECTOR, IT, SUPER_ADMIN, CHEF_SERVICE, and AGENT_TERRAIN operate across all communes.
   bool get isCommuneRestricted {
     if (roles.contains('DIRECTOR') ||
         roles.contains('IT') ||
-        roles.contains('SUPER_ADMIN')) {
+        roles.contains('SUPER_ADMIN') ||
+        roles.contains('CHEF_SERVICE') ||
+        roles.contains('AGENT_TERRAIN')) {
       return false;
     }
     return (communeId != null && communeId!.isNotEmpty) || commune != null;

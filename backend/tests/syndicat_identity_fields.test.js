@@ -59,13 +59,13 @@ describe('AOTUC — Syndicat Management: Additional Identity Fields Audit Suite'
     kaloumCommune = await prisma.commune.findFirst({ where: { code: 'KLM' } });
     matotoCommune = await prisma.commune.findFirst({ where: { code: 'MTT' } });
 
-    // 3. Restricted Agent scoped strictly to Matoto
+    // 3. Scoped SYNDICAT account bounded strictly to Matoto
     restrictedAgentToken = jwt.sign(
       {
         sub: '00000000-0000-0000-0000-000000000001',
-        email: 'agent.matoto@transport.gn',
-        roles: ['AGENT_TERRAIN'],
-        permissions: ['unions:read', 'documents:upload'],
+        email: 'syndicat.matoto@transport.gn',
+        roles: ['SYNDICAT'],
+        permissions: ['unions:read', 'documents:verify'],
         communeId: matotoCommune?.id || '472c8f3d-3f1c-4272-a4ef-ecacfb8ca57e',
       },
       config.JWT_ACCESS_SECRET,

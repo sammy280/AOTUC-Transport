@@ -163,7 +163,7 @@ describe('AOTUC — 13-Commune Final Verification & Production Safety Audit', ()
     createdRecordIds.users.push(res.body.data.id);
   });
 
-  test('Audit 2.2: Commune isolation — Agent assigned to Gbessia cannot access restricted records from Matoto or Kaloum', async () => {
+  test('Audit 2.2: Intercommunal Agent access — Agent assigned to Gbessia can inspect Kaloum records with commune preserved', async () => {
     const gbessia = allCommunes.find((c) => c.code === 'GBS');
     const kaloum = allCommunes.find((c) => c.code === 'KLM');
 
@@ -189,7 +189,7 @@ describe('AOTUC — 13-Commune Final Verification & Production Safety Audit', ()
     });
     createdRecordIds.drivers.push(kaloumDriver.id);
 
-    // Create an agent token strictly scoped to Gbessia
+    // Create an agent token assigned to Gbessia
     const gbessiaAgentToken = jwt.sign(
       {
         sub: 'agent-gbessia-test',
@@ -202,13 +202,13 @@ describe('AOTUC — 13-Commune Final Verification & Production Safety Audit', ()
       { expiresIn: '1h' }
     );
 
-    // Attempt to access Kaloum driver using Gbessia agent token -> MUST BE 403
-    const restrictedRes = await request(app)
+    // Gbessia agent accessing Kaloum driver -> now ALLOWED (200) and retains Kaloum commune identification
+    const intercommunalRes = await request(app)
       .get(`/api/v1/registration/drivers/${kaloumDriver.id}`)
       .set('Authorization', `Bearer ${gbessiaAgentToken}`);
 
-    expect(restrictedRes.status).toBe(403);
-    expect(restrictedRes.body.code).toBe('FORBIDDEN_COMMUNE_SCOPE');
+    expect(intercommunalRes.statusCode).toBe(200);
+    expect(intercommunalRes.body.data.person.communeId).toBe(kaloum.id);
 
     // SUPER_ADMIN accessing the same driver -> MUST BE 200
     const superAdminRes = await request(app)

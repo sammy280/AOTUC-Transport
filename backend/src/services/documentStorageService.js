@@ -460,12 +460,14 @@ export class DocumentStorageService {
       throw new AppError('Document introuvable.', 404, 'DOCUMENT_NOT_FOUND');
     }
 
-    // Authorization & Scope enforcement
+    // Authorization & Scope enforcement (intercommunal access for Agent Terrain & Chef Service)
     const userRoles = userContext?.roles || [];
     const isGlobalAuthority =
       userRoles.includes('SUPER_ADMIN') ||
       userRoles.includes('DIRECTOR') ||
-      userRoles.includes('IT');
+      userRoles.includes('IT') ||
+      userRoles.includes('CHEF_SERVICE') ||
+      userRoles.includes('AGENT_TERRAIN');
 
     if (!isGlobalAuthority) {
       // Fail-closed territorial check: non-global users must belong to a commune matching the document

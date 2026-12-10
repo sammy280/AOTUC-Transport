@@ -17,22 +17,8 @@ export class AgentManagementService {
     const isIT = actorUser?.roles?.includes('IT');
     const isChefService = actorUser?.roles?.includes('CHEF_SERVICE');
 
-    if (isSuperAdmin || isDirector || isIT) {
-      return targetCommuneId || null;
-    }
-
-    if (isChefService) {
-      if (!actorUser.communeId) {
-        throw new AppError('Chef de Service sans commune assignée.', 403, 'FORBIDDEN_COMMUNE_UNASSIGNED');
-      }
-      if (targetCommuneId && targetCommuneId !== actorUser.communeId) {
-        throw new AppError(
-          'Accès interdit : Vous ne pouvez gérer que les agents de votre propre commune.',
-          403,
-          'FORBIDDEN_COMMUNE_MISMATCH'
-        );
-      }
-      return actorUser.communeId;
+    if (isSuperAdmin || isDirector || isIT || isChefService) {
+      return targetCommuneId && String(targetCommuneId).toUpperCase() !== 'ALL' ? targetCommuneId : null;
     }
 
     throw new AppError('Accès non autorisé à la gestion des agents.', 403, 'FORBIDDEN');
@@ -223,12 +209,9 @@ export class AgentManagementService {
 
     const roles = agent.roles.map((r) => r.role.name);
 
-    // Chef de Service scoping
+    // Chef de Service can consult AGENT_TERRAIN across all communes
     const isChefService = actorUser?.roles?.includes('CHEF_SERVICE') && !actorUser?.roles?.includes('SUPER_ADMIN') && !actorUser?.roles?.includes('IT');
     if (isChefService) {
-      if (agent.communeId !== actorUser.communeId) {
-        throw new AppError('Accès interdit : Cet agent n appartient pas à votre commune.', 403, 'FORBIDDEN_COMMUNE_MISMATCH');
-      }
       if (!roles.includes('AGENT_TERRAIN')) {
         throw new AppError('Accès interdit : Cet utilisateur n est pas un agent de terrain.', 403, 'FORBIDDEN_ROLE');
       }
@@ -253,24 +236,8 @@ export class AgentManagementService {
       throw new AppError('Droit insuffisant pour créer un agent de terrain.', 403, 'FORBIDDEN');
     }
 
-    // Determine and enforce commune
-    let targetCommuneId = null;
-    if (isChefService && !isSuperAdmin) {
-      targetCommuneId = actorUser.communeId;
-      if (!targetCommuneId) {
-        throw new AppError('Chef de Service sans commune assignée.', 403, 'FORBIDDEN_COMMUNE_UNASSIGNED');
-      }
-      // CHEF_SERVICE can NEVER set communeId to anything other than their own
-      if (data.communeId && data.communeId !== targetCommuneId) {
-        throw new AppError(
-          'Création interdite : Le Chef de Service ne peut créer des agents que pour sa propre commune.',
-          403,
-          'FORBIDDEN_COMMUNE_MISMATCH'
-        );
-      }
-    } else {
-      targetCommuneId = data.communeId || actorUser.communeId;
-    }
+    // Resolve commune across all 13 communes (defaults to actorUser.communeId only when omitted)
+    const targetCommuneId = data.communeId || actorUser.communeId;
 
     if (!targetCommuneId) {
       throw new AppError('La commune de rattachement est requise.', 400, 'COMMUNE_REQUIRED');
@@ -465,15 +432,8 @@ export class AgentManagementService {
     const existingRoles = existingAgent.roles.map((r) => r.role.name);
 
     if (isChefService && !isSuperAdmin) {
-      if (existingAgent.communeId !== actorUser.communeId) {
-        throw new AppError('Accès interdit : Cet agent n appartient pas à votre commune.', 403, 'FORBIDDEN_COMMUNE_MISMATCH');
-      }
       if (!existingRoles.includes('AGENT_TERRAIN')) {
         throw new AppError('Accès interdit : Le Chef de Service ne peut modifier que des agents de terrain.', 403, 'FORBIDDEN_ROLE');
-      }
-      // Forbidden: Chef de Service cannot change the agent's commune
-      if (data.communeId && data.communeId !== actorUser.communeId) {
-        throw new AppError('Interdit : Vous ne pouvez pas réassigner un agent à une autre commune.', 403, 'FORBIDDEN_COMMUNE_REASSIGNMENT');
       }
     }
 
@@ -632,9 +592,6 @@ export class AgentManagementService {
     const targetRoles = targetAgent.roles.map((r) => r.role.name);
 
     if (isChefService && !isSuperAdmin) {
-      if (targetAgent.communeId !== actorUser.communeId) {
-        throw new AppError('Accès interdit : Cet agent n appartient pas à votre commune.', 403, 'FORBIDDEN_COMMUNE_MISMATCH');
-      }
       if (!targetRoles.includes('AGENT_TERRAIN')) {
         throw new AppError('Accès interdit : Le Chef de Service ne peut modifier que des agents de terrain.', 403, 'FORBIDDEN_ROLE');
       }

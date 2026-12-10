@@ -2,7 +2,9 @@ import 'dart:convert';
 import 'dart:typed_data';
 import 'package:flutter/material.dart';
 import 'core/auth/auth_service.dart';
+import 'core/services/chat_service.dart';
 import 'features/auth/views/login_view.dart';
+import 'features/chat/views/chat_view.dart';
 import 'features/enrolment/views/enrolment_form_view.dart';
 import 'features/inspector/views/qr_scanner_view.dart';
 import 'features/maintenance/views/maintenance_screen.dart';
@@ -87,6 +89,23 @@ class MainNavigationScreen extends StatefulWidget {
 
 class _MainNavigationScreenState extends State<MainNavigationScreen> {
   int _currentIndex = 0;
+  int _chatUnreadCount = 0;
+
+  @override
+  void initState() {
+    super.initState();
+    _refreshChatUnread();
+  }
+
+  Future<void> _refreshChatUnread() async {
+    if (!widget.authService.isAuthenticated) return;
+    try {
+      final count = await ChatService(authService: widget.authService).fetchUnreadCount();
+      if (mounted) {
+        setState(() => _chatUnreadCount = count);
+      }
+    } catch (_) {}
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -99,6 +118,14 @@ class _MainNavigationScreenState extends State<MainNavigationScreen> {
       if (canMissions) MissionsView(authService: widget.authService),
       if (canEnrol) EnrolmentFormView(authService: widget.authService),
       if (canEnrol) SyncManagementView(authService: widget.authService),
+      ChatView(
+        authService: widget.authService,
+        onUnreadCountChanged: (count) {
+          if (mounted && _chatUnreadCount != count) {
+            setState(() => _chatUnreadCount = count);
+          }
+        },
+      ),
       _AgentProfileView(authService: widget.authService),
     ];
 
@@ -122,6 +149,14 @@ class _MainNavigationScreenState extends State<MainNavigationScreen> {
           icon: Icon(Icons.cloud_sync),
           label: 'Synchronisation',
         ),
+      NavigationDestination(
+        icon: Badge(
+          isLabelVisible: _chatUnreadCount > 0,
+          label: Text('$_chatUnreadCount'),
+          child: const Icon(Icons.chat_bubble_outline),
+        ),
+        label: 'Messagerie',
+      ),
       const NavigationDestination(
         icon: Icon(Icons.badge_outlined),
         label: 'Profil & Session',

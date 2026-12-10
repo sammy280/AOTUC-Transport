@@ -5,8 +5,8 @@
  * Defines all granular permission keys and enforces strict separation of duties:
  * - Super Administrateur (DSI): User management, security audit, system settings. NO business approvals, NO credential issuance.
  * - Directeur Général (L3): Executive reports, Level 3 final approval, badge & licence issuance. NO audit tampering, NO user management.
- * - Chef de Service (L2): Territorial L2 review, forward to L3, return with comment, SMS. Strictly scoped to assigned commune.
- * - Agent de Terrain (L1): Driver & vehicle enrolment, document upload & magic-byte check, submit to L2. Strictly scoped to commune.
+ * - Chef de Service (L2): Territorial L2 review across all communes, forward to L3, return with comment, SMS. NO L3 approval.
+ * - Agent de Terrain (L1): Driver & vehicle enrolment across all communes, document upload & magic-byte check, submit to L2. NO validation.
  * - Distributeur Agréé: Ticket sales, GNF cash/momo payment recording, view own sales. NO driver records, NO ledger edits.
  */
 
@@ -92,6 +92,11 @@ export const PERMISSIONS = {
   GLOBAL_DATA_MANAGE: 'it.global_data.manage',
   RECORDS_EDIT_ANY: 'records.edit_any',
   AUDIT_LOGS_DELETE: 'audit_logs.delete',
+
+  // 11. Internal Messaging (Operators <-> AOTUC Responsibles)
+  CHAT_ACCESS: 'chat.access',
+  CHAT_RESPOND: 'chat.respond',
+  CHAT_MANAGE_ALL: 'chat.manage_all',
 };
 
 /**
@@ -129,6 +134,9 @@ export const ROLE_PERMISSIONS = {
     PERMISSIONS.AUTHORITIES_CREATE,
     PERMISSIONS.AUTHORITIES_UPDATE,
     PERMISSIONS.AUTHORITIES_DELETE,
+    PERMISSIONS.CHAT_ACCESS,
+    PERMISSIONS.CHAT_RESPOND,
+    PERMISSIONS.CHAT_MANAGE_ALL,
   ],
 
   // Super Administrateur (DSI)
@@ -164,6 +172,9 @@ export const ROLE_PERMISSIONS = {
     PERMISSIONS.AUTHORITIES_CREATE,
     PERMISSIONS.AUTHORITIES_UPDATE,
     PERMISSIONS.AUTHORITIES_DELETE,
+    PERMISSIONS.CHAT_ACCESS,
+    PERMISSIONS.CHAT_RESPOND,
+    PERMISSIONS.CHAT_MANAGE_ALL,
     // EXCLUDED: APPLICATIONS_APPROVE_*, CREDENTIALS_ISSUE, TICKETS_SELL
   ],
 
@@ -243,9 +254,12 @@ export const ROLE_PERMISSIONS = {
     PERMISSIONS.TRANSACTIONS_REVERSE,
     PERMISSIONS.TRANSACTIONS_READ_ALL,
     PERMISSIONS.FINANCIAL_REPORTS_READ,
+    PERMISSIONS.CHAT_ACCESS,
+    PERMISSIONS.CHAT_RESPOND,
+    PERMISSIONS.CHAT_MANAGE_ALL,
   ],
 
-  // Chef de Service Territorial (L2) — Scoped to Commune
+  // Chef de Service (L2) — Intercommunal L2 Scope (Validates L2, Never bypasses L3)
   CHEF_SERVICE: [
     PERMISSIONS.APPLICATIONS_REVIEW_L2,
     PERMISSIONS.APPLICATIONS_APPROVE_L2,
@@ -268,9 +282,11 @@ export const ROLE_PERMISSIONS = {
     PERMISSIONS.MISSION_REPORTS_READ,
     PERMISSIONS.MISSION_REPORTS_REVIEW,
     PERMISSIONS.UNIONS_READ,
+    PERMISSIONS.CHAT_ACCESS,
+    PERMISSIONS.CHAT_RESPOND,
   ],
 
-  // Agent de Terrain (L1) — Scoped to Commune & Own Submissions
+  // Agent de Terrain (L1) — Intercommunal Enrolment & Field Submissions (Never L2/L3 validation)
   AGENT_TERRAIN: [
     PERMISSIONS.DRIVERS_CREATE,
     PERMISSIONS.DRIVERS_READ,
@@ -286,6 +302,7 @@ export const ROLE_PERMISSIONS = {
     PERMISSIONS.MISSION_REPORTS_SUBMIT,
     PERMISSIONS.MISSION_REPORTS_READ,
     PERMISSIONS.UNIONS_READ,
+    PERMISSIONS.CHAT_ACCESS,
   ],
 
   // Distributeur Agréé (Billetterie & Caisse POS)
@@ -294,6 +311,7 @@ export const ROLE_PERMISSIONS = {
     PERMISSIONS.TRANSACTIONS_READ_OWN,
     PERMISSIONS.TRANSACTIONS_CREATE,
     PERMISSIONS.TRANSACTIONS_REVERSE,
+    PERMISSIONS.CHAT_ACCESS,
   ],
 
   // Délégué Syndical (Consultation des chauffeurs immatriculés)
@@ -301,6 +319,7 @@ export const ROLE_PERMISSIONS = {
     PERMISSIONS.DRIVERS_READ,
     PERMISSIONS.CREDENTIALS_VERIFY,
     PERMISSIONS.UNIONS_READ,
+    PERMISSIONS.CHAT_ACCESS,
   ],
 
   // Autorité Ministérielle & Hauts Cadres de l'État (Tableau de bord exécutif lecture seule)
@@ -308,6 +327,7 @@ export const ROLE_PERMISSIONS = {
     PERMISSIONS.AUTHORITIES_READ,
     PERMISSIONS.FINANCIAL_REPORTS_READ,
     PERMISSIONS.SYSTEM_HEALTH_READ,
+    PERMISSIONS.CHAT_ACCESS,
   ],
 };
 

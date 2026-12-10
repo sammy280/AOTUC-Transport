@@ -173,24 +173,19 @@ export class ValidationStateMachine {
       }
     }
 
-    // 5. Enforce Strict Territorial Scope for Chef des Agents (CHEF_SERVICE) — Fail Closed
-    const isGlobalAuthority =
-      userRoles.includes('DIRECTOR') || userRoles.includes('SUPER_ADMIN') || userRoles.includes('IT');
-    if (userRoles.includes('CHEF_SERVICE') && !isGlobalAuthority) {
-      if (!reviewerUser.communeId) {
-        throw new AppError(
-          'Accès refusé. Votre compte Chef des Agents doit être rattaché à une commune pour valider des dossiers.',
-          403,
-          'FORBIDDEN_COMMUNE_SCOPE'
-        );
-      }
-      if (!requestCommuneId || reviewerUser.communeId !== requestCommuneId) {
-        throw new AppError(
-          'Accès refusé. Vous ne pouvez valider que les dossiers rattachés à votre commune.',
-          403,
-          'FORBIDDEN_COMMUNE_SCOPE'
-        );
-      }
+    // 5. Territorial Scope: AGENT_TERRAIN & CHEF_SERVICE operate across all communes while keeping L1->L2->L3 hierarchy strict
+    const isIntercommunalAuthority =
+      userRoles.includes('DIRECTOR') ||
+      userRoles.includes('SUPER_ADMIN') ||
+      userRoles.includes('IT') ||
+      userRoles.includes('CHEF_SERVICE') ||
+      userRoles.includes('AGENT_TERRAIN');
+    if (!isIntercommunalAuthority && reviewerUser.communeId && requestCommuneId && reviewerUser.communeId !== requestCommuneId) {
+      throw new AppError(
+        'Accès refusé. Vous ne pouvez intervenir que sur les dossiers de votre périmètre.',
+        403,
+        'FORBIDDEN_COMMUNE_SCOPE'
+      );
     }
 
     return {

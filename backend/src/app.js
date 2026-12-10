@@ -23,6 +23,7 @@ import fieldOperationsRoutes from './modules/field-operations/field-operations.r
 import unionRoutes from './modules/unions/union.routes.js';
 import authorityRoutes from './modules/authorities/authority.routes.js';
 import itRoutes from './modules/it/it.routes.js';
+import chatRoutes from './modules/chat/chat.routes.js';
 import MaintenanceService from './modules/it/maintenance.service.js';
 import { enforceGlobalMaintenance } from './middlewares/maintenanceMiddleware.js';
 
@@ -147,6 +148,7 @@ app.use('/api/v1/field-operations', fieldOperationsRoutes);
 app.use('/api/v1/field', fieldOperationsRoutes);
 app.use('/api/v1/unions', unionRoutes);
 app.use('/api/v1/authorities', authorityRoutes);
+app.use('/api/v1/chat', chatRoutes);
 app.use('/api/v1/it', itRoutes);
 app.use('/api/it', itRoutes);
 

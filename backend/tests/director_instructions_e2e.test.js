@@ -283,12 +283,18 @@ describe('Director Directives End-to-End Suite (Documents, Field Media, Validati
       .send({ action: 'APPROVE_FINAL' });
     expect(dirEarly.statusCode).toBe(403);
 
-    // Other commune CHEF_SERVICE is blocked
-    const foreignChef = await request(app)
+    // AGENT_TERRAIN cannot perform L2 validation (hierarchy strictly preserved)
+    const agentAttempt = await request(app)
       .post(`/api/v1/validation/requests/${reqRecord.id}/transition`)
-      .set('Authorization', `Bearer ${chefMatotoToken}`)
+      .set('Authorization', `Bearer ${agentKaloumToken}`)
       .send({ action: 'FORWARD_TO_L3' });
-    expect(foreignChef.statusCode).toBe(403);
+    expect(agentAttempt.statusCode).toBe(403);
+
+    // Intercommunal CHEF_SERVICE (Matoto) can inspect the Kaloum dossier
+    const crossChefRead = await request(app)
+      .get(`/api/v1/validation/requests/${reqRecord.id}`)
+      .set('Authorization', `Bearer ${chefMatotoToken}`);
+    expect(crossChefRead.statusCode).toBe(200);
 
     // Kaloum CHEF_SERVICE returns for correction with remark
     const retRes = await request(app)
@@ -500,7 +506,7 @@ describe('Director Directives End-to-End Suite (Documents, Field Media, Validati
     expect(inspDocsAfterReplay.length).toBe(1);
   });
 
-  it('4. Fail-closed: CHEF_SERVICE without communeId (null) cannot view or approve dossiers, registrations, or missions', async () => {
+  it('4. Intercommunal: CHEF_SERVICE without communeId (null) can access intercommunal lists & commune filters safely', async () => {
     const nullChefToken = jwt.sign(
       { sub: chefKaloum.id, email: 'null-chef@aotuc.test', roles: ['CHEF_SERVICE'], communeId: null },
       config.JWT_ACCESS_SECRET,
@@ -519,20 +525,18 @@ describe('Director Directives End-to-End Suite (Documents, Field Media, Validati
     ]);
 
     expect(valList.statusCode).toBe(200);
-    expect(valList.body.data.items).toEqual([]);
+    expect(Array.isArray(valList.body.data.items)).toBe(true);
     expect(drvList.statusCode).toBe(200);
-    expect(drvList.body.data.items).toEqual([]);
+    expect(Array.isArray(drvList.body.data.items)).toBe(true);
     expect(vehList.statusCode).toBe(200);
-    expect(vehList.body.data.items).toEqual([]);
+    expect(Array.isArray(vehList.body.data.items)).toBe(true);
     expect(fldList.statusCode).toBe(200);
-    expect(fldList.body.assignments).toEqual([]);
+    expect(Array.isArray(fldList.body.assignments)).toBe(true);
     expect(fldSummary.statusCode).toBe(200);
-    expect(fldSummary.body.data.totalAssignments).toBe(0);
+    expect(typeof fldSummary.body.data.totalAssignments).toBe('number');
 
-    // Receipts endpoint MUST coerce string limit/page and fail-closed with receipts: [] (no 500 error)
     expect(recNullList.statusCode).toBe(200);
-    expect(recNullList.body.receipts).toEqual([]);
-    expect(recNullList.body.total).toBe(0);
+    expect(Array.isArray(recNullList.body.receipts)).toBe(true);
     expect(recChefList.statusCode).toBe(200);
     expect(Array.isArray(recChefList.body.receipts)).toBe(true);
     expect(recAliasList.statusCode).toBe(200);
@@ -542,7 +546,7 @@ describe('Director Directives End-to-End Suite (Documents, Field Media, Validati
       const drvDetail = await request(app)
         .get(`/api/v1/registration/drivers/${createdDriverIds[0]}`)
         .set('Authorization', `Bearer ${nullChefToken}`);
-      expect(drvDetail.statusCode).toBe(403);
+      expect(drvDetail.statusCode).toBe(200);
     }
   });
 
@@ -559,8 +563,8 @@ describe('Director Directives End-to-End Suite (Documents, Field Media, Validati
       path.resolve(process.cwd(), '../web-admin/src/features/field/FieldOperationsView.tsx'),
       'utf8'
     );
-    expect(fieldViewSrc).toContain('chefCommuneName');
-    expect(fieldViewSrc).toContain("useState<string>(\n    isChef ? chefCommuneName : 'ALL'");
+    expect(fieldViewSrc).toContain("useState<string>('ALL')");
+    expect(fieldViewSrc).toContain('CONAKRY_COMMUNES');
   });
 
   it('6. Optional document numbers (NIN, permis, carte grise, ATR) succeed online & offline while 17-char chassisVin stays strictly mandatory', async () => {

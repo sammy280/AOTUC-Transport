@@ -121,20 +121,47 @@ describe('Milestone 1 & Phase 2 — Backend Authentication, Session Rotation & M
       expect(res.body.data.requestedCommuneId).toBe('commune-matoto-uuid');
     });
 
-    it('should STRICTLY FORBID CHEF_SERVICE from accessing another commune (403)', async () => {
+    it('should permit CHEF_SERVICE and AGENT_TERRAIN to access any commune (intercommunal access)', async () => {
       const chefMatotoToken = jwt.sign(
         { sub: 'chef-matoto', roles: ['CHEF_SERVICE'], communeId: 'commune-matoto-uuid' },
         config.JWT_ACCESS_SECRET,
         { expiresIn: '15m' }
       );
+      const agentMatotoToken = jwt.sign(
+        { sub: 'agent-matoto', roles: ['AGENT_TERRAIN'], communeId: 'commune-matoto-uuid' },
+        config.JWT_ACCESS_SECRET,
+        { expiresIn: '15m' }
+      );
 
-      const res = await request(app)
+      const resChef = await request(app)
         .get('/api/v1/auth/test-scope/commune-kaloum-uuid')
         .set('Authorization', `Bearer ${chefMatotoToken}`);
+      expect(resChef.statusCode).toBe(200);
+      expect(resChef.body.success).toBe(true);
 
-      expect(res.statusCode).toBe(403);
-      expect(res.body.code).toBe('FORBIDDEN_COMMUNE_SCOPE');
-      expect(res.body.message).toContain(
+      const resAgent = await request(app)
+        .get('/api/v1/auth/test-scope/commune-kaloum-uuid')
+        .set('Authorization', `Bearer ${agentMatotoToken}`);
+      expect(resAgent.statusCode).toBe(200);
+      expect(resAgent.body.success).toBe(true);
+    });
+
+    it('should STRICTLY FORBID scoped SYNDICAT account from accessing another commune (403)', async () => {
+      const { requireCommuneScope } = await import('../src/middlewares/authMiddleware.js');
+      const middleware = requireCommuneScope('params', 'communeId');
+      const req = {
+        user: { id: 'syndicat-matoto', roles: ['SYNDICAT'], communeId: 'commune-matoto-uuid' },
+        params: { communeId: 'commune-kaloum-uuid' },
+        originalUrl: '/api/v1/auth/test-scope/commune-kaloum-uuid',
+      };
+      let passedErr = null;
+      middleware(req, {}, (err) => {
+        passedErr = err;
+      });
+      expect(passedErr).toBeTruthy();
+      expect(passedErr.statusCode).toBe(403);
+      expect(passedErr.code).toBe('FORBIDDEN_COMMUNE_SCOPE');
+      expect(passedErr.message).toContain(
         'Vous n êtes pas autorisé à consulter ou modifier les données d une autre commune'
       );
     });
