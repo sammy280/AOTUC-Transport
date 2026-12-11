@@ -6,6 +6,10 @@ import prisma from '../utils/prisma.js';
 import { getPermissionsForRoles, PERMISSIONS } from '../config/permissions.js';
 import MaintenanceService from '../modules/it/maintenance.service.js';
 import { recordAuditEvent } from '../utils/auditHelper.js';
+import {
+  resolveRequestDeviceId,
+  verifyAuthorizedMaintenanceSyncAccess,
+} from '../modules/sync/syncMaintenanceGate.js';
 
 /**
  * In-memory Revocation & Deactivation Registry
@@ -142,8 +146,18 @@ export async function authenticateToken(req, res, next) {
     );
   }
 
-  // 1b. Lost / Stolen Mobile Device Revocation Check
-  const requestDeviceId = req.headers['x-device-id'] || decoded.deviceId || null;
+  // 1b. Lost / Stolen / Spoofed Mobile Device Security & Persistent DB Revocation Check
+  const deviceCheck = resolveRequestDeviceId(req, decoded);
+  if (!deviceCheck.valid) {
+    return next(
+      new AppError(
+        'Incohérence d identité d appareil : le jeton ne correspond pas à l appareil déclaré.',
+        403,
+        'DEVICE_IDENTITY_MISMATCH'
+      )
+    );
+  }
+  const requestDeviceId = deviceCheck.deviceId;
   if (requestDeviceId && RevocationRegistry.isDeviceRevoked(requestDeviceId)) {
     logger.warn('Access attempt from revoked mobile device', {
       userId: decoded.sub,
@@ -161,6 +175,43 @@ export async function authenticateToken(req, res, next) {
   // 2. Database Active Status Check (if database is connected and record exists)
   let dbUser = null;
   try {
+    if (requestDeviceId && prisma?.syncDevice) {
+      const dbDevice = await prisma.syncDevice.findUnique({
+        where: { deviceId: requestDeviceId },
+        select: { isActive: true, isRevoked: true, revocationReason: true },
+      });
+      if (dbDevice && (dbDevice.isRevoked || dbDevice.isActive === false)) {
+        RevocationRegistry.revokeDevice(requestDeviceId, dbDevice.revocationReason || 'Appareil révoqué en base');
+        return next(
+          new AppError(
+            'L accès de cet appareil mobile a été révoqué ou désactivé par l administration IT.',
+            401,
+            'DEVICE_REVOKED'
+          )
+        );
+      }
+      if (decoded.tokenFamily && decoded.deviceId && prisma.syncDeviceSession) {
+        const dbSession = await prisma.syncDeviceSession.findUnique({
+          where: {
+            deviceId_userId_tokenFamily: {
+              deviceId: decoded.deviceId,
+              userId: decoded.sub,
+              tokenFamily: decoded.tokenFamily,
+            },
+          },
+          select: { isActive: true },
+        });
+        if (dbSession && dbSession.isActive === false) {
+          return next(
+            new AppError(
+              'La session associée à cet appareil a été révoquée.',
+              401,
+              'DEVICE_REVOKED'
+            )
+          );
+        }
+      }
+    }
     if (prisma && prisma.user) {
       dbUser = await prisma.user.findUnique({
         where: { id: decoded.sub },
@@ -234,21 +285,29 @@ export async function authenticateToken(req, res, next) {
     const isVerifiedIT =
       userRoles.includes('IT') && (Boolean(dbUser) || config.NODE_ENV === 'test');
     if (mState.isEnabled && !isVerifiedIT) {
-      return res.status(503).json({
-        success: false,
-        code: 'MAINTENANCE_MODE',
-        message:
-          mState.message ||
-          'La plateforme AOTUC est temporairement indisponible pour une intervention technique.',
-        maintenance: {
-          isEnabled: true,
-          status: 'MAINTENANCE',
-          message: mState.message,
-          reason: mState.reason,
-          startedAt: mState.startedAt,
-          expiresAt: mState.expiresAt,
-        },
+      const syncException = await verifyAuthorizedMaintenanceSyncAccess({
+        req,
+        decodedOrUser: { ...decoded, id: decoded.sub },
+        revocationRegistry: RevocationRegistry,
+        recordAuditOnSuccess: true,
       });
+      if (!syncException.allowed) {
+        return res.status(503).json({
+          success: false,
+          code: 'MAINTENANCE_MODE',
+          message:
+            mState.message ||
+            'La plateforme AOTUC est temporairement indisponible pour une intervention technique.',
+          maintenance: {
+            isEnabled: true,
+            status: 'MAINTENANCE',
+            message: mState.message,
+            reason: mState.reason,
+            startedAt: mState.startedAt,
+            expiresAt: mState.expiresAt,
+          },
+        });
+      }
     }
   }
 
@@ -260,6 +319,8 @@ export async function authenticateToken(req, res, next) {
     phoneNumber: decoded.phoneNumber,
     roles: userRoles,
     communeId: decoded.communeId || null,
+    deviceId: decoded.deviceId || null,
+    tokenFamily: decoded.tokenFamily || null,
     permissions,
   };
 

@@ -98,6 +98,10 @@ export const PERMISSIONS = {
   CHAT_ACCESS: 'chat.access',
   CHAT_RESPOND: 'chat.respond',
   CHAT_MANAGE_ALL: 'chat.manage_all',
+
+  // 12. Global Offline Sync Supervision & Remote Device Control (IT only)
+  SYNC_SUPERVISE: 'sync.supervise',
+  SYNC_TRIGGER_REMOTE: 'sync.trigger_remote',
 };
 
 /**
@@ -258,6 +262,10 @@ export const ROLE_PERMISSIONS = {
     PERMISSIONS.CHAT_ACCESS,
     PERMISSIONS.CHAT_RESPOND,
     PERMISSIONS.CHAT_MANAGE_ALL,
+
+    // 8. Global Offline Sync Supervision & Remote Device Triggering (IT only)
+    PERMISSIONS.SYNC_SUPERVISE,
+    PERMISSIONS.SYNC_TRIGGER_REMOTE,
   ],
 
   // Chef de Service (L2) — Intercommunal L2 Scope (Validates L2, Never bypasses L3)

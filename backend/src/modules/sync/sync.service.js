@@ -25,6 +25,90 @@ import {
 import { buildSafeRevocationFeed } from '../badges/badge.service.js';
 import { PERMISSIONS, hasPermission } from '../../config/permissions.js';
 import { normalizeUnionPhone } from '../unions/union.schemas.js';
+import { AppError } from '../../middlewares/errorHandler.js';
+import { SocketService } from '../../services/socketService.js';
+import { recordAuditEvent } from '../../utils/auditHelper.js';
+
+const DEVICE_HEARTBEAT_STALE_MS = 45 * 1000;
+
+async function recomputeDeviceQueueCounters(deviceId) {
+  if (!deviceId || !prisma.syncDevice || !prisma.deviceSyncQueueSnapshot) return;
+  try {
+    const grouped = await prisma.deviceSyncQueueSnapshot.groupBy({
+      by: ['localStatus'],
+      where: {
+        deviceId,
+        localStatus: { not: 'STALE' },
+      },
+      _count: { _all: true },
+    });
+    const counts = { PENDING: 0, SYNCING: 0, FAILED: 0, CONFLICT: 0, SYNCED: 0 };
+    for (const g of grouped) {
+      counts[g.localStatus] = g._count._all;
+    }
+    await prisma.syncDevice.updateMany({
+      where: { deviceId },
+      data: {
+        pendingCount: counts.PENDING + counts.SYNCING,
+        failedCount: counts.FAILED,
+        conflictCount: counts.CONFLICT,
+        syncedCount: counts.SYNCED,
+      },
+    });
+  } catch (err) {
+    logger.debug('recomputeDeviceQueueCounters skipped', { deviceId, error: err.message });
+  }
+}
+
+async function assertAuthenticatedDeviceSession(actorUser, rawDeviceId, { requireBoundSession = true } = {}) {
+  const deviceId = rawDeviceId ? String(rawDeviceId).trim() : '';
+  if (!deviceId) {
+    throw new AppError('Identifiant d appareil requis.', 400, 'MISSING_DEVICE_ID');
+  }
+
+  if (actorUser?.deviceId && String(actorUser.deviceId).trim() !== deviceId) {
+    throw new AppError(
+      'Incohérence d identité d appareil : votre jeton est lié à un autre terminal.',
+      403,
+      'DEVICE_IDENTITY_MISMATCH'
+    );
+  }
+
+  if (prisma.syncDevice) {
+    const existingDevice = await prisma.syncDevice.findUnique({
+      where: { deviceId },
+      select: { deviceId: true, isActive: true, isRevoked: true, revocationReason: true },
+    });
+    if (existingDevice && (existingDevice.isRevoked || existingDevice.isActive === false)) {
+      throw new AppError(
+        'Cet appareil a été révoqué ou désactivé par l administration IT.',
+        401,
+        'DEVICE_REVOKED'
+      );
+    }
+  }
+
+  if (requireBoundSession) {
+    const jwtBound = Boolean(actorUser?.deviceId && String(actorUser.deviceId).trim() === deviceId);
+    let dbSessionBound = false;
+    if (!jwtBound && prisma.syncDeviceSession && actorUser?.id) {
+      const session = await prisma.syncDeviceSession.findFirst({
+        where: { deviceId, userId: actorUser.id, isActive: true },
+        select: { id: true },
+      });
+      dbSessionBound = Boolean(session);
+    }
+    if (!jwtBound && !dbSessionBound) {
+      throw new AppError(
+        'Session authentifiée liée à cet appareil requise (connectez-vous avec cet appareil).',
+        403,
+        'DEVICE_SESSION_REQUIRED'
+      );
+    }
+  }
+
+  return deviceId;
+}
 
 const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
@@ -380,7 +464,11 @@ export class SyncService {
    * Pushes offline captured drafts (DRIVER, OWNER, VEHICLE, DOCUMENT) to PostgreSQL
    * with idempotency, duplicate/conflict detection, GPS persistence, and detailed per-item results.
    */
-  static async pushBatchedDrafts({ deviceId, items }, actorUser) {
+  static async pushBatchedDrafts(
+    { deviceId, items, remoteCommandId = null, triggerType = 'MANUAL' },
+    actorUser
+  ) {
+    await assertAuthenticatedDeviceSession(actorUser, deviceId, { requireBoundSession: false });
     let accepted = 0;
     let duplicates = 0;
     let conflicts = 0;
@@ -1974,6 +2062,136 @@ export class SyncService {
       }
     }
 
+      try {
+        if (prisma.syncAttemptLog) {
+          const triggeredRole = Array.isArray(actorUser?.roles)
+            ? actorUser.roles.join(',')
+            : actorUser?.role || 'AGENT_TERRAIN';
+          let validCommandId = null;
+          if (remoteCommandId && prisma.remoteSyncCommand) {
+            const cmdRow = await prisma.remoteSyncCommand.findUnique({
+              where: { id: remoteCommandId },
+              select: { id: true },
+            }).catch(() => null);
+            validCommandId = cmdRow?.id || null;
+          }
+
+          for (const { item, originalIndex } of indexedItems) {
+            const resObj = resultsByIndex[originalIndex];
+            if (!resObj) continue;
+            const statusUpper = String(resObj.status || '').toUpperCase();
+            const outcome =
+              statusUpper === 'SUCCESS'
+                ? 'SUCCESS'
+                : statusUpper === 'ALREADY_SYNCED'
+                ? 'ALREADY_SYNCED'
+                : statusUpper === 'DUPLICATE'
+                ? 'DUPLICATE'
+                : statusUpper === 'CONFLICT'
+                ? 'CONFLICT'
+                : 'ERROR';
+            const rawOriginalAgent = item?.payload?.agentUserId || item?.agentUserId || actorUser.id;
+            await prisma.syncAttemptLog
+              .create({
+                data: {
+                  commandId: validCommandId,
+                  deviceId,
+                  agentUserId: String(rawOriginalAgent),
+                  triggeredByUserId: String(actorUser.id),
+                  triggeredByRole: triggeredRole,
+                  triggerType: String(triggerType || 'MANUAL'),
+                  clientMutationId: item.clientGeneratedId,
+                  entityType: item.entityType,
+                  outcome,
+                  errorCode: resObj.errorCode || null,
+                  errorMessage: resObj.error || (outcome === 'CONFLICT' || outcome === 'ERROR' ? resObj.message || null : null),
+                  conflictCode: resObj.conflictCode || null,
+                  serverRecordId: resObj.serverRecordId || resObj.personId || null,
+                  sourceKind: 'SERVER_RECEIVED',
+                },
+              })
+              .catch((logErr) => logger.debug('syncAttemptLog create skipped', { error: logErr.message }));
+
+            // Immediately reconcile declared snapshots so confirmed items never remain PENDING
+            if (prisma.deviceSyncQueueSnapshot) {
+              const now = new Date();
+              if (
+                (outcome === 'SUCCESS' || outcome === 'ALREADY_SYNCED' || outcome === 'DUPLICATE') &&
+                !resObj.documentsPending
+              ) {
+                await prisma.deviceSyncQueueSnapshot
+                  .updateMany({
+                    where: {
+                      deviceId,
+                      clientMutationId: item.clientGeneratedId,
+                      agentUserId: String(rawOriginalAgent),
+                    },
+                    data: {
+                      localStatus: 'SYNCED',
+                      queueSourceKind: 'SERVER_CONFIRMED',
+                      serverRecordId: resObj.serverRecordId || resObj.personId || null,
+                      errorCode: null,
+                      errorMessage: null,
+                      conflictCode: null,
+                      lastAttemptAt: now,
+                      reconciledAt: now,
+                    },
+                  })
+                  .catch(() => {});
+              } else if (outcome === 'CONFLICT') {
+                await prisma.deviceSyncQueueSnapshot
+                  .updateMany({
+                    where: {
+                      deviceId,
+                      clientMutationId: item.clientGeneratedId,
+                      agentUserId: String(rawOriginalAgent),
+                    },
+                    data: {
+                      localStatus: 'CONFLICT',
+                      conflictCode: resObj.conflictCode || 'SYNC_CONFLICT',
+                      errorMessage: resObj.message || null,
+                      serverRecordId: resObj.serverRecordId || null,
+                      lastAttemptAt: now,
+                    },
+                  })
+                  .catch(() => {});
+              } else {
+                await prisma.deviceSyncQueueSnapshot
+                  .updateMany({
+                    where: {
+                      deviceId,
+                      clientMutationId: item.clientGeneratedId,
+                      agentUserId: String(rawOriginalAgent),
+                    },
+                    data: {
+                      localStatus: 'FAILED',
+                      errorCode: resObj.errorCode || 'SYNC_ERROR',
+                      errorMessage: resObj.error || resObj.message || null,
+                      lastAttemptAt: now,
+                      retryCount: { increment: 1 },
+                    },
+                  })
+                  .catch(() => {});
+              }
+            }
+          }
+
+          await recomputeDeviceQueueCounters(deviceId);
+          SocketService.emitItSyncEvent('sync:attempt_recorded', {
+            deviceId,
+            agentUserId: actorUser.id,
+            remoteCommandId: validCommandId,
+            accepted,
+            duplicates,
+            conflicts,
+            failed,
+            timestamp: new Date().toISOString(),
+          });
+        }
+      } catch (telemetryErr) {
+        logger.debug('Push telemetry reconciliation skipped', { error: telemetryErr.message });
+      }
+
     return {
       deviceId,
       totalItems: items.length,
@@ -1984,6 +2202,418 @@ export class SyncService {
       results: resultsByIndex,
       syncedAt: new Date().toISOString(),
     };
+  }
+
+  /**
+   * Registers an authenticated device heartbeat, reconciles its safe queue snapshot against
+   * server-confirmed OfflineSyncMutation rows, expires overdue commands, and returns pending
+   * RemoteSyncCommand items authorized for this device & agent.
+   */
+  static async recordDeviceHeartbeat(data, actorUser, opts = {}) {
+    const deviceId = await assertAuthenticatedDeviceSession(actorUser, data.deviceId, {
+      requireBoundSession: true,
+    });
+    const now = new Date();
+    const restrictedMaintenance = Boolean(opts.restrictedMaintenance);
+
+    // Expire overdue commands automatically
+    if (prisma.remoteSyncCommand) {
+      await prisma.remoteSyncCommand.updateMany({
+        where: {
+          deviceId,
+          status: { in: ['QUEUED_OFFLINE', 'DISPATCHED'] },
+          expiresAt: { lte: now },
+        },
+        data: { status: 'EXPIRED' },
+      });
+    }
+
+    const fullName =
+      actorUser.firstName || actorUser.lastName
+        ? `${actorUser.firstName || ''} ${actorUser.lastName || ''}`.trim()
+        : actorUser.email || actorUser.phoneNumber || actorUser.id;
+
+    const socketConnected = SocketService.isDeviceSocketConnected(deviceId);
+
+    const deviceRecord = await prisma.syncDevice.upsert({
+      where: { deviceId },
+      update: {
+        platform: data.platform || 'MOBILE_FLUTTER',
+        ...(data.appVersion ? { appVersion: data.appVersion } : {}),
+        ...(data.deviceModel ? { deviceModel: data.deviceModel } : {}),
+        lastAgentUserId: actorUser.id,
+        lastAgentName: fullName,
+        ...(data.communeId ? { communeId: data.communeId } : {}),
+        isOnline: true,
+        socketConnected,
+        lastSeenAt: now,
+        syncInProgress: Boolean(data.syncInProgress),
+        ...(data.lastSyncAt && !Number.isNaN(Date.parse(data.lastSyncAt))
+          ? { lastSyncAt: new Date(data.lastSyncAt) }
+          : {}),
+      },
+      create: {
+        deviceId,
+        platform: data.platform || 'MOBILE_FLUTTER',
+        appVersion: data.appVersion || null,
+        deviceModel: data.deviceModel || null,
+        lastAgentUserId: actorUser.id,
+        lastAgentName: fullName,
+        communeId: data.communeId || actorUser.communeId || null,
+        isActive: true,
+        isRevoked: false,
+        isOnline: true,
+        socketConnected,
+        lastSeenAt: now,
+        syncInProgress: Boolean(data.syncInProgress),
+        ...(data.lastSyncAt && !Number.isNaN(Date.parse(data.lastSyncAt))
+          ? { lastSyncAt: new Date(data.lastSyncAt) }
+          : {}),
+      },
+    });
+
+    const reportedIds = data.items.map((it) => it.clientGeneratedId);
+    const reconciledClientIds = [];
+
+    // Reconcile reported items against server-confirmed OfflineSyncMutation records
+    const confirmedMap = new Map();
+    if (prisma.offlineSyncMutation) {
+      const existingSnapshots = await prisma.deviceSyncQueueSnapshot.findMany({
+        where: {
+          deviceId,
+          agentUserId: actorUser.id,
+          localStatus: { in: ['PENDING', 'SYNCING', 'FAILED', 'CONFLICT'] },
+        },
+        select: { clientMutationId: true },
+      });
+      const candidateIds = Array.from(
+        new Set([...reportedIds, ...existingSnapshots.map((s) => s.clientMutationId)])
+      );
+      if (candidateIds.length > 0) {
+        const muts = await prisma.offlineSyncMutation.findMany({
+          where: {
+            clientMutationId: { in: candidateIds },
+            status: 'SUCCEEDED',
+          },
+        });
+        for (const m of muts) {
+          confirmedMap.set(m.clientMutationId, m);
+        }
+      }
+    }
+
+    // Mark previously declared (but no longer reported) non-confirmed items for this agent as STALE/SYNCED
+    await prisma.deviceSyncQueueSnapshot.updateMany({
+      where: {
+        deviceId,
+        agentUserId: actorUser.id,
+        clientMutationId: { notIn: reportedIds.length > 0 ? reportedIds : ['__none__'] },
+        localStatus: { in: ['PENDING', 'SYNCING', 'FAILED', 'CONFLICT'] },
+      },
+      data: {
+        localStatus: 'STALE',
+        reconciledAt: now,
+      },
+    });
+
+    for (const item of data.items) {
+      const confirmed = confirmedMap.get(item.clientGeneratedId);
+      const isAlreadyConfirmedOnServer = Boolean(confirmed && confirmed.documentsSynced !== false);
+      if (isAlreadyConfirmedOnServer && item.localStatus !== 'SYNCED') {
+        reconciledClientIds.push(item.clientGeneratedId);
+      }
+
+      const effectiveStatus = isAlreadyConfirmedOnServer ? 'SYNCED' : item.localStatus;
+      const effectiveSource = isAlreadyConfirmedOnServer ? 'SERVER_CONFIRMED' : 'DEVICE_DECLARED';
+      const effectiveServerId =
+        confirmed?.serverRecordId || confirmed?.personId || item.serverRecordId || null;
+
+      await prisma.deviceSyncQueueSnapshot.upsert({
+        where: {
+          deviceId_agentUserId_clientMutationId: {
+            deviceId,
+            agentUserId: actorUser.id,
+            clientMutationId: item.clientGeneratedId,
+          },
+        },
+        update: {
+          entityType: item.entityType,
+          localStatus: effectiveStatus,
+          queueSourceKind: effectiveSource,
+          displayLabel: item.displayLabel,
+          communeName: item.communeName || null,
+          parentClientMutationId: item.parentClientMutationId || null,
+          documentsCount: item.documentsCount || 0,
+          hasPhotos: Boolean(item.hasPhotos),
+          retryCount: item.retryCount || 0,
+          errorCode: isAlreadyConfirmedOnServer ? null : item.errorCode || null,
+          errorMessage: isAlreadyConfirmedOnServer ? null : item.errorMessage || null,
+          conflictCode: isAlreadyConfirmedOnServer ? null : item.conflictCode || null,
+          serverRecordId: effectiveServerId,
+          createdOfflineAt: new Date(item.createdOfflineAt),
+          lastAttemptAt:
+            item.lastAttemptAt && !Number.isNaN(Date.parse(item.lastAttemptAt))
+              ? new Date(item.lastAttemptAt)
+              : null,
+          nextRetryAt:
+            item.nextRetryAt && !Number.isNaN(Date.parse(item.nextRetryAt))
+              ? new Date(item.nextRetryAt)
+              : null,
+          reportedAt: now,
+          ...(isAlreadyConfirmedOnServer ? { reconciledAt: now } : {}),
+        },
+        create: {
+          deviceId,
+          agentUserId: actorUser.id,
+          clientMutationId: item.clientGeneratedId,
+          entityType: item.entityType,
+          localStatus: effectiveStatus,
+          queueSourceKind: effectiveSource,
+          displayLabel: item.displayLabel,
+          communeName: item.communeName || null,
+          parentClientMutationId: item.parentClientMutationId || null,
+          documentsCount: item.documentsCount || 0,
+          hasPhotos: Boolean(item.hasPhotos),
+          retryCount: item.retryCount || 0,
+          errorCode: isAlreadyConfirmedOnServer ? null : item.errorCode || null,
+          errorMessage: isAlreadyConfirmedOnServer ? null : item.errorMessage || null,
+          conflictCode: isAlreadyConfirmedOnServer ? null : item.conflictCode || null,
+          serverRecordId: effectiveServerId,
+          createdOfflineAt: new Date(item.createdOfflineAt),
+          lastAttemptAt:
+            item.lastAttemptAt && !Number.isNaN(Date.parse(item.lastAttemptAt))
+              ? new Date(item.lastAttemptAt)
+              : null,
+          nextRetryAt:
+            item.nextRetryAt && !Number.isNaN(Date.parse(item.nextRetryAt))
+              ? new Date(item.nextRetryAt)
+              : null,
+          reportedAt: now,
+          ...(isAlreadyConfirmedOnServer ? { reconciledAt: now } : {}),
+        },
+      });
+    }
+
+    // Also reconcile any stale snapshot row whose clientMutationId matches OfflineSyncMutation
+    if (confirmedMap.size > 0) {
+      for (const [cid, mut] of confirmedMap.entries()) {
+        await prisma.deviceSyncQueueSnapshot.updateMany({
+          where: {
+            deviceId,
+            agentUserId: actorUser.id,
+            clientMutationId: cid,
+            localStatus: { not: 'SYNCED' },
+          },
+          data: {
+            localStatus: 'SYNCED',
+            queueSourceKind: 'SERVER_CONFIRMED',
+            serverRecordId: mut.serverRecordId || mut.personId || null,
+            reconciledAt: now,
+          },
+        });
+      }
+    }
+
+    await recomputeDeviceQueueCounters(deviceId);
+
+    const pendingCommands = await SyncService.getPendingCommandsForDevice(deviceId, actorUser, {
+      restrictedMaintenance,
+    });
+
+    const refreshedDevice = await prisma.syncDevice.findUnique({ where: { deviceId } });
+    SocketService.emitItSyncEvent('sync:device_heartbeat', {
+      device: refreshedDevice || deviceRecord,
+      reconciledCount: reconciledClientIds.length,
+      timestamp: now.toISOString(),
+    });
+
+    return {
+      deviceId,
+      serverTimestamp: now.toISOString(),
+      maintenanceRestricted: restrictedMaintenance,
+      reconciledClientIds,
+      pendingCommands,
+    };
+  }
+
+  /**
+   * Lists eligible pending RemoteSyncCommands for an authenticated device/agent and promotes
+   * QUEUED_OFFLINE commands to DISPATCHED once delivered cleanly.
+   */
+  static async getPendingCommandsForDevice(rawDeviceId, actorUser, opts = {}) {
+    const deviceId = await assertAuthenticatedDeviceSession(actorUser, rawDeviceId, {
+      requireBoundSession: true,
+    });
+    const now = new Date();
+    const restrictedMaintenance = Boolean(opts.restrictedMaintenance);
+
+    await prisma.remoteSyncCommand.updateMany({
+      where: {
+        deviceId,
+        status: { in: ['QUEUED_OFFLINE', 'DISPATCHED'] },
+        expiresAt: { lte: now },
+      },
+      data: { status: 'EXPIRED' },
+    });
+
+    const candidates = await prisma.remoteSyncCommand.findMany({
+      where: {
+        deviceId,
+        status: { in: ['QUEUED_OFFLINE', 'DISPATCHED', 'EXECUTING'] },
+        expiresAt: { gt: now },
+        OR: [{ targetAgentUserId: null }, { targetAgentUserId: actorUser.id }],
+        ...(restrictedMaintenance ? { allowDuringMaintenance: true } : {}),
+      },
+      orderBy: { createdAt: 'asc' },
+    });
+
+    const dispatchedList = [];
+    for (const cmd of candidates) {
+      if (cmd.status === 'QUEUED_OFFLINE') {
+        const updated = await prisma.remoteSyncCommand.update({
+          where: { id: cmd.id },
+          data: {
+            status: 'DISPATCHED',
+            dispatchedAt: now,
+          },
+        });
+        dispatchedList.push(updated);
+        SocketService.emitItSyncEvent('sync:command_updated', updated);
+      } else {
+        dispatchedList.push(cmd);
+      }
+    }
+
+    return dispatchedList;
+  }
+
+  /**
+   * Acknowledges receipt & start of execution of a RemoteSyncCommand on the target device.
+   * Idempotent when re-sent after a lost ACK while already EXECUTING.
+   */
+  static async acknowledgeRemoteCommand(commandId, data, actorUser) {
+    const deviceId = await assertAuthenticatedDeviceSession(actorUser, data.deviceId, {
+      requireBoundSession: true,
+    });
+    const cmd = await prisma.remoteSyncCommand.findUnique({ where: { id: commandId } });
+    if (!cmd) {
+      throw new AppError('Commande de synchronisation introuvable.', 404, 'SYNC_COMMAND_NOT_FOUND');
+    }
+    if (cmd.deviceId !== deviceId) {
+      throw new AppError('Cette commande appartient à un autre appareil.', 403, 'COMMAND_DEVICE_MISMATCH');
+    }
+    if (cmd.targetAgentUserId && cmd.targetAgentUserId !== actorUser.id) {
+      throw new AppError(
+        'Cette commande cible un autre agent. Isolément strict des sessions maintenu.',
+        403,
+        'COMMAND_AGENT_MISMATCH'
+      );
+    }
+    if (cmd.status === 'CANCELLED' || cmd.status === 'EXPIRED' || (cmd.expiresAt && new Date(cmd.expiresAt) <= new Date())) {
+      if (cmd.status !== 'CANCELLED' && cmd.status !== 'EXPIRED') {
+        await prisma.remoteSyncCommand.update({ where: { id: cmd.id }, data: { status: 'EXPIRED' } });
+      }
+      throw new AppError('Cette commande a expiré ou a été annulée.', 409, 'COMMAND_NOT_EXECUTABLE');
+    }
+    if (['COMPLETED', 'PARTIAL', 'FAILED'].includes(cmd.status)) {
+      return cmd; // Idempotent guard for already-finished command
+    }
+    if (cmd.status === 'EXECUTING') {
+      return cmd; // Idempotent recovery on lost ACK
+    }
+
+    const updated = await prisma.remoteSyncCommand.update({
+      where: { id: cmd.id },
+      data: {
+        status: 'EXECUTING',
+        startedAt: cmd.startedAt || new Date(),
+        ...(data.totalItems > 0 ? { totalItems: data.totalItems } : {}),
+      },
+    });
+    await prisma.syncDevice.updateMany({
+      where: { deviceId },
+      data: { syncInProgress: true, lastSeenAt: new Date(), isOnline: true },
+    });
+    SocketService.emitItSyncEvent('sync:command_progress', updated);
+    return updated;
+  }
+
+  /**
+   * Updates chunk-by-chunk progress and final completion state of a RemoteSyncCommand.
+   */
+  static async reportRemoteCommandProgress(commandId, data, actorUser) {
+    const deviceId = await assertAuthenticatedDeviceSession(actorUser, data.deviceId, {
+      requireBoundSession: true,
+    });
+    const cmd = await prisma.remoteSyncCommand.findUnique({ where: { id: commandId } });
+    if (!cmd) {
+      throw new AppError('Commande de synchronisation introuvable.', 404, 'SYNC_COMMAND_NOT_FOUND');
+    }
+    if (cmd.deviceId !== deviceId) {
+      throw new AppError('Cette commande appartient à un autre appareil.', 403, 'COMMAND_DEVICE_MISMATCH');
+    }
+    if (cmd.targetAgentUserId && cmd.targetAgentUserId !== actorUser.id) {
+      throw new AppError('Cette commande cible un autre agent.', 403, 'COMMAND_AGENT_MISMATCH');
+    }
+    if (['CANCELLED', 'EXPIRED'].includes(cmd.status)) {
+      throw new AppError('Commande annulée ou expirée.', 409, 'COMMAND_NOT_EXECUTABLE');
+    }
+    if (['COMPLETED', 'PARTIAL', 'FAILED'].includes(cmd.status)) {
+      return cmd; // Idempotent if final progress report is retried after network glitch
+    }
+
+    const nextStatus = data.status || 'EXECUTING';
+    const isTerminal = ['COMPLETED', 'PARTIAL', 'FAILED'].includes(nextStatus);
+    const now = new Date();
+
+    const updated = await prisma.remoteSyncCommand.update({
+      where: { id: cmd.id },
+      data: {
+        status: nextStatus,
+        totalItems: Math.max(cmd.totalItems, data.totalItems || 0),
+        processedItems: data.processedItems || 0,
+        acceptedCount: data.acceptedCount || 0,
+        duplicateCount: data.duplicateCount || 0,
+        conflictCount: data.conflictCount || 0,
+        failedCount: data.failedCount || 0,
+        ...(data.resultSummary ? { resultSummary: data.resultSummary } : {}),
+        ...(isTerminal ? { completedAt: now } : {}),
+      },
+    });
+
+    if (isTerminal) {
+      await prisma.syncDevice.updateMany({
+        where: { deviceId },
+        data: {
+          syncInProgress: false,
+          lastSeenAt: now,
+          ...(data.acceptedCount > 0 || data.duplicateCount > 0 ? { lastSyncAt: now } : {}),
+        },
+      });
+      await recomputeDeviceQueueCounters(deviceId);
+      await recordAuditEvent({
+        actorId: actorUser.id,
+        actorRole: (actorUser.roles || []).join(',') || 'AGENT_TERRAIN',
+        action: `IT_REMOTE_SYNC_${nextStatus}`,
+        targetModule: 'SYNC',
+        targetEntityType: 'REMOTE_SYNC_COMMAND',
+        targetRecordId: cmd.id,
+        reason: `Exécution commande IT ${cmd.commandType} sur appareil ${deviceId}`,
+        newValues: {
+          commandId: cmd.id,
+          requestedByItUserId: cmd.requestedByItUserId,
+          totalItems: updated.totalItems,
+          acceptedCount: updated.acceptedCount,
+          duplicateCount: updated.duplicateCount,
+          conflictCount: updated.conflictCount,
+          failedCount: updated.failedCount,
+        },
+        outcome: nextStatus === 'FAILED' ? 'FAILED' : 'SUCCESS',
+      });
+    }
+
+    SocketService.emitItSyncEvent('sync:command_progress', updated);
+    return updated;
   }
 }
 

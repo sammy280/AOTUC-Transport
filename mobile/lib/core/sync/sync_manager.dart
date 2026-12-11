@@ -83,6 +83,9 @@ class SyncManager extends ChangeNotifier {
   String? _lastSummaryMessage;
   bool _lastSyncHadError = false;
   int _httpPushCallCount = 0;
+  int _heartbeatCallCount = 0;
+  String? _activeRemoteCommandId;
+  String? _lastRemoteCommandMessage;
   Timer? _autoSyncTimer;
 
   SyncManager({
@@ -105,6 +108,9 @@ class SyncManager extends ChangeNotifier {
   String? get lastSummaryMessage => _lastSummaryMessage;
   bool get lastSyncHadError => _lastSyncHadError;
   int get httpPushCallCount => _httpPushCallCount;
+  int get heartbeatCallCount => _heartbeatCallCount;
+  String? get activeRemoteCommandId => _activeRemoteCommandId;
+  String? get lastRemoteCommandMessage => _lastRemoteCommandMessage;
 
   static int computeBackoffDelaySeconds(int attemptCount) {
     return OfflineDatabase.computeBackoffSeconds(attemptCount);
@@ -182,8 +188,287 @@ class SyncManager extends ChangeNotifier {
           );
         }
       }
+
+      if (authToken.isNotEmpty) {
+        await sendHeartbeatAndCheckCommands(syncDeviceId);
+      }
     }
     return _isOnline;
+  }
+
+  /// Sends safe queue telemetry heartbeat to IT supervision, reconciles items already
+  /// confirmed by PostgreSQL, and executes any pending RemoteSyncCommand bound to this
+  /// device & authenticated agent.
+  Future<int> sendHeartbeatAndCheckCommands(
+    String syncDeviceId, {
+    bool isMaintenancePoll = false,
+  }) async {
+    if (authToken.isEmpty || agentUserId.isEmpty || agentUserId == '_anon') {
+      return 0;
+    }
+
+    try {
+      final safeItems = await OfflineDatabase.instance.buildSafeQueueTelemetry(
+        agentUserId: agentUserId,
+      );
+      _heartbeatCallCount++;
+
+      final uri = Uri.parse('$backendBaseUrl/api/v1/sync/device-heartbeat');
+      final response = await _httpClient
+          .post(
+            uri,
+            headers: {
+              'Authorization': 'Bearer $authToken',
+              'X-Device-Id': syncDeviceId,
+              'Content-Type': 'application/json',
+            },
+            body: jsonEncode({
+              'deviceId': syncDeviceId,
+              'platform': 'MOBILE_FLUTTER',
+              'appVersion': '2.0.0',
+              'syncInProgress': isSyncing,
+              'lastSyncAt': _lastSyncedAt,
+              'items': safeItems,
+            }),
+          )
+          .timeout(const Duration(seconds: 6));
+
+      if (response.statusCode == 401 || response.statusCode == 403) {
+        await authService?.handleHttpStatusRejection(response);
+        return 0;
+      }
+      if (response.statusCode == 503) {
+        if (!isMaintenancePoll) {
+          await authService?.handleMaintenanceResponse(response);
+        }
+        return 0;
+      }
+      if (response.statusCode != 200) {
+        return 0;
+      }
+
+      _isOnline = true;
+      _hasVerifiedConnectivity = true;
+
+      final body = jsonDecode(response.body) as Map<String, dynamic>?;
+      final data = body?['data'] as Map<String, dynamic>?;
+      if (data == null) return 0;
+
+      final rawReconciled = (data['reconciledClientIds'] as List<dynamic>?) ?? [];
+      final reconciledIds = rawReconciled.map((e) => e.toString()).toList();
+      if (reconciledIds.isNotEmpty) {
+        await OfflineDatabase.instance.reconcileServerConfirmedIds(
+          agentUserId: agentUserId,
+          clientIds: reconciledIds,
+        );
+        notifyListeners();
+      }
+
+      final rawCommands = (data['pendingCommands'] as List<dynamic>?) ?? [];
+      int executedCount = 0;
+      for (final rawCmd in rawCommands) {
+        if (rawCmd is! Map) continue;
+        final cmd = Map<String, dynamic>.from(rawCmd);
+        final targetAgent = cmd['targetAgentUserId']?.toString();
+        if (targetAgent != null &&
+            targetAgent.isNotEmpty &&
+            targetAgent != agentUserId) {
+          // Strict shared-phone isolation: ignore commands targeting a different agent
+          continue;
+        }
+        if (isMaintenancePoll && cmd['allowDuringMaintenance'] != true) {
+          continue;
+        }
+        await executeRemoteCommand(cmd, syncDeviceId);
+        executedCount++;
+        break; // Sequential execution prevents concurrent push overlap
+      }
+      return executedCount;
+    } catch (_) {
+      return 0;
+    }
+  }
+
+  /// Quietly polls only IT-authorized `allowDuringMaintenance` sync commands while
+  /// Maintenance Mode remains locked on UI (never unlocks app screens or triggers `/sync/pull`).
+  Future<int> pollMaintenanceRemoteCommands(String syncDeviceId) async {
+    return await sendHeartbeatAndCheckCommands(
+      syncDeviceId,
+      isMaintenancePoll: true,
+    );
+  }
+
+  Future<bool> _reportCommandProgress(
+    String syncDeviceId, {
+    required String remoteCommandId,
+    required String status,
+    required int totalItems,
+    required int processedItems,
+    required int acceptedCount,
+    required int duplicateCount,
+    required int conflictCount,
+    required int failedCount,
+  }) async {
+    try {
+      final uri =
+          Uri.parse('$backendBaseUrl/api/v1/sync/commands/$remoteCommandId/progress');
+      final res = await _httpClient
+          .post(
+            uri,
+            headers: {
+              if (authToken.isNotEmpty) 'Authorization': 'Bearer $authToken',
+              'X-Device-Id': syncDeviceId,
+              'X-IT-Sync-Command-Id': remoteCommandId,
+              'Content-Type': 'application/json',
+            },
+            body: jsonEncode({
+              'deviceId': syncDeviceId,
+              'status': status,
+              'totalItems': totalItems,
+              'processedItems': processedItems,
+              'acceptedCount': acceptedCount,
+              'duplicateCount': duplicateCount,
+              'conflictCount': conflictCount,
+              'failedCount': failedCount,
+            }),
+          )
+          .timeout(const Duration(seconds: 6));
+      return res.statusCode >= 200 && res.statusCode < 300;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  /// Executes a server-verified IT RemoteSyncCommand under the active authenticated agent.
+  /// Never exposes or syncs another agent's drafts, and never deletes local SQLite data
+  /// if ACK, push, or completion fails or expires.
+  Future<SyncBatchSummary> executeRemoteCommand(
+    Map<String, dynamic> command,
+    String syncDeviceId,
+  ) async {
+    final commandId = (command['id'] ?? '').toString().trim();
+    final commandType = (command['commandType'] ?? 'SYNC_ALL').toString().toUpperCase();
+    final targetAgent = command['targetAgentUserId']?.toString();
+    final allowDuringMaintenance = command['allowDuringMaintenance'] == true;
+
+    if (commandId.isEmpty) {
+      return SyncBatchSummary(
+        totalItems: 0,
+        accepted: 0,
+        duplicates: 0,
+        conflicts: 0,
+        failed: 0,
+        message: 'Identifiant de commande distant invalide.',
+        timestamp: DateTime.now(),
+      );
+    }
+
+    if (targetAgent != null &&
+        targetAgent.isNotEmpty &&
+        targetAgent != agentUserId) {
+      return SyncBatchSummary(
+        totalItems: 0,
+        accepted: 0,
+        duplicates: 0,
+        conflicts: 0,
+        failed: 0,
+        message: 'Isolation multi-agent : commande refusée pour un autre agent.',
+        timestamp: DateTime.now(),
+      );
+    }
+
+    List<String>? scopedClientIds;
+    final rawIds = command['clientGeneratedIds'];
+    if ((commandType == 'SYNC_BATCH' || commandType == 'SYNC_SINGLE') &&
+        rawIds is List &&
+        rawIds.isNotEmpty) {
+      final seeds = rawIds.map((e) => e.toString()).where((e) => e.isNotEmpty).toList();
+      scopedClientIds = await OfflineDatabase.instance.expandDependenciesForClientIds(
+        agentUserId: agentUserId,
+        seedClientIds: seeds,
+      );
+    }
+
+    final initialMeta = await OfflineDatabase.instance.getDraftsMetadataForAgent(
+      agentUserId: agentUserId,
+    );
+    final actionableSet = initialMeta
+        .where((r) {
+          final st = OfflineDatabase.normalizeStatus(r['sync_status']?.toString());
+          return st != 'SYNCED';
+        })
+        .map((r) => r['client_id']?.toString() ?? '')
+        .where((id) => id.isNotEmpty)
+        .toSet();
+    final expectedTotal = scopedClientIds != null
+        ? scopedClientIds.where(actionableSet.contains).length
+        : actionableSet.length;
+
+    // Step 1: Send idempotent ACK
+    try {
+      final ackUri =
+          Uri.parse('$backendBaseUrl/api/v1/sync/commands/$commandId/ack');
+      final ackRes = await _httpClient
+          .post(
+            ackUri,
+            headers: {
+              if (authToken.isNotEmpty) 'Authorization': 'Bearer $authToken',
+              'X-Device-Id': syncDeviceId,
+              'X-IT-Sync-Command-Id': commandId,
+              'Content-Type': 'application/json',
+            },
+            body: jsonEncode({
+              'deviceId': syncDeviceId,
+              'totalItems': expectedTotal,
+            }),
+          )
+          .timeout(const Duration(seconds: 6));
+
+      if (ackRes.statusCode < 200 || ackRes.statusCode >= 300) {
+        if (ackRes.statusCode == 401 || ackRes.statusCode == 403) {
+          await authService?.handleHttpStatusRejection(ackRes);
+        }
+        return SyncBatchSummary(
+          totalItems: expectedTotal,
+          accepted: 0,
+          duplicates: 0,
+          conflicts: 0,
+          failed: 0,
+          message: 'Accusé de réception refusé (${ackRes.statusCode}). Dossiers conservés localement.',
+          timestamp: DateTime.now(),
+        );
+      }
+    } catch (_) {
+      return SyncBatchSummary(
+        totalItems: expectedTotal,
+        accepted: 0,
+        duplicates: 0,
+        conflicts: 0,
+        failed: 0,
+        networkFailed: true,
+        message: 'Réseau indisponible pour démarrer la commande distante.',
+        timestamp: DateTime.now(),
+      );
+    }
+
+    _activeRemoteCommandId = commandId;
+    _lastRemoteCommandMessage = 'Synchronisation IT ($commandType) en cours...';
+    notifyListeners();
+
+    try {
+      return await synchronizePendingDrafts(
+        syncDeviceId,
+        trigger: 'REMOTE_$commandType',
+        onlyClientIds: scopedClientIds,
+        onlyFailedOrConflict: commandType == 'RETRY_FAILED',
+        remoteCommandId: commandId,
+        maintenanceCommandHeaderId: allowDuringMaintenance ? commandId : null,
+      );
+    } finally {
+      _activeRemoteCommandId = null;
+      _lastRemoteCommandMessage = null;
+      notifyListeners();
+    }
   }
 
   Future<bool> _hasPendingOrDueRetries() async {
@@ -473,13 +758,16 @@ class SyncManager extends ChangeNotifier {
     return null;
   }
 
-  /// Synchronizes all pending offline drafts for [agentUserId] in strict dependency order:
+  /// Synchronizes pending offline drafts for [agentUserId] in strict dependency order:
   /// OWNER -> DRIVER -> VEHICLE -> DOCUMENT.
   /// Prevents simultaneous duplicate synchronization via an in-flight mutex.
   Future<SyncBatchSummary> synchronizePendingDrafts(
     String syncDeviceId, {
     String trigger = 'MANUAL',
     List<String>? onlyClientIds,
+    bool onlyFailedOrConflict = false,
+    String? remoteCommandId,
+    String? maintenanceCommandHeaderId,
   }) async {
     // 1. Prevent simultaneous duplicate synchronization
     final existingFuture = _activeSyncByAgent[agentUserId];
@@ -502,6 +790,9 @@ class SyncManager extends ChangeNotifier {
       syncDeviceId,
       trigger: trigger,
       onlyClientIds: onlyClientIds,
+      onlyFailedOrConflict: onlyFailedOrConflict,
+      remoteCommandId: remoteCommandId,
+      maintenanceCommandHeaderId: maintenanceCommandHeaderId,
     );
     _activeSyncByAgent[agentUserId] = syncFuture;
 
@@ -516,6 +807,9 @@ class SyncManager extends ChangeNotifier {
     String syncDeviceId, {
     required String trigger,
     List<String>? onlyClientIds,
+    bool onlyFailedOrConflict = false,
+    String? remoteCommandId,
+    String? maintenanceCommandHeaderId,
   }) async {
     _isSyncing = true;
     _processedInBatch = 0;
@@ -529,15 +823,57 @@ class SyncManager extends ChangeNotifier {
       );
 
       // 2. Retry eligible FAILED drafts:
-      // - MANUAL / BATCH_RETRY: reset all retryable FAILED drafts immediately
+      // - MANUAL / BATCH_RETRY / REMOTE_IT: reset eligible FAILED drafts cleanly
       // - AUTO_RECONNECT / AUTO_BACKOFF_RETRY: reset retryable FAILED drafts whose backoff delay has elapsed
       final now = DateTime.now();
       final isAutoTrigger =
           trigger == 'AUTO_RECONNECT' || trigger == 'AUTO_BACKOFF_RETRY';
-      if (trigger == 'AUTO_RECONNECT' ||
-          trigger == 'AUTO_BACKOFF_RETRY' ||
-          trigger == 'MANUAL' ||
-          trigger == 'BATCH_RETRY') {
+      final isRemoteTrigger = trigger.startsWith('REMOTE_');
+      Set<String>? failedOnlyIds;
+
+      if (onlyFailedOrConflict) {
+        final metaBefore = await OfflineDatabase.instance.getDraftsMetadataForAgent(
+          agentUserId: agentUserId,
+        );
+        final seeds = metaBefore
+            .where((r) {
+              final st = OfflineDatabase.normalizeStatus(r['sync_status']?.toString());
+              return st == 'FAILED' || st == 'CONFLICT';
+            })
+            .map((r) => r['client_id']?.toString() ?? '')
+            .where((id) => id.isNotEmpty)
+            .toList();
+        if (seeds.isNotEmpty) {
+          final expanded = await OfflineDatabase.instance.expandDependenciesForClientIds(
+            agentUserId: agentUserId,
+            seedClientIds: seeds,
+          );
+          failedOnlyIds = expanded.toSet();
+          for (final cid in expanded) {
+            await OfflineDatabase.instance.resetDraftForRetry(
+              clientId: cid,
+              agentUserId: agentUserId,
+            );
+          }
+        } else {
+          failedOnlyIds = <String>{};
+        }
+      } else if (onlyClientIds != null && onlyClientIds.isNotEmpty && isRemoteTrigger) {
+        // IT SYNC_BATCH / SYNC_SINGLE may explicitly target a FAILED draft
+        for (final cid in onlyClientIds) {
+          await OfflineDatabase.instance.resetDraftForRetry(
+            clientId: cid,
+            agentUserId: agentUserId,
+          );
+        }
+      }
+
+      if (!onlyFailedOrConflict &&
+          (trigger == 'AUTO_RECONNECT' ||
+              trigger == 'AUTO_BACKOFF_RETRY' ||
+              trigger == 'MANUAL' ||
+              trigger == 'BATCH_RETRY' ||
+              trigger == 'REMOTE_SYNC_ALL')) {
         final metaRows = await OfflineDatabase.instance.getDraftsMetadataForAgent(
           agentUserId: agentUserId,
         );
@@ -569,7 +905,11 @@ class SyncManager extends ChangeNotifier {
         agentUserId: agentUserId,
       );
 
-      if (onlyClientIds != null && onlyClientIds.isNotEmpty) {
+      if (failedOnlyIds != null) {
+        pending = pending
+            .where((row) => failedOnlyIds!.contains(row['client_id']?.toString()))
+            .toList();
+      } else if (onlyClientIds != null && onlyClientIds.isNotEmpty) {
         final targetSet = onlyClientIds.toSet();
         pending = pending
             .where((row) => targetSet.contains(row['client_id']?.toString()))
@@ -580,6 +920,19 @@ class SyncManager extends ChangeNotifier {
         const msg = 'Aucun dossier en attente de synchronisation.';
         _lastSummaryMessage = msg;
         _lastSyncHadError = false;
+        if (remoteCommandId != null) {
+          await _reportCommandProgress(
+            syncDeviceId,
+            remoteCommandId: remoteCommandId,
+            status: 'COMPLETED',
+            totalItems: 0,
+            processedItems: 0,
+            acceptedCount: 0,
+            duplicateCount: 0,
+            conflictCount: 0,
+            failedCount: 0,
+          );
+        }
         return SyncBatchSummary(
           totalItems: 0,
           accepted: 0,
@@ -718,16 +1071,21 @@ class SyncManager extends ChangeNotifier {
 
         try {
           _httpPushCallCount++;
+          final cmdHeader = maintenanceCommandHeaderId ?? remoteCommandId;
           final response = await _httpClient
               .post(
                 uri,
                 headers: {
                   if (authToken.isNotEmpty) 'Authorization': 'Bearer $authToken',
                   'X-Device-Id': syncDeviceId,
+                  if (cmdHeader != null && cmdHeader.isNotEmpty)
+                    'X-IT-Sync-Command-Id': cmdHeader,
                   'Content-Type': 'application/json',
                 },
                 body: jsonEncode({
                   'deviceId': syncDeviceId,
+                  if (remoteCommandId != null) 'remoteCommandId': remoteCommandId,
+                  'triggerType': trigger,
                   'items': chunkItems,
                 }),
               )
@@ -812,8 +1170,24 @@ class SyncManager extends ChangeNotifier {
                 _processedInBatch++;
               }
             }
+
+            if (remoteCommandId != null) {
+              await _reportCommandProgress(
+                syncDeviceId,
+                remoteCommandId: remoteCommandId,
+                status: 'EXECUTING',
+                totalItems: pending.length,
+                processedItems: _processedInBatch,
+                acceptedCount: acceptedCount,
+                duplicateCount: duplicateCount,
+                conflictCount: conflictCount,
+                failedCount: failedCount,
+              );
+            }
           } else if (response.statusCode == 503) {
-            await authService?.handleMaintenanceResponse(response);
+            if (remoteCommandId == null) {
+              await authService?.handleMaintenanceResponse(response);
+            }
             const maintMsg =
                 'Maintenance système en cours : vos dossiers et photos restent en file locale (PENDING) et synchroniseront après rétablissement.';
             for (final item in chunkItems) {
@@ -919,6 +1293,23 @@ class SyncManager extends ChangeNotifier {
             );
       _lastSummaryMessage = summaryMsg;
 
+      if (remoteCommandId != null) {
+        final terminalStatus = (failedCount == 0 && conflictCount == 0 && !networkFailed && !maintenanceBlocked)
+            ? 'COMPLETED'
+            : ((acceptedCount + duplicateCount) > 0 ? 'PARTIAL' : 'FAILED');
+        await _reportCommandProgress(
+          syncDeviceId,
+          remoteCommandId: remoteCommandId,
+          status: terminalStatus,
+          totalItems: pending.length,
+          processedItems: _processedInBatch,
+          acceptedCount: acceptedCount,
+          duplicateCount: duplicateCount,
+          conflictCount: conflictCount,
+          failedCount: failedCount,
+        );
+      }
+
       return SyncBatchSummary(
         totalItems: pending.length,
         accepted: acceptedCount,
@@ -950,6 +1341,19 @@ class SyncManager extends ChangeNotifier {
       }
       _lastSyncHadError = true;
       _lastSummaryMessage = netMsg;
+      if (remoteCommandId != null) {
+        await _reportCommandProgress(
+          syncDeviceId,
+          remoteCommandId: remoteCommandId,
+          status: 'FAILED',
+          totalItems: _totalInBatch,
+          processedItems: _processedInBatch,
+          acceptedCount: 0,
+          duplicateCount: 0,
+          conflictCount: 0,
+          failedCount: interruptedCount,
+        );
+      }
       return SyncBatchSummary(
         totalItems: interruptedCount,
         accepted: 0,

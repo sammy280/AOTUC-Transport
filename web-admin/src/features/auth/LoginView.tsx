@@ -29,6 +29,7 @@ import {
   findEnrolledUser,
   EnrolledUserSummary,
 } from '../../utils/offlineAuthService';
+import { getRegisteredDeviceId } from '../../utils/offlineStore';
 
 interface LoginViewProps {
   onLoginSuccess: (user: UserContext, token?: string, isOffline?: boolean, refreshToken?: string) => void;
@@ -154,13 +155,23 @@ export const LoginView: React.FC<LoginViewProps> = ({
       const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
       const timeoutId = controller ? setTimeout(() => controller.abort(), 20000) : null;
       try {
+        const deviceId = getRegisteredDeviceId();
+        const deviceName =
+          typeof navigator !== 'undefined' && navigator.userAgent
+            ? `Web Admin (${navigator.userAgent.slice(0, 70)})`
+            : 'Web Admin Browser';
         const res = await fetch(buildApiUrl('/api/v1/auth/login'), {
           method: 'POST',
           cache: 'no-store',
-          headers: { 'Content-Type': 'application/json' },
+          headers: {
+            'Content-Type': 'application/json',
+            'X-Device-Id': deviceId,
+          },
           body: JSON.stringify({
             identifier: cleanIdentifier,
             password: cleanPassword,
+            deviceId,
+            deviceName,
           }),
           signal: controller?.signal,
         });

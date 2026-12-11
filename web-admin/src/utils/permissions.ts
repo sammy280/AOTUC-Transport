@@ -88,6 +88,8 @@ export const PERMISSIONS = {
   CHAT_ACCESS: 'chat.access',
   CHAT_RESPOND: 'chat.respond',
   CHAT_MANAGE_ALL: 'chat.manage_all',
+  SYNC_SUPERVISE: 'sync.supervise',
+  SYNC_TRIGGER_REMOTE: 'sync.trigger_remote',
 } as const;
 
 export type PermissionKey = typeof PERMISSIONS[keyof typeof PERMISSIONS];
@@ -227,6 +229,8 @@ export const ROLE_PERMISSIONS: Record<RoleType, PermissionKey[]> = {
     PERMISSIONS.CHAT_ACCESS,
     PERMISSIONS.CHAT_RESPOND,
     PERMISSIONS.CHAT_MANAGE_ALL,
+    PERMISSIONS.SYNC_SUPERVISE,
+    PERMISSIONS.SYNC_TRIGGER_REMOTE,
   ],
   CHEF_SERVICE: [
     PERMISSIONS.APPLICATIONS_REVIEW_L2,

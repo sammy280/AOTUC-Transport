@@ -157,6 +157,10 @@ class MobileUser {
 
   bool get isIT => roles.contains('IT');
 
+  bool get canSuperviseSync => permissions.contains('sync.supervise') || isIT;
+
+  bool get canTriggerRemoteSync => permissions.contains('sync.trigger_remote') || isIT;
+
   /// Whether this user has authority to register drivers, owners, and vehicles in the field.
   bool get canRegisterFieldRecords {
     if (permissions.isNotEmpty) {

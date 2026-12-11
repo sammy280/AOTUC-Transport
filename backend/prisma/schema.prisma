@@ -136,6 +136,11 @@ model User {
   responsibleConversations    Conversation[]         @relation("ResponsibleConversations")
   sentChatMessages            ChatMessage[]          @relation("SentChatMessages")
   uploadedChatAttachments     ChatAttachment[]       @relation("UploadedChatAttachments")
+  lastSeenDevices             SyncDevice[]           @relation("DeviceLastAgent")
+  syncDeviceSessions          SyncDeviceSession[]    @relation("UserSyncDeviceSessions")
+  syncQueueSnapshots          DeviceSyncQueueSnapshot[] @relation("SnapshotAgent")
+  targetedSyncCommands        RemoteSyncCommand[]    @relation("TargetAgentSyncCommands")
+  requestedSyncCommands       RemoteSyncCommand[]    @relation("RequestedSyncCommands")
 
 
   @@index([phoneNumber])
@@ -1512,4 +1517,176 @@ model OfflineSyncMutation {
   @@index([serverRecordId])
   @@index([entityType])
   @@map("offline_sync_mutations")
+}
+
+// ==============================================================================
+// 14. IT GLOBAL OFFLINE SYNC SUPERVISION, DEVICE SECURITY & REMOTE COMMANDS
+// ==============================================================================
+
+model SyncDevice {
+  id                  String    @id @default(uuid())
+  deviceId            String    @unique @map("device_id")
+  platform            String    @default("MOBILE_FLUTTER") // MOBILE_FLUTTER | WEB_ADMIN
+  appVersion          String?   @map("app_version")
+  deviceModel         String?   @map("device_model")
+  lastAgentUserId     String?   @map("last_agent_user_id")
+  lastAgentName       String?   @map("last_agent_name")
+  communeId           String?   @map("commune_id")
+  isActive            Boolean   @default(true) @map("is_active")
+  isRevoked           Boolean   @default(false) @map("is_revoked")
+  revokedAt           DateTime? @map("revoked_at")
+  revokedByUserId     String?   @map("revoked_by_user_id")
+  revocationReason    String?   @map("revocation_reason")
+  deactivatedAt       DateTime? @map("deactivated_at")
+  deactivatedByUserId String?   @map("deactivated_by_user_id")
+  deactivationReason  String?   @map("deactivation_reason")
+  isOnline            Boolean   @default(false) @map("is_online")
+  socketConnected     Boolean   @default(false) @map("socket_connected")
+  lastSeenAt          DateTime  @default(now()) @map("last_seen_at")
+  lastSyncAt          DateTime? @map("last_sync_at")
+  syncInProgress      Boolean   @default(false) @map("sync_in_progress")
+  pendingCount        Int       @default(0) @map("pending_count")
+  failedCount         Int       @default(0) @map("failed_count")
+  conflictCount       Int       @default(0) @map("conflict_count")
+  syncedCount         Int       @default(0) @map("synced_count")
+  createdAt           DateTime  @default(now()) @map("created_at")
+  updatedAt           DateTime  @updatedAt @map("updated_at")
+
+  lastAgent  User?                     @relation("DeviceLastAgent", fields: [lastAgentUserId], references: [id], onDelete: SetNull)
+  sessions   SyncDeviceSession[]
+  queueItems DeviceSyncQueueSnapshot[]
+  commands   RemoteSyncCommand[]
+
+  @@index([isOnline, lastSeenAt])
+  @@index([isActive, isRevoked])
+  @@index([lastAgentUserId])
+  @@index([communeId])
+  @@map("sync_devices")
+}
+
+model SyncDeviceSession {
+  id                String    @id @default(uuid())
+  deviceId          String    @map("device_id")
+  userId            String    @map("user_id")
+  tokenFamily       String    @map("token_family")
+  sessionSecretHash String    @map("session_secret_hash")
+  isActive          Boolean   @default(true) @map("is_active")
+  revokedAt         DateTime? @map("revoked_at")
+  revokedReason     String?   @map("revoked_reason")
+  ipAddress         String?   @map("ip_address")
+  userAgent         String?   @map("user_agent")
+  lastSeenAt        DateTime  @default(now()) @map("last_seen_at")
+  createdAt         DateTime  @default(now()) @map("created_at")
+  updatedAt         DateTime  @updatedAt @map("updated_at")
+
+  device SyncDevice @relation(fields: [deviceId], references: [deviceId], onDelete: Restrict)
+  user   User       @relation("UserSyncDeviceSessions", fields: [userId], references: [id], onDelete: Restrict)
+
+  @@unique([deviceId, userId, tokenFamily])
+  @@index([deviceId, isActive])
+  @@index([userId, isActive])
+  @@map("sync_device_sessions")
+}
+
+model DeviceSyncQueueSnapshot {
+  id                     String    @id @default(uuid())
+  deviceId               String    @map("device_id")
+  agentUserId            String    @map("agent_user_id")
+  clientMutationId       String    @map("client_mutation_id")
+  entityType             String    @map("entity_type")
+  localStatus            String    @map("local_status") // PENDING | SYNCING | FAILED | CONFLICT | SYNCED | STALE
+  queueSourceKind        String    @default("DEVICE_DECLARED") @map("queue_source_kind") // DEVICE_DECLARED | SERVER_CONFIRMED
+  displayLabel           String    @map("display_label")
+  communeName            String?   @map("commune_name")
+  parentClientMutationId String?   @map("parent_client_mutation_id")
+  documentsCount         Int       @default(0) @map("documents_count")
+  hasPhotos              Boolean   @default(false) @map("has_photos")
+  retryCount             Int       @default(0) @map("retry_count")
+  errorCode              String?   @map("error_code")
+  errorMessage           String?   @map("error_message")
+  conflictCode           String?   @map("conflict_code")
+  serverRecordId         String?   @map("server_record_id")
+  createdOfflineAt       DateTime  @map("created_offline_at")
+  lastAttemptAt          DateTime? @map("last_attempt_at")
+  nextRetryAt            DateTime? @map("next_retry_at")
+  reportedAt             DateTime  @default(now()) @map("reported_at")
+  reconciledAt           DateTime? @map("reconciled_at")
+  updatedAt              DateTime  @updatedAt @map("updated_at")
+
+  device SyncDevice @relation(fields: [deviceId], references: [deviceId], onDelete: Restrict)
+  agent  User       @relation("SnapshotAgent", fields: [agentUserId], references: [id], onDelete: Restrict)
+
+  @@unique([deviceId, agentUserId, clientMutationId])
+  @@index([agentUserId, localStatus])
+  @@index([entityType, localStatus])
+  @@index([clientMutationId])
+  @@index([reportedAt])
+  @@map("device_sync_queue_snapshots")
+}
+
+model RemoteSyncCommand {
+  id                     String    @id @default(uuid())
+  idempotencyKey         String?   @unique @map("idempotency_key")
+  deviceId               String    @map("device_id")
+  targetAgentUserId      String?   @map("target_agent_user_id")
+  requestedByItUserId    String    @map("requested_by_it_user_id")
+  requestedByItEmail     String    @map("requested_by_it_email")
+  commandType            String    @map("command_type") // SYNC_ALL | RETRY_FAILED | SYNC_BATCH | SYNC_SINGLE
+  clientGeneratedIds     Json?     @map("client_generated_ids")
+  reason                 String
+  status                 String    @default("QUEUED_OFFLINE") // QUEUED_OFFLINE | DISPATCHED | EXECUTING | COMPLETED | PARTIAL | FAILED | EXPIRED | CANCELLED
+  allowDuringMaintenance Boolean   @default(false) @map("allow_during_maintenance")
+  expiresAt              DateTime  @map("expires_at")
+  totalItems             Int       @default(0) @map("total_items")
+  processedItems         Int       @default(0) @map("processed_items")
+  acceptedCount          Int       @default(0) @map("accepted_count")
+  duplicateCount         Int       @default(0) @map("duplicate_count")
+  conflictCount          Int       @default(0) @map("conflict_count")
+  failedCount            Int       @default(0) @map("failed_count")
+  resultSummary          Json?     @map("result_summary")
+  dispatchedAt           DateTime? @map("dispatched_at")
+  startedAt              DateTime? @map("started_at")
+  completedAt            DateTime? @map("completed_at")
+  cancelledAt            DateTime? @map("cancelled_at")
+  cancelledByUserId      String?   @map("cancelled_by_user_id")
+  cancelReason           String?   @map("cancel_reason")
+  createdAt              DateTime  @default(now()) @map("created_at")
+  updatedAt              DateTime  @updatedAt @map("updated_at")
+
+  device        SyncDevice       @relation(fields: [deviceId], references: [deviceId], onDelete: Restrict)
+  targetAgent   User?            @relation("TargetAgentSyncCommands", fields: [targetAgentUserId], references: [id], onDelete: Restrict)
+  requestedByIt User             @relation("RequestedSyncCommands", fields: [requestedByItUserId], references: [id], onDelete: Restrict)
+  attemptLogs   SyncAttemptLog[]
+
+  @@index([deviceId, status])
+  @@index([status, expiresAt])
+  @@index([requestedByItUserId])
+  @@map("remote_sync_commands")
+}
+
+model SyncAttemptLog {
+  id                String   @id @default(uuid())
+  commandId         String?  @map("command_id")
+  deviceId          String?  @map("device_id")
+  agentUserId       String   @map("agent_user_id")
+  triggeredByUserId String   @map("triggered_by_user_id")
+  triggeredByRole   String   @map("triggered_by_role")
+  triggerType       String   @map("trigger_type")
+  clientMutationId  String   @map("client_mutation_id")
+  entityType        String   @map("entity_type")
+  outcome           String   // SUCCESS | ALREADY_SYNCED | DUPLICATE | CONFLICT | ERROR | MAINTENANCE_DEFERRED
+  errorCode         String?  @map("error_code")
+  errorMessage      String?  @map("error_message")
+  conflictCode      String?  @map("conflict_code")
+  serverRecordId    String?  @map("server_record_id")
+  sourceKind        String   @default("SERVER_RECEIVED") @map("source_kind")
+  createdAt         DateTime @default(now()) @map("created_at")
+
+  command RemoteSyncCommand? @relation(fields: [commandId], references: [id], onDelete: Restrict)
+
+  @@index([clientMutationId, createdAt])
+  @@index([deviceId, createdAt])
+  @@index([agentUserId, createdAt])
+  @@index([outcome, createdAt])
+  @@map("sync_attempt_logs")
 }

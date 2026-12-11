@@ -1,5 +1,7 @@
+import 'dart:async';
 import 'package:flutter/material.dart';
 import '../../../core/auth/auth_service.dart';
+import '../../../core/sync/sync_manager.dart';
 
 class MaintenanceScreen extends StatefulWidget {
   final AuthService authService;
@@ -15,6 +17,30 @@ class MaintenanceScreen extends StatefulWidget {
 
 class _MaintenanceScreenState extends State<MaintenanceScreen> {
   bool _isChecking = false;
+  Timer? _maintenanceSyncTimer;
+
+  @override
+  void initState() {
+    super.initState();
+    _pollAuthorizedMaintenanceSync();
+    _maintenanceSyncTimer = Timer.periodic(const Duration(seconds: 25), (_) {
+      _pollAuthorizedMaintenanceSync();
+    });
+  }
+
+  Future<void> _pollAuthorizedMaintenanceSync() async {
+    if (!widget.authService.isAuthenticated) return;
+    try {
+      final devId = await widget.authService.getOrCreateDeviceId();
+      await SyncManager.sharedFor(widget.authService).pollMaintenanceRemoteCommands(devId);
+    } catch (_) {}
+  }
+
+  @override
+  void dispose() {
+    _maintenanceSyncTimer?.cancel();
+    super.dispose();
+  }
 
   Future<void> _handleRefresh() async {
     if (_isChecking) return;

@@ -4,6 +4,7 @@ import prisma from '../utils/prisma.js';
 import { RevocationRegistry } from './authMiddleware.js';
 import MaintenanceService from '../modules/it/maintenance.service.js';
 import { recordAuditEvent } from '../utils/auditHelper.js';
+import { verifyAuthorizedMaintenanceSyncAccess } from '../modules/sync/syncMaintenanceGate.js';
 
 const MAINTENANCE_EXEMPT_EXACT = new Set([
   '/api/v1/health',
@@ -125,6 +126,16 @@ export async function enforceGlobalMaintenance(req, res, next) {
     return next();
   }
 
+  // Strictly controlled Maintenance exception for verified IT-authorized remote sync only
+  const syncException = await verifyAuthorizedMaintenanceSyncAccess({
+    req,
+    revocationRegistry: RevocationRegistry,
+    recordAuditOnSuccess: true,
+  });
+  if (syncException.allowed) {
+    return next();
+  }
+
   // Non-blocking audit trail for blocked non-IT access attempts during maintenance
   if (check.actorId) {
     recordAuditEvent({
@@ -134,7 +145,7 @@ export async function enforceGlobalMaintenance(req, res, next) {
       targetModule: 'SECURITY',
       targetEntityType: 'SYSTEM',
       targetRecordId: 'GLOBAL',
-      reason: `Accès bloqué pendant le mode Maintenance sur ${req.method} ${normalizedPath}`,
+      reason: `Accès bloqué pendant le mode Maintenance sur ${req.method} ${normalizedPath}${syncException.reason ? ` (${syncException.reason})` : ''}`,
       outcome: 'DENIED',
       ipAddress: req.ip || req.headers['x-forwarded-for'] || req.socket?.remoteAddress,
       userAgent: req.headers['user-agent'],

@@ -1,3 +1,5 @@
+import { getRegisteredDeviceId } from './offlineStore';
+
 /**
  * Centralized API URL & Auth Token Helper for Web Admin.
  *
@@ -164,10 +166,14 @@ export async function refreshAuthSessionOnce(forceLogoutOnInvalid?: () => void):
 
   inFlightRefreshPromise = (async () => {
     try {
+      const deviceId = getRegisteredDeviceId();
       const res = await fetchImpl(buildApiUrl('/api/v1/auth/refresh'), {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ refreshToken }),
+        headers: {
+          'Content-Type': 'application/json',
+          'X-Device-Id': deviceId,
+        },
+        body: JSON.stringify({ refreshToken, deviceId }),
       });
 
       if (!res.ok) {
@@ -253,10 +259,32 @@ export function installAuthFetchInterceptor(onSessionExpired?: () => void): void
       if (!existingAuth) return init;
       const nextHeaders = new Headers(init?.headers || {});
       nextHeaders.set('Authorization', `Bearer ${tokenToUse}`);
+      if (!nextHeaders.has('X-Device-Id')) {
+        nextHeaders.set('X-Device-Id', getRegisteredDeviceId());
+      }
       return { ...init, headers: nextHeaders };
     };
 
     const response = await rawFetch(input, withAuthHeaders(currentToken));
+
+    if ((response.status === 401 || response.status === 403) && typeof window !== 'undefined') {
+      try {
+        const clonedAuth = response.clone();
+        const errBody = await clonedAuth.json();
+        if (errBody?.code === 'DEVICE_REVOKED' || errBody?.code === 'DEVICE_IDENTITY_MISMATCH') {
+          window.dispatchEvent(
+            new CustomEvent('aotuc:device-revoked', {
+              detail: { code: errBody.code, message: errBody.message },
+            })
+          );
+          if (errBody.code === 'DEVICE_REVOKED') {
+            clearStoredAuthSession();
+            if (onSessionExpired) onSessionExpired();
+            return response;
+          }
+        }
+      } catch (_) {}
+    }
 
     if (response.status === 503 && typeof window !== 'undefined') {
       try {

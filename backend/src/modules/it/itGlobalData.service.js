@@ -82,7 +82,7 @@ function makeTraceNumber() {
   return `IT-SEC-${Date.now()}-${crypto.randomBytes(3).toString('hex').toUpperCase()}`;
 }
 
-async function emitSecurityTrace(db, {
+export async function emitSecurityTrace(db, {
   actor,
   action,
   targetModule,

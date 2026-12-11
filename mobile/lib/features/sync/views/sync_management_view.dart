@@ -403,6 +403,31 @@ class _SyncManagementViewState extends State<SyncManagementView> {
                   style: const TextStyle(color: Colors.white70, fontSize: 11),
                 ),
                 const SizedBox(height: 4),
+                const Text(
+                  'Commandes IT à distance : s exécutent automatiquement lorsque l application est ouverte avec connexion Internet.',
+                  style: TextStyle(color: Colors.white60, fontSize: 10),
+                ),
+                if (_syncManager.activeRemoteCommandId != null) ...[
+                  const SizedBox(height: 6),
+                  Container(
+                    key: const Key('remote_it_command_banner'),
+                    padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 5),
+                    decoration: BoxDecoration(
+                      color: const Color(0xFF1E3A8A),
+                      borderRadius: BorderRadius.circular(6),
+                    ),
+                    child: Text(
+                      _syncManager.lastRemoteCommandMessage ??
+                          'Commande de synchronisation IT en cours (${_syncManager.activeRemoteCommandId})...',
+                      style: const TextStyle(
+                        color: Colors.white,
+                        fontSize: 10.5,
+                        fontWeight: FontWeight.w600,
+                      ),
+                    ),
+                  ),
+                ],
+                const SizedBox(height: 4),
                 Text(
                   key: const Key('last_sync_timestamp_text'),
                   _syncManager.lastSyncedAt != null

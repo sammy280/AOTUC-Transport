@@ -1,6 +1,8 @@
 import { Router } from 'express';
 import ITController from './it.controller.js';
-import { authenticateToken, requireRoles } from '../../middlewares/authMiddleware.js';
+import ITSyncController from './itSync.controller.js';
+import { authenticateToken, requireRoles, requirePermissions } from '../../middlewares/authMiddleware.js';
+import { PERMISSIONS } from '../../config/permissions.js';
 
 const router = Router();
 
@@ -57,5 +59,22 @@ router.post('/global-data/:moduleKey/inspect', ITController.inspectGlobalDepende
 router.patch('/global-data/:moduleKey/records/:id', ITController.editGlobalRecord);
 router.post('/global-data/:moduleKey/delete', ITController.bulkDeleteGlobalRecords);
 router.delete('/global-data/:moduleKey/records/:id', ITController.deleteSingleGlobalRecord);
+
+// 11. Global Offline Sync Supervision, Device Lifecycle & Remote Command Control (IT ONLY)
+router.get('/sync/overview', requirePermissions(PERMISSIONS.SYNC_SUPERVISE), ITSyncController.getOverview);
+router.get('/sync/devices', requirePermissions(PERMISSIONS.SYNC_SUPERVISE), ITSyncController.listDevices);
+router.get('/sync/items', requirePermissions(PERMISSIONS.SYNC_SUPERVISE), ITSyncController.listQueueItems);
+router.get('/sync/attempts', requirePermissions(PERMISSIONS.SYNC_SUPERVISE), ITSyncController.listAttempts);
+router.get('/sync/commands', requirePermissions(PERMISSIONS.SYNC_SUPERVISE), ITSyncController.listCommands);
+router.get('/sync/commands/:id', requirePermissions(PERMISSIONS.SYNC_SUPERVISE), ITSyncController.getCommandById);
+router.get('/sync/events', requirePermissions(PERMISSIONS.SYNC_SUPERVISE), ITSyncController.streamEvents);
+
+router.post('/sync/commands', requirePermissions(PERMISSIONS.SYNC_TRIGGER_REMOTE), ITSyncController.createCommand);
+router.post('/sync/commands/batch', requirePermissions(PERMISSIONS.SYNC_TRIGGER_REMOTE), ITSyncController.createBatchCommands);
+router.post('/sync/commands/:id/cancel', requirePermissions(PERMISSIONS.SYNC_TRIGGER_REMOTE), ITSyncController.cancelCommand);
+
+router.post('/sync/devices/:deviceId/revoke', requirePermissions(PERMISSIONS.SYNC_TRIGGER_REMOTE), ITSyncController.revokeDevice);
+router.post('/sync/devices/:deviceId/deactivate', requirePermissions(PERMISSIONS.SYNC_TRIGGER_REMOTE), ITSyncController.deactivateDevice);
+router.post('/sync/devices/:deviceId/restore', requirePermissions(PERMISSIONS.SYNC_TRIGGER_REMOTE), ITSyncController.restoreDevice);
 
 export default router;

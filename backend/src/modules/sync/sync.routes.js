@@ -21,4 +21,29 @@ router.post(
   SyncController.pushBatchedDrafts
 );
 
+// Authenticated Device Telemetry, Queue Snapshot & Remote Sync Command Execution
+router.post(
+  '/device-heartbeat',
+  requireRoles('AGENT_TERRAIN', 'CHEF_SERVICE', 'DIRECTOR', 'SUPER_ADMIN', 'IT'),
+  SyncController.recordDeviceHeartbeat
+);
+
+router.get(
+  '/commands/pending',
+  requireRoles('AGENT_TERRAIN', 'CHEF_SERVICE', 'DIRECTOR', 'SUPER_ADMIN', 'IT'),
+  SyncController.getPendingCommands
+);
+
+router.post(
+  '/commands/:commandId/ack',
+  requireRoles('AGENT_TERRAIN', 'CHEF_SERVICE', 'DIRECTOR', 'SUPER_ADMIN', 'IT'),
+  SyncController.acknowledgeCommand
+);
+
+router.post(
+  '/commands/:commandId/progress',
+  requireRoles('AGENT_TERRAIN', 'CHEF_SERVICE', 'DIRECTOR', 'SUPER_ADMIN', 'IT'),
+  SyncController.reportCommandProgress
+);
+
 export default router;

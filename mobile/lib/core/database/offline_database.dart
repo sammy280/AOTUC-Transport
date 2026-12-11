@@ -1632,6 +1632,235 @@ class OfflineDatabase {
     return rows.map((e) => Map<String, dynamic>.from(e)).toList();
   }
 
+  /// Strips embedded binary data URIs and masks 9+ digit sequences (phones / NIN)
+  /// before queue telemetry ever leaves the device.
+  static String sanitizeTelemetryText(String? raw, {int maxLen = 160}) {
+    if (raw == null || raw.isEmpty) return '';
+    var text = raw.replaceAll(
+      RegExp(r'data:[a-z0-9/+.-]+;base64,[A-Za-z0-9+/=]+', caseSensitive: false),
+      '[DOCUMENT_BINAIRE]',
+    );
+    text = text.replaceAllMapped(
+      RegExp(r'\b(\d{3})\d{3,8}(\d{2})\b'),
+      (m) => '${m.group(1)}***${m.group(2)}',
+    );
+    text = text.trim();
+    if (text.length > maxLen) {
+      text = text.substring(0, maxLen);
+    }
+    return text;
+  }
+
+  /// Builds a privacy-safe metadata-only queue snapshot strictly isolated to [agentUserId].
+  /// Never exposes raw NIN, raw phone numbers, or Base64 photo bytes.
+  Future<List<Map<String, dynamic>>> buildSafeQueueTelemetry({
+    required String agentUserId,
+  }) async {
+    final rows = await getAllDraftsForAgent(agentUserId: agentUserId);
+    final items = <Map<String, dynamic>>[];
+
+    for (final row in rows.take(200)) {
+      final clientId = row['client_id']?.toString() ?? '';
+      if (clientId.isEmpty) continue;
+      final entityType = (row['entity_type'] ?? 'DRIVER').toString().toUpperCase();
+      final statusRaw = normalizeStatus(row['sync_status']?.toString());
+      final localStatus = const {'PENDING', 'SYNCING', 'FAILED', 'CONFLICT', 'SYNCED'}.contains(statusRaw)
+          ? statusRaw
+          : 'PENDING';
+
+      Map<String, dynamic> payload = {};
+      try {
+        payload = jsonDecode((row['payload_json'] ?? '{}').toString()) as Map<String, dynamic>;
+      } catch (_) {}
+
+      String rawLabel;
+      if (entityType == 'DRIVER' || entityType == 'OWNER') {
+        final fullName = '${payload['firstName'] ?? ''} ${payload['lastName'] ?? ''}'.trim();
+        rawLabel = fullName.isNotEmpty ? fullName : entityType;
+      } else if (entityType == 'VEHICLE') {
+        rawLabel = '${payload['plateNumber'] ?? ''} ${payload['vehicleType'] ?? ''}'.trim();
+        if (rawLabel.isEmpty) rawLabel = 'Véhicule';
+      } else if (entityType == 'UNION' || entityType == 'TRANSPORT_UNION') {
+        rawLabel = (payload['name'] ?? payload['code'] ?? 'Syndicat').toString();
+      } else if (entityType == 'DOCUMENT') {
+        rawLabel = (payload['originalName'] ?? payload['category'] ?? 'Document').toString();
+      } else {
+        rawLabel = (payload['reference'] ?? payload['title'] ?? entityType).toString();
+      }
+
+      final displayLabel = sanitizeTelemetryText(rawLabel, maxLen: 160);
+      final communeName = sanitizeTelemetryText(
+        (payload['communeName'] ?? payload['commune'])?.toString(),
+        maxLen: 80,
+      );
+
+      String? parentClientMutationId;
+      for (final depKey in const [
+        'unionClientGeneratedId',
+        'ownerClientGeneratedId',
+        'driverClientGeneratedId',
+        'personClientGeneratedId',
+        'vehicleClientGeneratedId',
+      ]) {
+        final candidate = payload[depKey]?.toString().trim();
+        if (candidate != null && candidate.isNotEmpty) {
+          parentClientMutationId = candidate;
+          break;
+        }
+      }
+
+      int docsCount = 0;
+      bool hasPhotos = false;
+      for (final listKey in const ['documents', 'evidencePhotos', 'photos']) {
+        final docs = payload[listKey];
+        if (docs is List && docs.isNotEmpty) {
+          docsCount += docs.length;
+          for (final d in docs) {
+            if (d is Map && ((d['base64Data'] ?? '').toString().isNotEmpty || (d['fileUrl'] ?? '').toString().isNotEmpty)) {
+              hasPhotos = true;
+            }
+          }
+        }
+      }
+      if (entityType == 'DOCUMENT') {
+        docsCount = docsCount > 0 ? docsCount : 1;
+        hasPhotos = hasPhotos || (payload['base64Data'] ?? '').toString().isNotEmpty;
+      }
+
+      final safeErr = sanitizeTelemetryText(row['error_message']?.toString(), maxLen: 240);
+
+      items.add({
+        'clientGeneratedId': clientId,
+        'entityType': entityType,
+        'localStatus': localStatus,
+        'displayLabel': displayLabel.isNotEmpty ? displayLabel : entityType,
+        'communeName': communeName.isNotEmpty ? communeName : null,
+        'parentClientMutationId': parentClientMutationId,
+        'documentsCount': docsCount,
+        'hasPhotos': hasPhotos,
+        'retryCount': (row['retry_count'] as int?) ?? 0,
+        'errorCode': row['error_code']?.toString(),
+        'errorMessage': safeErr.isNotEmpty ? safeErr : null,
+        'conflictCode': row['error_code']?.toString() == 'SYNC_CONFLICT' ? 'SYNC_CONFLICT' : null,
+        'serverRecordId': row['server_record_id']?.toString(),
+        'createdOfflineAt': (row['created_at'] ?? DateTime.now().toUtc().toIso8601String()).toString(),
+        'lastAttemptAt': row['updated_at']?.toString(),
+        'nextRetryAt': row['next_retry_at']?.toString(),
+      });
+    }
+
+    return items;
+  }
+
+  /// Marks drafts belonging strictly to [agentUserId] whose client IDs are confirmed on
+  /// the server as SYNCED without affecting any other agent's local drafts.
+  Future<int> reconcileServerConfirmedIds({
+    required String agentUserId,
+    required List<String> clientIds,
+    String? syncedAtIso,
+  }) async {
+    if (clientIds.isEmpty) return 0;
+    final targetSet = clientIds.toSet();
+    final nowIso = syncedAtIso ?? DateTime.now().toUtc().toIso8601String();
+
+    if (_useInMemoryTestStore) {
+      int updated = 0;
+      for (final d in _memoryDrafts) {
+        if (d['agent_user_id'] == agentUserId &&
+            targetSet.contains(d['client_id']) &&
+            normalizeStatus(d['sync_status']?.toString()) != 'SYNCED') {
+          d['sync_status'] = 'SYNCED';
+          d['error_code'] = null;
+          d['error_message'] = null;
+          d['synced_at'] = nowIso;
+          d['updated_at'] = nowIso;
+          updated++;
+        }
+      }
+      return updated;
+    }
+
+    final db = await instance.database;
+    int updated = 0;
+    await db.transaction((txn) async {
+      for (final cid in targetSet) {
+        updated += await txn.update(
+          'offline_drafts',
+          {
+            'sync_status': 'SYNCED',
+            'error_code': null,
+            'error_message': null,
+            'synced_at': nowIso,
+            'updated_at': nowIso,
+          },
+          where: "client_id = ? AND agent_user_id = ? AND sync_status != 'SYNCED'",
+          whereArgs: [cid, agentUserId],
+        );
+      }
+    });
+    return updated;
+  }
+
+  /// Expands [seedClientIds] with any unsynchronized parent drafts belonging to the same [agentUserId]
+  /// (UNION -> OWNER -> DRIVER -> VEHICLE -> DOCUMENT) using topological BFS.
+  Future<List<String>> expandDependenciesForClientIds({
+    required String agentUserId,
+    required List<String> seedClientIds,
+  }) async {
+    if (seedClientIds.isEmpty) return <String>[];
+    final allRows = await getAllDraftsForAgent(agentUserId: agentUserId);
+    final byId = <String, Map<String, dynamic>>{
+      for (final r in allRows) (r['client_id']?.toString() ?? ''): r,
+    };
+
+    final visited = <String>{};
+    final queue = <String>[];
+    for (final rawId in seedClientIds) {
+      final cid = rawId.trim();
+      if (cid.isNotEmpty && byId.containsKey(cid) && visited.add(cid)) {
+        queue.add(cid);
+      }
+    }
+
+    while (queue.isNotEmpty) {
+      final current = queue.removeAt(0);
+      final row = byId[current];
+      if (row == null) continue;
+      Map<String, dynamic> payload = {};
+      try {
+        payload = jsonDecode((row['payload_json'] ?? '{}').toString()) as Map<String, dynamic>;
+      } catch (_) {}
+
+      for (final depKey in const [
+        'unionClientGeneratedId',
+        'ownerClientGeneratedId',
+        'driverClientGeneratedId',
+        'personClientGeneratedId',
+        'vehicleClientGeneratedId',
+      ]) {
+        final depId = payload[depKey]?.toString().trim();
+        if (depId != null && depId.isNotEmpty && byId.containsKey(depId)) {
+          final depRow = byId[depId]!;
+          if (normalizeStatus(depRow['sync_status']?.toString()) != 'SYNCED' &&
+              visited.add(depId)) {
+            queue.add(depId);
+          }
+        }
+      }
+    }
+
+    final ordered = visited.toList();
+    ordered.sort((a, b) {
+      final rA = byId[a]!;
+      final rB = byId[b]!;
+      final pA = _entityPriority((rA['entity_type'] ?? '').toString());
+      final pB = _entityPriority((rB['entity_type'] ?? '').toString());
+      if (pA != pB) return pA - pB;
+      return (rA['created_at'] ?? '').toString().compareTo((rB['created_at'] ?? '').toString());
+    });
+    return ordered;
+  }
+
   Future close() async {
     if (_useInMemoryTestStore) return;
     final db = await instance.database;

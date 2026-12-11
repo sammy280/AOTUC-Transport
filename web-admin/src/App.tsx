@@ -42,6 +42,7 @@ import {
 } from './utils/api';
 import { useTheme } from './context/ThemeContext';
 import { isCurrentSessionOffline, clearActiveOfflineSession } from './utils/offlineAuthService';
+import { syncManager } from './utils/offlineSyncManager';
 
 const INITIAL_NOTIFICATIONS: NotificationItem[] = [
   {
@@ -163,7 +164,14 @@ export const App: React.FC = () => {
       const detail = (ev as CustomEvent<PublicMaintenanceStatus>).detail;
       if (detail) setMaintenanceState(detail);
     };
+    const handleDeviceRevokedEvent = (ev: Event) => {
+      const detail = (ev as CustomEvent<{ code?: string; message?: string }>).detail;
+      if (detail?.message) {
+        showToast('error', 'Appareil révoqué', detail.message);
+      }
+    };
     window.addEventListener('aotuc:maintenance-changed', handleMaintenanceEvent);
+    window.addEventListener('aotuc:device-revoked', handleDeviceRevokedEvent);
     refreshMaintenanceState();
 
     const pollId = window.setInterval(() => {
@@ -172,6 +180,7 @@ export const App: React.FC = () => {
 
     return () => {
       window.removeEventListener('aotuc:maintenance-changed', handleMaintenanceEvent);
+      window.removeEventListener('aotuc:device-revoked', handleDeviceRevokedEvent);
       window.clearInterval(pollId);
     };
   }, [setUser, refreshMaintenanceState]);
@@ -179,10 +188,12 @@ export const App: React.FC = () => {
   React.useEffect(() => {
     if (!isAuthenticated || !currentUser?.id) {
       setUser(null);
+      syncManager.setAgentUserId(null);
       return;
     }
 
     setUser(currentUser.id);
+    syncManager.setAgentUserId(currentUser.id);
     if (isOfflineSession) return;
 
     let cancelled = false;
@@ -246,19 +257,26 @@ export const App: React.FC = () => {
     };
 
     syncProfileAndSession();
+    syncManager.sendHeartbeatAndCheckCommands({ communeId: currentUser?.communeId || null });
 
     const intervalId = window.setInterval(() => {
       const tok = getStoredAuthToken();
       if (tok && isJwtExpiringSoon(tok, 1800) && navigator.onLine) {
         refreshAuthSessionOnce();
       }
-    }, 10 * 60 * 1000);
+      if (tok && navigator.onLine) {
+        syncManager.sendHeartbeatAndCheckCommands({ communeId: currentUser?.communeId || null });
+      }
+    }, 30000);
 
     const handleVisibility = () => {
       if (document.visibilityState === 'visible') {
         const tok = getStoredAuthToken();
         if (tok && isJwtExpiringSoon(tok, 1800) && navigator.onLine) {
           refreshAuthSessionOnce();
+        }
+        if (tok && navigator.onLine) {
+          syncManager.sendHeartbeatAndCheckCommands({ communeId: currentUser?.communeId || null });
         }
       }
     };

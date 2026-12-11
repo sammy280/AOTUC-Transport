@@ -127,12 +127,33 @@ export class AuthService {
    * Authenticate user by identifier (phone or email) and password.
    */
   static async login({ identifier, password, deviceId = null, deviceName = null, ipAddress, userAgent }) {
-    if (deviceId && RevocationRegistry.isDeviceRevoked(deviceId)) {
-      throw new AppError(
-        'L accès de cet appareil mobile a été révoqué par un administrateur AOTUC.',
-        403,
-        'DEVICE_REVOKED'
-      );
+    if (deviceId) {
+      const cleanDeviceId = String(deviceId).trim();
+      if (RevocationRegistry.isDeviceRevoked(cleanDeviceId)) {
+        throw new AppError(
+          'L accès de cet appareil mobile a été révoqué par un administrateur AOTUC.',
+          403,
+          'DEVICE_REVOKED'
+        );
+      }
+      try {
+        if (prisma.syncDevice) {
+          const existingDev = await prisma.syncDevice.findUnique({
+            where: { deviceId: cleanDeviceId },
+            select: { isRevoked: true, isActive: true, revocationReason: true },
+          });
+          if (existingDev && (existingDev.isRevoked || existingDev.isActive === false)) {
+            RevocationRegistry.revokeDevice(cleanDeviceId, existingDev.revocationReason || 'Appareil révoqué');
+            throw new AppError(
+              'L accès de cet appareil mobile a été révoqué ou désactivé par l administration IT.',
+              403,
+              'DEVICE_REVOKED'
+            );
+          }
+        }
+      } catch (devErr) {
+        if (devErr instanceof AppError) throw devErr;
+      }
     }
 
     let user = null;
@@ -322,7 +343,7 @@ export class AuthService {
       deviceId
     );
 
-    // 4. Store hashed refresh token in database
+    // 4. Store hashed refresh token & persisted authenticated device session binding
     try {
       await prisma.refreshToken.create({
         data: {
@@ -332,6 +353,68 @@ export class AuthService {
           expiresAt,
         },
       });
+
+      if (deviceId && prisma.syncDevice && !isDevFallback) {
+        const cleanDeviceId = String(deviceId).trim();
+        const inferredPlatform = cleanDeviceId.startsWith('AOTUC-WEB-')
+          ? 'WEB_ADMIN'
+          : 'MOBILE_FLUTTER';
+        const fullName = `${user.firstName || ''} ${user.lastName || ''}`.trim();
+        await prisma.syncDevice.upsert({
+          where: { deviceId: cleanDeviceId },
+          update: {
+            platform: inferredPlatform,
+            ...(deviceName ? { deviceModel: String(deviceName).slice(0, 120) } : {}),
+            lastAgentUserId: user.id,
+            lastAgentName: fullName || user.email || user.phoneNumber,
+            communeId: user.communeId || user.commune?.id || null,
+            isOnline: true,
+            lastSeenAt: new Date(),
+          },
+          create: {
+            deviceId: cleanDeviceId,
+            platform: inferredPlatform,
+            deviceModel: deviceName ? String(deviceName).slice(0, 120) : null,
+            lastAgentUserId: user.id,
+            lastAgentName: fullName || user.email || user.phoneNumber,
+            communeId: user.communeId || user.commune?.id || null,
+            isActive: true,
+            isRevoked: false,
+            isOnline: true,
+            lastSeenAt: new Date(),
+          },
+        });
+        if (prisma.syncDeviceSession) {
+          await prisma.syncDeviceSession.upsert({
+            where: {
+              deviceId_userId_tokenFamily: {
+                deviceId: cleanDeviceId,
+                userId: user.id,
+                tokenFamily,
+              },
+            },
+            update: {
+              sessionSecretHash: hashToken(`${cleanDeviceId}:${user.id}:${tokenFamily}`),
+              isActive: true,
+              revokedAt: null,
+              revokedReason: null,
+              ipAddress: ipAddress || null,
+              userAgent: userAgent || null,
+              lastSeenAt: new Date(),
+            },
+            create: {
+              deviceId: cleanDeviceId,
+              userId: user.id,
+              tokenFamily,
+              sessionSecretHash: hashToken(`${cleanDeviceId}:${user.id}:${tokenFamily}`),
+              isActive: true,
+              ipAddress: ipAddress || null,
+              userAgent: userAgent || null,
+              lastSeenAt: new Date(),
+            },
+          });
+        }
+      }
 
       await recordAuditEvent({
         actorId: user.id,
@@ -388,13 +471,33 @@ export class AuthService {
       throw new AppError('Jeton de rafraîchissement invalide ou expiré.', 401, 'INVALID_REFRESH_TOKEN');
     }
 
-    const effectiveDeviceId = deviceId || decoded.deviceId || null;
+    if (decoded.deviceId && deviceId && String(decoded.deviceId).trim() !== String(deviceId).trim()) {
+      throw new AppError(
+        'Incohérence d identité d appareil lors du rafraîchissement.',
+        403,
+        'DEVICE_IDENTITY_MISMATCH'
+      );
+    }
+    const effectiveDeviceId = decoded.deviceId || deviceId || null;
     if (effectiveDeviceId && RevocationRegistry.isDeviceRevoked(effectiveDeviceId)) {
       throw new AppError(
         'L accès de cet appareil mobile a été révoqué par un administrateur AOTUC.',
         401,
         'DEVICE_REVOKED'
       );
+    }
+    if (effectiveDeviceId && prisma.syncDevice) {
+      const dbDevice = await prisma.syncDevice.findUnique({
+        where: { deviceId: String(effectiveDeviceId).trim() },
+        select: { isRevoked: true, isActive: true },
+      });
+      if (dbDevice && (dbDevice.isRevoked || dbDevice.isActive === false)) {
+        throw new AppError(
+          'L accès de cet appareil mobile a été révoqué par un administrateur AOTUC.',
+          401,
+          'DEVICE_REVOKED'
+        );
+      }
     }
 
     const tokenHashed = hashToken(rawRefreshToken);
@@ -588,6 +691,7 @@ export class AuthService {
       roles,
       communeId: user.communeId,
       unionId: user.unionId || null,
+      ...(family ? { tokenFamily: family } : {}),
       ...(deviceId ? { deviceId } : {}),
     };
 

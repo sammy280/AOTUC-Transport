@@ -27,13 +27,14 @@ import {
 import { UserContext } from '../../types';
 import { buildApiUrl, getStoredAuthToken, parseApiResponse } from '../../utils/api';
 import ITGlobalDataTab from './ITGlobalDataTab';
+import ITSyncControlTab from './ITSyncControlTab';
 
 interface ITManagementViewProps {
   currentUser: UserContext;
 }
 
 export const ITManagementView: React.FC<ITManagementViewProps> = ({ currentUser }) => {
-  const [activeTab, setActiveTab] = useState<'overview' | 'global-data' | 'maintenance' | 'tables' | 'sql' | 'backups' | 'migrations' | 'diagnostics'>('overview');
+  const [activeTab, setActiveTab] = useState<'overview' | 'global-data' | 'sync' | 'maintenance' | 'tables' | 'sql' | 'backups' | 'migrations' | 'diagnostics'>('overview');
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [successMsg, setSuccessMsg] = useState<string | null>(null);
@@ -497,6 +498,7 @@ export const ITManagementView: React.FC<ITManagementViewProps> = ({ currentUser 
         {[
           { id: 'overview', label: 'Vue d Ensemble', icon: Activity },
           { id: 'global-data', label: 'Suppression & Édition Globale', icon: Shield },
+          { id: 'sync', label: 'Synchronisation & Appareils', icon: RefreshCw },
           { id: 'maintenance', label: 'Gestion Système & Maintenance', icon: Wrench },
           { id: 'tables', label: 'Explorateur de Données & Tables', icon: Table },
           { id: 'sql', label: 'Console SQL Sécurisée', icon: Terminal },
@@ -527,6 +529,9 @@ export const ITManagementView: React.FC<ITManagementViewProps> = ({ currentUser 
 
       {/* TAB 1A: GLOBAL IT DELETE & EDIT ACROSS ALL MODULES */}
       {activeTab === 'global-data' && <ITGlobalDataTab currentUser={currentUser} />}
+
+      {/* TAB 1A-BIS: GLOBAL OFFLINE SYNC SUPERVISION & REMOTE DEVICE CONTROL */}
+      {activeTab === 'sync' && <ITSyncControlTab currentUser={currentUser} />}
 
       {/* TAB 1B: GESTION DU SYSTÈME — MODE MAINTENANCE */}
       {activeTab === 'maintenance' && (

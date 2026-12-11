@@ -479,6 +479,16 @@ class AuthService extends ChangeNotifier {
       return;
     }
 
+    if (code == 'DEVICE_IDENTITY_MISMATCH') {
+      await _clearCredentials();
+      _status = AuthStatus.sessionExpired;
+      _errorMessage = message.isNotEmpty
+          ? message
+          : 'Identité d appareil non concordante. Veuillez vous reconnecter.';
+      notifyListeners();
+      return;
+    }
+
     if (response.statusCode == 401) {
       await _clearCredentials();
       _status = AuthStatus.sessionExpired;
