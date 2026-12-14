@@ -57,7 +57,7 @@ import {
   generateUuidV4,
   OfflineDraftRecord,
 } from '../../utils/offlineStore';
-import { syncManager, SyncManagerStats } from '../../utils/offlineSyncManager';
+import { syncManager, SyncManagerStats, SyncProgressSnapshot } from '../../utils/offlineSyncManager';
 import { OfflineQueueModal } from './OfflineQueueModal';
 
 interface DocumentItem {
@@ -256,6 +256,7 @@ export const RegistrationDesk: React.FC<RegistrationDeskProps> = ({ currentUser 
 
   const [isOnline, setIsOnline] = useState<boolean>(typeof navigator !== 'undefined' ? navigator.onLine : true);
   const [isSyncing, setIsSyncing] = useState<boolean>(false);
+  const [syncProgress, setSyncProgress] = useState<SyncProgressSnapshot | null>(null);
   const [agentDrafts, setAgentDrafts] = useState<OfflineDraftRecord[]>([]);
   const [showQueueModal, setShowQueueModal] = useState<boolean>(false);
 
@@ -288,12 +289,15 @@ export const RegistrationDesk: React.FC<RegistrationDeskProps> = ({ currentUser 
     setVehicleRegistrationCard('');
     setCarteGriseStatus('VALIDE');
     setCarteGriseStatusNote('');
+    setCarteGriseVersoStatus('');
+    setCarteGriseVersoStatusNote('');
     setVehicleVin('');
     setVehicleAtrNumber('');
     setVehicleMake('');
     setVehicleModel('');
     setVehicleDriverId('');
     setCarteGriseBase64(null);
+    setCarteGriseVersoBase64(null);
     setPhotoVehiculeBase64(null);
     setNewOwnerFirstName('');
     setNewOwnerLastName('');
@@ -306,11 +310,17 @@ export const RegistrationDesk: React.FC<RegistrationDeskProps> = ({ currentUser 
 
   useEffect(() => {
     syncManager.setAgentUserId(activeUserId);
-    listAgentDrafts(activeUserId).then(setAgentDrafts).catch(() => {});
+    syncManager
+      .recoverStuckDrafts()
+      .catch(() => {})
+      .finally(() => {
+        listAgentDrafts(activeUserId).then(setAgentDrafts).catch(() => {});
+      });
 
     const unsubscribe = syncManager.subscribe((stats: SyncManagerStats) => {
       setIsOnline(stats.isOnline);
       setIsSyncing(stats.isSyncing);
+      setSyncProgress(stats.progress || null);
       listAgentDrafts(activeUserId).then(setAgentDrafts).catch(() => {});
     });
 
@@ -329,6 +339,7 @@ export const RegistrationDesk: React.FC<RegistrationDeskProps> = ({ currentUser 
   // Vehicle Details Modal state
   const [selectedVehicle, setSelectedVehicle] = useState<VehicleRecord | null>(null);
   const [selectedVehicleCarteGriseUrl, setSelectedVehicleCarteGriseUrl] = useState<string | null>(null);
+  const [selectedVehicleCarteGriseVersoUrl, setSelectedVehicleCarteGriseVersoUrl] = useState<string | null>(null);
   const [selectedVehiclePhotoUrl, setSelectedVehiclePhotoUrl] = useState<string | null>(null);
 
   // Driver Form State
@@ -349,8 +360,15 @@ export const RegistrationDesk: React.FC<RegistrationDeskProps> = ({ currentUser 
   const [driverUnionId, setDriverUnionId] = useState<string>('');
   const [availableUnions, setAvailableUnions] = useState<Array<{ id: string; code: string; name: string }>>([]);
 
-  // Camera Target: 'portrait' | 'licence_recto' | 'licence_verso' | 'cni' | 'carte_grise' | 'photo_vehicule'
-  type CameraTarget = 'portrait' | 'licence_recto' | 'licence_verso' | 'cni' | 'carte_grise' | 'photo_vehicule';
+  // Camera Target: 'portrait' | 'licence_recto' | 'licence_verso' | 'cni' | 'carte_grise' | 'carte_grise_verso' | 'photo_vehicule'
+  type CameraTarget =
+    | 'portrait'
+    | 'licence_recto'
+    | 'licence_verso'
+    | 'cni'
+    | 'carte_grise'
+    | 'carte_grise_verso'
+    | 'photo_vehicule';
   const [cameraTarget, setCameraTarget] = useState<CameraTarget | null>(null);
 
   // Driver Photograph (Portrait)
@@ -376,12 +394,20 @@ export const RegistrationDesk: React.FC<RegistrationDeskProps> = ({ currentUser 
   const [cniStatus, setCniStatus] = useState<'VALIDE' | 'NON_VALIDE' | 'PAS_DISPONIBLE'>('VALIDE');
   const [cniStatusNote, setCniStatusNote] = useState<string>('');
 
-  // Vehicle Documents: Carte Grise & Photo Véhicule
+  // Vehicle Documents: Carte Grise (Recto & Verso optionnel) & Photo Véhicule
   const [carteGriseBase64, setCarteGriseBase64] = useState<string | null>(null);
   const [carteGriseName, setCarteGriseName] = useState<string>('carte_grise.jpg');
   const [carteGriseMime, setCarteGriseMime] = useState<string>('image/jpeg');
   const [carteGriseStatus, setCarteGriseStatus] = useState<'VALIDE' | 'NON_VALIDE' | 'PAS_DISPONIBLE'>('VALIDE');
   const [carteGriseStatusNote, setCarteGriseStatusNote] = useState<string>('');
+
+  const [carteGriseVersoBase64, setCarteGriseVersoBase64] = useState<string | null>(null);
+  const [carteGriseVersoName, setCarteGriseVersoName] = useState<string>('carte_grise_verso.jpg');
+  const [carteGriseVersoMime, setCarteGriseVersoMime] = useState<string>('image/jpeg');
+  const [carteGriseVersoStatus, setCarteGriseVersoStatus] = useState<
+    '' | 'VALIDE' | 'NON_VALIDE' | 'PAS_DISPONIBLE'
+  >('');
+  const [carteGriseVersoStatusNote, setCarteGriseVersoStatusNote] = useState<string>('');
 
   const [photoVehiculeBase64, setPhotoVehiculeBase64] = useState<string | null>(null);
   const [photoVehiculeName, setPhotoVehiculeName] = useState<string>('photo_vehicule.jpg');
@@ -405,6 +431,9 @@ export const RegistrationDesk: React.FC<RegistrationDeskProps> = ({ currentUser 
 
   const carteGriseFileInputRef = useRef<HTMLInputElement | null>(null);
   const mobileCameraCarteGriseRef = useRef<HTMLInputElement | null>(null);
+
+  const carteGriseVersoFileInputRef = useRef<HTMLInputElement | null>(null);
+  const mobileCameraCarteGriseVersoRef = useRef<HTMLInputElement | null>(null);
 
   const photoVehiculeFileInputRef = useRef<HTMLInputElement | null>(null);
   const mobileCameraPhotoVehiculeRef = useRef<HTMLInputElement | null>(null);
@@ -785,6 +814,10 @@ export const RegistrationDesk: React.FC<RegistrationDeskProps> = ({ currentUser 
         mobileCameraCarteGriseRef.current.click();
         return;
       }
+      if (target === 'carte_grise_verso' && mobileCameraCarteGriseVersoRef.current) {
+        mobileCameraCarteGriseVersoRef.current.click();
+        return;
+      }
       if (target === 'photo_vehicule' && mobileCameraPhotoVehiculeRef.current) {
         mobileCameraPhotoVehiculeRef.current.click();
         return;
@@ -860,6 +893,11 @@ export const RegistrationDesk: React.FC<RegistrationDeskProps> = ({ currentUser 
       setCarteGriseBase64(payload.dataUrl);
       setCarteGriseName(payload.originalName);
       setCarteGriseMime(payload.mimeType);
+    } else if (target === 'carte_grise_verso') {
+      setCarteGriseVersoBase64(payload.dataUrl);
+      setCarteGriseVersoName(payload.originalName);
+      setCarteGriseVersoMime(payload.mimeType);
+      setCarteGriseVersoStatus((prev) => prev || 'VALIDE');
     } else if (target === 'photo_vehicule') {
       setPhotoVehiculeBase64(payload.dataUrl);
       setPhotoVehiculeName(payload.originalName);
@@ -929,12 +967,16 @@ export const RegistrationDesk: React.FC<RegistrationDeskProps> = ({ currentUser 
   const handleCarteGriseFileChange = (e: React.ChangeEvent<HTMLInputElement>) =>
     handleDocumentFileSelection('carte_grise', true, e);
 
+  const handleCarteGriseVersoFileChange = (e: React.ChangeEvent<HTMLInputElement>) =>
+    handleDocumentFileSelection('carte_grise_verso', true, e);
+
   const handlePhotoVehiculeFileChange = (e: React.ChangeEvent<HTMLInputElement>) =>
     handleDocumentFileSelection('photo_vehicule', false, e);
 
   const handleOpenVehicleDetails = async (vehicle: VehicleRecord) => {
     setSelectedVehicle(vehicle);
     setSelectedVehicleCarteGriseUrl(null);
+    setSelectedVehicleCarteGriseVersoUrl(null);
     setSelectedVehiclePhotoUrl(null);
     setDocStreamErrorNotice(null);
 
@@ -965,6 +1007,13 @@ export const RegistrationDesk: React.FC<RegistrationDeskProps> = ({ currentUser 
       });
     }
 
+    const cgVersoDoc = allDocs.find((d) => d.category === 'CARTE_GRISE_VERSO');
+    if (cgVersoDoc && (cgVersoDoc.hasPhoto !== false && cgVersoDoc.fileSizeBytes !== 0)) {
+      fetchDocBlobUrl(cgVersoDoc.id).then((res) => {
+        if (res?.url) setSelectedVehicleCarteGriseVersoUrl(res.url);
+      });
+    }
+
     const photoDoc = allDocs.find((d) => d.category === 'PHOTO_VEHICULE_AVANT' || d.category === 'AUTRE');
     if (photoDoc && (photoDoc.hasPhoto !== false && photoDoc.fileSizeBytes !== 0)) {
       fetchDocBlobUrl(photoDoc.id).then((res) => {
@@ -975,10 +1024,12 @@ export const RegistrationDesk: React.FC<RegistrationDeskProps> = ({ currentUser 
 
   const handleCloseVehicleDetails = () => {
     if (selectedVehicleCarteGriseUrl) URL.revokeObjectURL(selectedVehicleCarteGriseUrl);
+    if (selectedVehicleCarteGriseVersoUrl) URL.revokeObjectURL(selectedVehicleCarteGriseVersoUrl);
     if (selectedVehiclePhotoUrl) URL.revokeObjectURL(selectedVehiclePhotoUrl);
 
     setSelectedVehicle(null);
     setSelectedVehicleCarteGriseUrl(null);
+    setSelectedVehicleCarteGriseVersoUrl(null);
     setSelectedVehiclePhotoUrl(null);
     setDocStreamErrorNotice(null);
   };
@@ -1354,7 +1405,12 @@ export const RegistrationDesk: React.FC<RegistrationDeskProps> = ({ currentUser 
     }
 
     if (carteGriseStatus === 'VALIDE' && !carteGriseBase64) {
-      setErrorMessage('La numérisation de la Carte Grise du véhicule est obligatoire lorsque son statut est VALIDE.');
+      setErrorMessage('La numérisation de la Carte Grise (Recto) du véhicule est obligatoire lorsque son statut est VALIDE.');
+      return;
+    }
+
+    if (carteGriseVersoStatus === 'VALIDE' && !carteGriseVersoBase64) {
+      setErrorMessage('La numérisation du verso de la Carte Grise est obligatoire lorsque vous sélectionnez le statut VALIDE.');
       return;
     }
 
@@ -1390,6 +1446,21 @@ export const RegistrationDesk: React.FC<RegistrationDeskProps> = ({ currentUser 
           }
         : {}),
     });
+
+    if (carteGriseVersoBase64 || carteGriseVersoStatus) {
+      vehicleDocs.push({
+        category: 'CARTE_GRISE_VERSO',
+        status: (carteGriseVersoStatus || 'VALIDE') as 'VALIDE' | 'NON_VALIDE' | 'PAS_DISPONIBLE',
+        statusNote: carteGriseVersoStatusNote.trim() || null,
+        ...(carteGriseVersoBase64
+          ? {
+              originalName: carteGriseVersoName || 'carte_grise_verso.jpg',
+              mimeType: carteGriseVersoMime || 'image/jpeg',
+              base64Data: carteGriseVersoBase64,
+            }
+          : {}),
+      });
+    }
 
     if (photoVehiculeBase64) {
       vehicleDocs.push({
@@ -1444,6 +1515,7 @@ export const RegistrationDesk: React.FC<RegistrationDeskProps> = ({ currentUser 
         agentUserId: activeUserId,
         agentName: activeUserName,
         entityType: 'VEHICLE',
+        parentClientMutationId: ownerMode === 'new' ? newOwnerClientId : null,
         payload: {
           ownerId: ownerMode === 'existing' ? offlineOwnerId : null,
           ownerClientGeneratedId: ownerMode === 'new' ? newOwnerClientId : null,
@@ -1915,9 +1987,29 @@ export const RegistrationDesk: React.FC<RegistrationDeskProps> = ({ currentUser 
               </span>
             </div>
             <p className="text-xs text-slate-400 mt-0.5">
-              {agentDrafts.filter((d) => d.syncStatus === 'PENDING').length > 0
-                ? `${agentDrafts.filter((d) => d.syncStatus === 'PENDING').length} dossier(s) en attente de synchronisation sur ce terminal.`
-                : 'Aucun enregistrement local en attente. Prêt pour les enrôlements.'}
+              {(() => {
+                const actionableDrafts = agentDrafts.filter(
+                  (d) =>
+                    d.syncStatus === 'PENDING' ||
+                    d.syncStatus === 'FAILED' ||
+                    (!isSyncing && d.syncStatus === 'SYNCING')
+                );
+                const conflictCount = agentDrafts.filter((d) => d.syncStatus === 'CONFLICT').length;
+                if (isSyncing && syncProgress && syncProgress.total > 0) {
+                  return `Synchronisation en cours (${syncProgress.processed}/${syncProgress.total})${
+                    syncProgress.currentLabel ? ` — ${syncProgress.currentLabel}` : ''
+                  }`;
+                }
+                if (actionableDrafts.length > 0) {
+                  return `${actionableDrafts.length} dossier(s) à synchroniser sur ce terminal${
+                    conflictCount > 0 ? ` • ${conflictCount} conflit(s)` : ''
+                  }.`;
+                }
+                if (conflictCount > 0) {
+                  return `${conflictCount} conflit(s) nécessitant une vérification.`;
+                }
+                return 'Aucun enregistrement local en attente. Prêt pour les enrôlements.';
+              })()}
             </p>
           </div>
         </div>
@@ -1954,7 +2046,12 @@ export const RegistrationDesk: React.FC<RegistrationDeskProps> = ({ currentUser 
             disabled={
               isSyncing ||
               !isOnline ||
-              agentDrafts.filter((d) => d.syncStatus === 'PENDING').length === 0
+              agentDrafts.filter(
+                (d) =>
+                  d.syncStatus === 'PENDING' ||
+                  d.syncStatus === 'FAILED' ||
+                  (!isSyncing && d.syncStatus === 'SYNCING')
+              ).length === 0
             }
             className="px-3.5 py-1.5 bg-emerald-600 hover:bg-emerald-500 disabled:bg-slate-800 disabled:text-slate-500 disabled:border-slate-700 text-white text-xs font-bold rounded-lg shadow-sm flex items-center space-x-1.5 transition-all"
           >
@@ -3217,12 +3314,12 @@ export const RegistrationDesk: React.FC<RegistrationDeskProps> = ({ currentUser 
                   </div>
                 </div>
 
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                  {/* Carte Grise */}
+                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
+                  {/* Carte Grise Recto */}
                   <div className="bg-white p-3 rounded-xl border border-slate-200 space-y-2">
                     <div className="flex items-center justify-between">
                       <span className="text-xs font-bold text-slate-700">
-                        Carte Grise {carteGriseStatus === 'VALIDE' ? '*' : '(Optionnel)'}
+                        Carte Grise (Recto) {carteGriseStatus === 'VALIDE' ? '*' : '(Optionnel)'}
                       </span>
                       {carteGriseBase64 && (
                         <span className="text-[10px] font-bold text-emerald-700 bg-emerald-50 px-1.5 py-0.5 rounded">
@@ -3304,6 +3401,113 @@ export const RegistrationDesk: React.FC<RegistrationDeskProps> = ({ currentUser 
                       accept="image/jpeg,image/png"
                       capture="environment"
                       onChange={handleCarteGriseFileChange}
+                      className="hidden"
+                    />
+                  </div>
+
+                  {/* Carte Grise Verso (Optionnel) */}
+                  <div className="bg-white p-3 rounded-xl border border-slate-200 space-y-2">
+                    <div className="flex items-center justify-between gap-1">
+                      <span className="text-xs font-bold text-slate-700">
+                        Carte Grise (Verso — Optionnel)
+                      </span>
+                      {carteGriseVersoBase64 && (
+                        <span className="text-[10px] font-bold text-emerald-700 bg-emerald-50 px-1.5 py-0.5 rounded">
+                          ✓ Capturé
+                        </span>
+                      )}
+                    </div>
+
+                    <select
+                      aria-label="Statut Carte Grise Verso"
+                      value={carteGriseVersoStatus}
+                      onChange={(e) => setCarteGriseVersoStatus(e.target.value as any)}
+                      className="w-full px-2 py-1 rounded-lg border border-slate-300 text-[11px] font-semibold bg-white"
+                    >
+                      <option value="">Non renseigné (optionnel)</option>
+                      <option value="VALIDE">VALIDE (Photo requise)</option>
+                      <option value="NON_VALIDE">NON VALIDE (Photo optionnelle)</option>
+                      <option value="PAS_DISPONIBLE">PAS DISPONIBLE (Photo optionnelle)</option>
+                    </select>
+
+                    {carteGriseVersoBase64 ? (
+                      <div className="space-y-2">
+                        <div className="relative rounded-lg overflow-hidden border border-slate-200 aspect-[16/10] bg-slate-100">
+                          <img
+                            src={carteGriseVersoBase64}
+                            alt="Aperçu Carte Grise Verso"
+                            className="w-full h-full object-cover"
+                          />
+                        </div>
+                        <div className="flex items-center justify-between gap-1 text-[11px]">
+                          <button
+                            type="button"
+                            onClick={() => handleStartCamera('carte_grise_verso', 'environment')}
+                            className="px-2 py-1 bg-amber-100 hover:bg-amber-200 text-amber-900 rounded font-bold flex items-center space-x-1"
+                          >
+                            <RotateCcw className="w-3 h-3" />
+                            <span>Reprendre</span>
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => carteGriseVersoFileInputRef.current?.click()}
+                            className="px-2 py-1 bg-slate-100 hover:bg-slate-200 text-slate-700 rounded font-bold"
+                          >
+                            Remplacer
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setCarteGriseVersoBase64(null);
+                              if (carteGriseVersoStatus === 'VALIDE') {
+                                setCarteGriseVersoStatus('');
+                              }
+                            }}
+                            className="px-2 py-1 text-red-600 hover:bg-red-50 rounded font-bold"
+                          >
+                            Supprimer
+                          </button>
+                        </div>
+                      </div>
+                    ) : (
+                      <div className="space-y-2">
+                        <div className="rounded-lg border border-dashed border-slate-300 aspect-[16/10] flex flex-col items-center justify-center p-3 text-center text-slate-400 bg-slate-50">
+                          <FileText className="w-6 h-6 mb-1 text-slate-300" />
+                          <span className="text-[10px] font-medium">Photo Verso Carte Grise</span>
+                        </div>
+                        <div className="grid grid-cols-2 gap-1.5">
+                          <button
+                            type="button"
+                            onClick={() => handleStartCamera('carte_grise_verso', 'environment')}
+                            className="py-1.5 px-2 bg-emerald-700 hover:bg-emerald-800 text-white rounded-lg text-xs font-bold flex items-center justify-center space-x-1"
+                          >
+                            <Camera className="w-3.5 h-3.5" />
+                            <span>Verso</span>
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => carteGriseVersoFileInputRef.current?.click()}
+                            className="py-1.5 px-2 bg-white hover:bg-slate-100 text-slate-700 border border-slate-300 rounded-lg text-xs font-bold flex items-center justify-center space-x-1"
+                          >
+                            <Upload className="w-3.5 h-3.5 text-slate-500" />
+                            <span>Fichier</span>
+                          </button>
+                        </div>
+                      </div>
+                    )}
+                    <input
+                      ref={carteGriseVersoFileInputRef}
+                      type="file"
+                      accept="image/jpeg,image/png,application/pdf"
+                      onChange={handleCarteGriseVersoFileChange}
+                      className="hidden"
+                    />
+                    <input
+                      ref={mobileCameraCarteGriseVersoRef}
+                      type="file"
+                      accept="image/jpeg,image/png"
+                      capture="environment"
+                      onChange={handleCarteGriseVersoFileChange}
                       className="hidden"
                     />
                   </div>
@@ -4709,11 +4913,11 @@ export const RegistrationDesk: React.FC<RegistrationDeskProps> = ({ currentUser 
                   </span>
                 </div>
 
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                  {/* Carte Grise */}
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                  {/* Carte Grise Recto */}
                   <div className="bg-white p-2.5 rounded-lg border border-slate-200">
                     <div className="flex items-center justify-between mb-1.5">
-                      <span className="text-[11px] font-bold text-slate-700">Carte Grise</span>
+                      <span className="text-[11px] font-bold text-slate-700">Carte Grise (Recto)</span>
                       {renderDocStatusBadge(
                         selectedVehicle.documents,
                         ['CARTE_GRISE'],
@@ -4724,7 +4928,7 @@ export const RegistrationDesk: React.FC<RegistrationDeskProps> = ({ currentUser 
                       <div className="relative group rounded-lg overflow-hidden border border-slate-200 aspect-[16/10] bg-slate-100">
                         <img
                           src={selectedVehicleCarteGriseUrl}
-                          alt="Carte Grise du véhicule"
+                          alt="Carte Grise Recto du véhicule"
                           className="w-full h-full object-cover cursor-pointer transition-transform group-hover:scale-105"
                           onClick={() => window.open(selectedVehicleCarteGriseUrl, '_blank')}
                         />
@@ -4741,7 +4945,43 @@ export const RegistrationDesk: React.FC<RegistrationDeskProps> = ({ currentUser 
                     ) : (
                       <div className="rounded-lg border border-dashed border-slate-300 aspect-[16/10] flex flex-col items-center justify-center text-slate-400 p-3 text-center">
                         <FileText className="w-6 h-6 mb-1 text-slate-300" />
-                        <span className="text-[11px] font-medium">Aucun scan carte grise</span>
+                        <span className="text-[11px] font-medium">Aucun scan carte grise (recto)</span>
+                      </div>
+                    )}
+                  </div>
+
+                  {/* Carte Grise Verso */}
+                  <div className="bg-white p-2.5 rounded-lg border border-slate-200">
+                    <div className="flex items-center justify-between mb-1.5">
+                      <span className="text-[11px] font-bold text-slate-700">Carte Grise (Verso)</span>
+                      {renderDocStatusBadge(
+                        selectedVehicle.documents,
+                        ['CARTE_GRISE_VERSO'],
+                        Boolean(selectedVehicleCarteGriseVersoUrl)
+                      )}
+                    </div>
+                    {selectedVehicleCarteGriseVersoUrl ? (
+                      <div className="relative group rounded-lg overflow-hidden border border-slate-200 aspect-[16/10] bg-slate-100">
+                        <img
+                          src={selectedVehicleCarteGriseVersoUrl}
+                          alt="Carte Grise Verso du véhicule"
+                          className="w-full h-full object-cover cursor-pointer transition-transform group-hover:scale-105"
+                          onClick={() => window.open(selectedVehicleCarteGriseVersoUrl, '_blank')}
+                        />
+                        <a
+                          href={selectedVehicleCarteGriseVersoUrl}
+                          target="_blank"
+                          rel="noreferrer"
+                          className="absolute bottom-1.5 right-1.5 px-2 py-0.5 bg-slate-900/80 hover:bg-slate-900 text-white text-[10px] font-bold rounded flex items-center space-x-1"
+                        >
+                          <ExternalLink className="w-2.5 h-2.5" />
+                          <span>Plein écran</span>
+                        </a>
+                      </div>
+                    ) : (
+                      <div className="rounded-lg border border-dashed border-slate-300 aspect-[16/10] flex flex-col items-center justify-center text-slate-400 p-3 text-center">
+                        <FileText className="w-6 h-6 mb-1 text-slate-300" />
+                        <span className="text-[11px] font-medium">Aucun verso enregistré</span>
                       </div>
                     )}
                   </div>
@@ -5202,6 +5442,12 @@ export const RegistrationDesk: React.FC<RegistrationDeskProps> = ({ currentUser 
         drafts={agentDrafts}
         isSyncing={isSyncing}
         isOnline={isOnline}
+        syncProgress={syncProgress}
+        onRecoverStuck={async () => {
+          await syncManager.recoverStuckDrafts({ staleThresholdMs: 0 });
+          const updated = await listAgentDrafts(activeUserId);
+          setAgentDrafts(updated);
+        }}
         onTriggerSync={async () => {
           const res = await syncManager.syncPendingDrafts();
           if (res.success && res.synced > 0) {

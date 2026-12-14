@@ -113,6 +113,26 @@ async function assertAuthenticatedDeviceSession(actorUser, rawDeviceId, { requir
 const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 /**
+ * Normalizes person name tokens strictly to confirm identity when an existing owner
+ * matched by phone without NIN (never used as a lookup key by name resemblance alone).
+ */
+function arePersonNamesCompatible(firstA, lastA, firstB, lastB) {
+  const tokenize = (str) =>
+    String(str || '')
+      .normalize('NFD')
+      .replace(/[\u0300-\u036f]/g, '')
+      .toUpperCase()
+      .split(/\s+/)
+      .map((t) => t.trim())
+      .filter((t) => t.length >= 2);
+
+  const tokensA = new Set([...tokenize(firstA), ...tokenize(lastA)]);
+  const tokensB = [...tokenize(firstB), ...tokenize(lastB)];
+  if (tokensA.size === 0 || tokensB.length === 0) return false;
+  return tokensB.some((t) => tokensA.has(t));
+}
+
+/**
  * Helper to resolve communeId from either a UUID, a commune code (e.g. 'MTT'), or commune name (e.g. 'Matoto').
  */
 async function resolveCommuneId(rawCommune, fallbackCommuneId = null) {
@@ -1235,6 +1255,31 @@ export class SyncService {
               continue;
             }
 
+            // When NIN is absent on both records and only phone matched, verify the owner name is compatible
+            // before reusing the existing profile, preventing accidental cross-person linking.
+            if (
+              !rawNin &&
+              !existingPerson.nin &&
+              !arePersonNamesCompatible(
+                existingPerson.firstName,
+                existingPerson.lastName,
+                payload.firstName,
+                payload.lastName
+              )
+            ) {
+              pushResult({
+                clientGeneratedId,
+                entityType,
+                status: 'CONFLICT',
+                conflictCode: 'OWNER_IDENTITY_MISMATCH_ON_PHONE',
+                serverRecordId: serverOwner.id,
+                message:
+                  'Conflit : ce numéro de téléphone appartient déjà à un propriétaire enregistré sous un autre nom. Vérification manuelle requise.',
+              });
+              conflicts++;
+              continue;
+            }
+
             if (rawNin && !existingPerson.nin) {
               await prisma.person.update({
                 where: { id: existingPerson.id },
@@ -1264,7 +1309,7 @@ export class SyncService {
               status: 'DUPLICATE',
               serverRecordId: serverOwner.id,
               personId: existingPerson.id,
-              message: 'Ce propriétaire existe déjà dans la base centrale et a été réutilisé.',
+              message: 'Ce propriétaire existe déjà dans la base centrale et a été réutilisé (données existantes préservées).',
             });
             duplicates++;
             continue;

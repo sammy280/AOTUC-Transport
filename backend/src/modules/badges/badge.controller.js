@@ -2,6 +2,7 @@ import BadgeService from './badge.service.js';
 import CryptoSignatureService from '../../services/cryptoSignatureService.js';
 import { AOTUC_SECTOR_LIST, AOTUC_SECTOR_SCHEME_VERSION } from '../../config/sectorColors.js';
 import { AppError } from '../../middlewares/errorHandler.js';
+import { updateBadgePhotoFramingSchema } from './badge.schemas.js';
 
 export class BadgeController {
   static async listDriverBadges(req, res, next) {
@@ -133,6 +134,34 @@ export class BadgeController {
       return res.status(200).json({
         success: true,
         message: 'Photo portrait du chauffeur enregistrée et rattachée au badge CR80 avec succès.',
+        data: record,
+      });
+    } catch (err) {
+      next(err);
+    }
+  }
+
+  static async updateBadgePhotoFraming(req, res, next) {
+    try {
+      const { id } = req.params;
+      const validated = updateBadgePhotoFramingSchema.parse(req.body || {});
+      const auditContext = {
+        ipAddress: req.ip || req.headers['x-forwarded-for'] || req.socket?.remoteAddress || null,
+        userAgent: req.headers['user-agent'] || null,
+      };
+
+      const record = await BadgeService.updateBadgePhotoFraming(
+        id,
+        validated,
+        req.user,
+        auditContext
+      );
+
+      return res.status(200).json({
+        success: true,
+        message: validated.reset
+          ? 'Cadrage du portrait réinitialisé sans modification de la photo originale.'
+          : 'Cadrage du portrait badge enregistré avec succès (photo originale conservée).',
         data: record,
       });
     } catch (err) {

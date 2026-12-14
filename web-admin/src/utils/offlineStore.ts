@@ -42,7 +42,22 @@ export interface OfflineDraftRecord {
   retryCount: number;
   serverRecordId?: string | null;
   errorMessage?: string | null;
+  lastErrorCode?: string | null;
+  syncAttemptId?: string | null;
+  syncStartedAt?: string | null;
+  parentClientMutationId?: string | null;
   conflictDetails?: any;
+}
+
+export const DEFAULT_ORPHAN_SYNCING_THRESHOLD_MS = 90_000;
+const SYNC_ACTIVE_LOCK_KEY = 'aotuc_web_sync_active_lock';
+
+export interface ActiveSyncLockRecord {
+  lockId: string;
+  agentUserId: string;
+  startedAt: string;
+  heartbeatAt: string;
+  draftIds?: string[];
 }
 
 export interface DecryptedDraft {
@@ -164,6 +179,7 @@ export async function saveOfflineDraft(input: {
   entityType: OfflineEntityType;
   payload: any;
   documents?: StoredDocument[];
+  parentClientMutationId?: string | null;
   summary: {
     title: string;
     subtitle: string;
@@ -193,6 +209,13 @@ export async function saveOfflineDraft(input: {
     retryCount: 0,
     serverRecordId: null,
     errorMessage: null,
+    lastErrorCode: null,
+    syncAttemptId: null,
+    syncStartedAt: null,
+    parentClientMutationId:
+      input.parentClientMutationId ??
+      input.payload?.ownerClientGeneratedId ??
+      null,
   };
 
   return new Promise((resolve, reject) => {
@@ -254,10 +277,278 @@ export async function listAgentDrafts(agentUserId: string): Promise<OfflineDraft
   });
 }
 
+const memorySyncLocks = new Map<string, ActiveSyncLockRecord>();
+const releasedAttemptIds = new Set<string>();
+
+function readRawLockRecord(agentUserId: string): ActiveSyncLockRecord | null {
+  try {
+    if (typeof localStorage !== 'undefined') {
+      const raw = localStorage.getItem(`${SYNC_ACTIVE_LOCK_KEY}:${agentUserId}`);
+      if (raw) return JSON.parse(raw) as ActiveSyncLockRecord;
+    }
+  } catch (_) {}
+  return memorySyncLocks.get(agentUserId) || null;
+}
+
+function writeRawLockRecord(agentUserId: string, lock: ActiveSyncLockRecord | null): void {
+  if (!lock) {
+    memorySyncLocks.delete(agentUserId);
+    try {
+      if (typeof localStorage !== 'undefined') {
+        localStorage.removeItem(`${SYNC_ACTIVE_LOCK_KEY}:${agentUserId}`);
+      }
+    } catch (_) {}
+    return;
+  }
+  memorySyncLocks.set(agentUserId, lock);
+  try {
+    if (typeof localStorage !== 'undefined') {
+      localStorage.setItem(`${SYNC_ACTIVE_LOCK_KEY}:${agentUserId}`, JSON.stringify(lock));
+    }
+  } catch (_) {}
+}
+
+export function getActiveOfflineSyncLock(
+  agentUserId: string,
+  staleThresholdMs: number = DEFAULT_ORPHAN_SYNCING_THRESHOLD_MS,
+  nowMs: number = Date.now()
+): ActiveSyncLockRecord | null {
+  if (!agentUserId) return null;
+  const lock = readRawLockRecord(agentUserId);
+  if (!lock || lock.agentUserId !== agentUserId) return null;
+  const hbMs = Date.parse(lock.heartbeatAt || lock.startedAt);
+  if (Number.isNaN(hbMs) || nowMs - hbMs >= staleThresholdMs) {
+    return null;
+  }
+  return lock;
+}
+
+export function acquireOfflineSyncLock({
+  agentUserId,
+  lockId,
+  draftIds = [],
+  staleThresholdMs = DEFAULT_ORPHAN_SYNCING_THRESHOLD_MS,
+  nowMs = Date.now(),
+}: {
+  agentUserId: string;
+  lockId: string;
+  draftIds?: string[];
+  staleThresholdMs?: number;
+  nowMs?: number;
+}): boolean {
+  if (!agentUserId || !lockId) return false;
+  const current = getActiveOfflineSyncLock(agentUserId, staleThresholdMs, nowMs);
+  if (current && current.lockId !== lockId) {
+    return false;
+  }
+  const nowIso = new Date(nowMs).toISOString();
+  writeRawLockRecord(agentUserId, {
+    lockId,
+    agentUserId,
+    startedAt: current?.startedAt || nowIso,
+    heartbeatAt: nowIso,
+    draftIds,
+  });
+  return true;
+}
+
+export function refreshOfflineSyncLock(
+  agentUserId: string,
+  lockId: string,
+  draftIds?: string[],
+  nowMs: number = Date.now()
+): void {
+  const current = readRawLockRecord(agentUserId);
+  if (!current || current.lockId !== lockId) return;
+  writeRawLockRecord(agentUserId, {
+    ...current,
+    heartbeatAt: new Date(nowMs).toISOString(),
+    ...(Array.isArray(draftIds) ? { draftIds } : {}),
+  });
+}
+
+export function releaseOfflineSyncLock(
+  agentUserId: string,
+  lockId: string,
+  { markAttemptInterrupted = false }: { markAttemptInterrupted?: boolean } = {}
+): void {
+  if (markAttemptInterrupted && lockId) {
+    releasedAttemptIds.add(lockId);
+  }
+  const current = readRawLockRecord(agentUserId);
+  if (current && current.lockId === lockId) {
+    writeRawLockRecord(agentUserId, null);
+  }
+}
+
+export function isDraftSyncStaleOrOrphaned(
+  draft: OfflineDraftRecord,
+  {
+    staleThresholdMs = DEFAULT_ORPHAN_SYNCING_THRESHOLD_MS,
+    nowMs = Date.now(),
+    isLocalSyncActive = false,
+    activeRunId = null,
+    activeLock = null,
+  }: {
+    staleThresholdMs?: number;
+    nowMs?: number;
+    isLocalSyncActive?: boolean;
+    activeRunId?: string | null;
+    activeLock?: ActiveSyncLockRecord | null;
+  }
+): boolean {
+  if (draft.syncStatus !== 'SYNCING') return false;
+
+  // Never recover a draft belonging to a currently executing request in this tab
+  if (isLocalSyncActive && activeRunId && draft.syncAttemptId === activeRunId) {
+    return false;
+  }
+  if (isLocalSyncActive && !activeRunId) {
+    return false;
+  }
+
+  // Never recover a draft covered by a fresh cross-tab lock
+  if (activeLock) {
+    const ownedByLock =
+      (draft.syncAttemptId && draft.syncAttemptId === activeLock.lockId) ||
+      (Array.isArray(activeLock.draftIds) && activeLock.draftIds.includes(draft.clientGeneratedId)) ||
+      !draft.syncAttemptId;
+    if (ownedByLock) {
+      return false;
+    }
+  }
+
+  // Explicit interruption/pagehide release of an earlier sync attempt
+  if (draft.syncAttemptId && releasedAttemptIds.has(draft.syncAttemptId)) {
+    return true;
+  }
+
+  const startedAtIso = draft.syncStartedAt || draft.updatedAt || draft.createdAt;
+  const startedMs = Date.parse(startedAtIso);
+  if (Number.isNaN(startedMs)) {
+    return true;
+  }
+  return nowMs - startedMs >= staleThresholdMs;
+}
+
+/**
+ * Safely recovers orphaned SYNCING drafts back to PENDING after verifying no active request owns them.
+ * Never deletes local records, photos, idempotent IDs, or parent relationships.
+ */
+export async function recoverOrphanedSyncingDrafts(
+  agentUserId: string,
+  options?: {
+    staleThresholdMs?: number;
+    nowMs?: number;
+    isLocalSyncActive?: boolean;
+    activeRunId?: string | null;
+  }
+): Promise<{ recoveredIds: string[]; skippedActiveIds: string[] }> {
+  if (!agentUserId) return { recoveredIds: [], skippedActiveIds: [] };
+
+  const staleThresholdMs = Math.max(
+    0,
+    Number(options?.staleThresholdMs ?? DEFAULT_ORPHAN_SYNCING_THRESHOLD_MS)
+  );
+  const nowMs = options?.nowMs ?? Date.now();
+  const activeLock = getActiveOfflineSyncLock(agentUserId, staleThresholdMs, nowMs);
+
+  // If the caller explicitly indicates a local sync is active and no per-attempt diffing applies
+  const drafts = await listAgentDrafts(agentUserId);
+  const syncingDrafts = drafts.filter((d) => d.syncStatus === 'SYNCING');
+  if (syncingDrafts.length === 0) {
+    return { recoveredIds: [], skippedActiveIds: [] };
+  }
+
+  const toRecover: OfflineDraftRecord[] = [];
+  const skippedActiveIds: string[] = [];
+
+  for (const draft of syncingDrafts) {
+    const canRecover = isDraftSyncStaleOrOrphaned(draft, {
+      staleThresholdMs,
+      nowMs,
+      isLocalSyncActive: Boolean(options?.isLocalSyncActive),
+      activeRunId: options?.activeRunId || null,
+      activeLock,
+    });
+    if (canRecover) {
+      toRecover.push(draft);
+    } else {
+      skippedActiveIds.push(draft.clientGeneratedId);
+    }
+  }
+
+  if (toRecover.length === 0) {
+    return { recoveredIds: [], skippedActiveIds };
+  }
+
+  const db = await openOfflineDatabase();
+  const recoveredIds: string[] = [];
+  const nowIso = new Date(nowMs).toISOString();
+
+  await new Promise<void>((resolve, reject) => {
+    const tx = db.transaction(STORE_DRAFTS, 'readwrite');
+    const store = tx.objectStore(STORE_DRAFTS);
+
+    tx.oncomplete = () => resolve();
+    tx.onerror = () => reject(tx.error || new Error('Échec de récupération des brouillons SYNCING.'));
+
+    for (const candidate of toRecover) {
+      const getReq = store.get(candidate.clientGeneratedId);
+      getReq.onsuccess = () => {
+        const latest = getReq.result as OfflineDraftRecord | undefined;
+        if (!latest || latest.agentUserId !== agentUserId || latest.syncStatus !== 'SYNCING') {
+          return;
+        }
+        // Re-verify freshness inside the atomic IDB transaction before mutating
+        const freshLockNow = getActiveOfflineSyncLock(agentUserId, staleThresholdMs, nowMs);
+        if (
+          !isDraftSyncStaleOrOrphaned(latest, {
+            staleThresholdMs,
+            nowMs,
+            isLocalSyncActive: Boolean(options?.isLocalSyncActive),
+            activeRunId: options?.activeRunId || null,
+            activeLock: freshLockNow,
+          })
+        ) {
+          return;
+        }
+        latest.syncStatus = 'PENDING';
+        latest.syncAttemptId = null;
+        latest.syncStartedAt = null;
+        latest.updatedAt = nowIso;
+        // Preserve errorMessage if present; otherwise annotate softly without losing retries
+        if (!latest.errorMessage) {
+          latest.errorMessage =
+            'Envoi précédent interrompu avant confirmation serveur — prêt pour reprise sécurisée.';
+        }
+        store.put(latest);
+        recoveredIds.push(latest.clientGeneratedId);
+      };
+    }
+  });
+
+  return { recoveredIds, skippedActiveIds };
+}
+
 /**
  * Retrieves all pending/retryable drafts for the authenticated agent, decrypted for synchronization.
+ * Automatically recovers orphaned SYNCING drafts before returning the queue unless disabled.
  */
-export async function getPendingAgentDrafts(agentUserId: string): Promise<DecryptedDraft[]> {
+export async function getPendingAgentDrafts(
+  agentUserId: string,
+  options?: {
+    recoverOrphaned?: boolean;
+    staleThresholdMs?: number;
+    nowMs?: number;
+    isLocalSyncActive?: boolean;
+    activeRunId?: string | null;
+  }
+): Promise<DecryptedDraft[]> {
+  if (options?.recoverOrphaned !== false) {
+    await recoverOrphanedSyncingDrafts(agentUserId, options);
+  }
+
   const allDrafts = await listAgentDrafts(agentUserId);
   const pendingOrFailed = allDrafts.filter(
     (d) => d.syncStatus === 'PENDING' || d.syncStatus === 'FAILED'
@@ -285,8 +576,11 @@ export async function updateDraftStatus(
   updates?: {
     serverRecordId?: string | null;
     errorMessage?: string | null;
+    lastErrorCode?: string | null;
     conflictDetails?: any;
     incrementRetry?: boolean;
+    syncAttemptId?: string | null;
+    syncStartedAt?: string | null;
   }
 ): Promise<void> {
   const db = await openOfflineDatabase();
@@ -310,8 +604,21 @@ export async function updateDraftStatus(
       if (updates?.errorMessage !== undefined) {
         record.errorMessage = updates.errorMessage;
       }
+      if (updates?.lastErrorCode !== undefined) {
+        record.lastErrorCode = updates.lastErrorCode;
+      }
       if (updates?.conflictDetails !== undefined) {
         record.conflictDetails = updates.conflictDetails;
+      }
+      if (updates?.syncAttemptId !== undefined) {
+        record.syncAttemptId = updates.syncAttemptId;
+      } else if (status !== 'SYNCING') {
+        record.syncAttemptId = null;
+      }
+      if (updates?.syncStartedAt !== undefined) {
+        record.syncStartedAt = updates.syncStartedAt;
+      } else if (status !== 'SYNCING') {
+        record.syncStartedAt = null;
       }
       if (updates?.incrementRetry) {
         record.retryCount = (record.retryCount || 0) + 1;

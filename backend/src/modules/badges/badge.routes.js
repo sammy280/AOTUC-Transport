@@ -92,6 +92,19 @@ router.post(
   BadgeController.uploadDriverPortrait
 );
 
+// Non-destructive badge portrait framing adjustments (CHEF_SERVICE, DIRECTOR, IT only)
+router.patch(
+  '/:id/photo-framing',
+  requirePermissions(PERMISSIONS.CREDENTIALS_EDIT_PHOTO_CROP),
+  BadgeController.updateBadgePhotoFraming
+);
+
+router.patch(
+  '/drivers/:id/photo-framing',
+  requirePermissions(PERMISSIONS.CREDENTIALS_EDIT_PHOTO_CROP),
+  BadgeController.updateBadgePhotoFraming
+);
+
 // Update a driver's official transport sector (MOTO_TAXI, TAXI, MINIBUS_TAXI_COLLECTIF, BUS, TRANSPORT_INTERURBAIN, TRANSPORT_SPECIALISE)
 router.patch(
   '/drivers/:id/sector',

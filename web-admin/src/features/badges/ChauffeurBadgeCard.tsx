@@ -1,6 +1,7 @@
-import React from 'react';
+import React, { useState } from 'react';
 import { QrCode, User, CheckCircle2, Clock, XCircle } from 'lucide-react';
 import { resolveSectorConfig } from '../../utils/sectorColors';
+import { BadgePhotoFraming, computeCssSquarePortraitStyle } from '../../utils/badgeFraming';
 import {
   CONAKRY_PENINSULA_COASTLINE,
   CONAKRY_ISLANDS_COASTLINES,
@@ -39,6 +40,7 @@ export interface ChauffeurBadgeCardProps {
   sectorGeomLightHex?: string | null;
   activitySector?: string | null;
   photoUrl?: string | null;
+  photoFraming?: Partial<BadgePhotoFraming> | null;
   qrCodeDataUrl?: string | null;
   hasIssuedBadge?: boolean;
   badgeWorkflowStatus?: string;
@@ -97,6 +99,7 @@ export const ChauffeurBadgeCard: React.FC<ChauffeurBadgeCardProps> = ({
   sectorGeomLightHex,
   activitySector,
   photoUrl,
+  photoFraming,
   qrCodeDataUrl,
   hasIssuedBadge = false,
   badgeWorkflowStatus,
@@ -106,6 +109,10 @@ export const ChauffeurBadgeCard: React.FC<ChauffeurBadgeCardProps> = ({
   side = 'recto',
   className = '',
 }) => {
+  const [portraitNaturalSize, setPortraitNaturalSize] = useState<{ w: number; h: number }>({
+    w: 0,
+    h: 0,
+  });
   const resolvedSector = resolveSectorConfig({
     sectorCode,
     activitySector: sectorLabel || activitySector,
@@ -814,6 +821,7 @@ export const ChauffeurBadgeCard: React.FC<ChauffeurBadgeCardProps> = ({
             {/* Square Portrait Box overlapping bottom edge of top geometric banner */}
             <div
               style={{
+                position: 'relative',
                 width: isPrintMode ? '17.5mm' : '20.5%',
                 aspectRatio: '1 / 1',
                 marginTop: isPrintMode ? '-7.5mm' : '-9.5%',
@@ -833,13 +841,17 @@ export const ChauffeurBadgeCard: React.FC<ChauffeurBadgeCardProps> = ({
                 <img
                   src={photoUrl}
                   alt={fullDisplayName}
-                  style={{
-                    width: '100%',
-                    height: '100%',
-                    objectFit: 'cover',
-                    objectPosition: 'center top',
-                    display: 'block',
-                  }}
+                  onLoad={(e) =>
+                    setPortraitNaturalSize({
+                      w: e.currentTarget.naturalWidth,
+                      h: e.currentTarget.naturalHeight,
+                    })
+                  }
+                  style={computeCssSquarePortraitStyle({
+                    naturalWidth: portraitNaturalSize.w,
+                    naturalHeight: portraitNaturalSize.h,
+                    framing: photoFraming,
+                  })}
                 />
               ) : (
                 <div

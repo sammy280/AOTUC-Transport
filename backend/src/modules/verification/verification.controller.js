@@ -8,6 +8,7 @@ import {
   resolveDriverTransportSector,
 } from '../../config/sectorColors.js';
 import { resolveDriverVehicleAndUnion } from '../badges/badge.service.js';
+import { resolveDriverBadgePhotoFraming } from '../../utils/badgePhotoFraming.js';
 import { isOfficialBadgeLookupSerial } from '../../config/communeBadgeCodes.js';
 import prisma from '../../utils/prisma.js';
 import logger from '../../utils/logger.js';
@@ -191,6 +192,7 @@ async function buildDriverBadgeVerificationResponse(
     photoUrl: photoDataUrl,
     photoDataUrl,
     hasPhoto: Boolean(photoDataUrl),
+    photoFraming: resolveDriverBadgePhotoFraming(driver, badge),
     sectorCode: sector.code,
     sectorLabel: sector.label,
     sectorBadgeTitle: sector.badgeTitle,

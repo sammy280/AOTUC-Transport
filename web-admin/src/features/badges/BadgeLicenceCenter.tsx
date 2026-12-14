@@ -22,16 +22,19 @@ import {
   Camera,
   Upload,
   ExternalLink,
+  Crop,
 } from 'lucide-react';
 import { UserContext } from '../../types';
 import { PERMISSIONS, hasRolePermission } from '../../utils/permissions';
-import { buildApiUrl, getStoredAuthToken } from '../../utils/api';
+import { buildApiUrl, getStoredAuthToken, prepareUploadDocumentFile } from '../../utils/api';
+import { BadgePhotoFraming } from '../../utils/badgeFraming';
 import {
   AOTUC_CHAUFFEUR_CATEGORIES,
   AOTUC_SECTOR_LIST,
   resolveSectorConfig,
 } from '../../utils/sectorColors';
 import PrintCredentialModal, { PrintableCredentialData } from './PrintCredentialModal';
+import BadgePhotoCropModal from './BadgePhotoCropModal';
 import ChauffeurBadgeCard from './ChauffeurBadgeCard';
 import DualBranding from '../../components/DualBranding';
 
@@ -105,6 +108,7 @@ export interface BadgeRecord {
   photoMissingOnDisk?: boolean;
   photoDataUrl?: string | null;
   photoUrl?: string | null;
+  photoFraming?: Partial<BadgePhotoFraming> | null;
   hasIssuedBadge: boolean;
   validationHistory?: BadgeHistoryEntry[];
 }
@@ -233,6 +237,7 @@ export const BadgeLicenceCenter: React.FC<{ currentUser?: UserContext }> = ({ cu
   const inFlightPortraitIdsRef = useRef<Set<string>>(new Set());
   const [isUploadingPhoto, setIsUploadingPhoto] = useState<boolean>(false);
   const [isUpdatingSector, setIsUpdatingSector] = useState<boolean>(false);
+  const [isCropModalOpen, setIsCropModalOpen] = useState<boolean>(false);
   const [previewSide, setPreviewSide] = useState<'recto' | 'verso'>('recto');
   const photoInputRef = useRef<HTMLInputElement | null>(null);
 
@@ -250,6 +255,11 @@ export const BadgeLicenceCenter: React.FC<{ currentUser?: UserContext }> = ({ cu
       hasRolePermission(currentUser.role, PERMISSIONS.CREDENTIALS_ISSUE) ||
       hasRolePermission(currentUser.role, PERMISSIONS.APPLICATIONS_APPROVE_L2)
     );
+  }, [currentUser]);
+
+  const canEditPhotoFraming = useMemo(() => {
+    if (!currentUser) return false;
+    return hasRolePermission(currentUser.role, PERMISSIONS.CREDENTIALS_EDIT_PHOTO_CROP);
   }, [currentUser]);
 
   const canConfirmPayment = useMemo(() => {
@@ -502,29 +512,12 @@ export const BadgeLicenceCenter: React.FC<{ currentUser?: UserContext }> = ({ cu
     e.target.value = '';
     if (!file || !selectedBadge) return;
 
-    if (!['image/jpeg', 'image/jpg', 'image/png'].includes(file.type)) {
-      setErrorFeedback('Veuillez sélectionner une photo portrait au format JPEG ou PNG.');
-      return;
-    }
-    if (file.size > 5 * 1024 * 1024) {
-      setErrorFeedback('La photo portrait ne doit pas dépasser 5 Mo.');
-      return;
-    }
-
     setIsUploadingPhoto(true);
     setErrorFeedback(null);
     setVerificationFeedback(null);
 
     try {
-      const base64Data = await new Promise<string>((resolve, reject) => {
-        const reader = new FileReader();
-        reader.onload = () =>
-          typeof reader.result === 'string'
-            ? resolve(reader.result)
-            : reject(new Error('Lecture de la photo impossible.'));
-        reader.onerror = () => reject(new Error('Lecture de la photo impossible.'));
-        reader.readAsDataURL(file);
-      });
+      const prepared = await prepareUploadDocumentFile(file, { allowPdf: false });
 
       const token = getStoredAuthToken();
       const res = await fetch(
@@ -536,9 +529,9 @@ export const BadgeLicenceCenter: React.FC<{ currentUser?: UserContext }> = ({ cu
             ...(token ? { Authorization: `Bearer ${token}` } : {}),
           },
           body: JSON.stringify({
-            base64Data,
-            mimeType: file.type || 'image/jpeg',
-            originalName: file.name || 'portrait_chauffeur.jpg',
+            base64Data: prepared.dataUrl,
+            mimeType: prepared.mimeType,
+            originalName: prepared.originalName,
           }),
         }
       );
@@ -576,6 +569,53 @@ export const BadgeLicenceCenter: React.FC<{ currentUser?: UserContext }> = ({ cu
     } finally {
       setIsUploadingPhoto(false);
     }
+  };
+
+  const handleSaveBadgePhotoFraming = async (payload: {
+    zoom: number;
+    offsetX: number;
+    offsetY: number;
+    reset?: boolean;
+    reason?: string | null;
+  }) => {
+    if (!selectedBadge) return;
+    setErrorFeedback(null);
+    setVerificationFeedback(null);
+
+    const token = getStoredAuthToken();
+    const endpoint = selectedBadge.badgeId
+      ? `/api/v1/badges/${selectedBadge.badgeId}/photo-framing`
+      : `/api/v1/badges/drivers/${selectedBadge.driverId}/photo-framing`;
+
+    const res = await fetch(buildApiUrl(endpoint), {
+      method: 'PATCH',
+      headers: {
+        'Content-Type': 'application/json',
+        ...(token ? { Authorization: `Bearer ${token}` } : {}),
+      },
+      body: JSON.stringify(payload),
+    });
+
+    const body = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      throw new Error(body?.message || 'Erreur lors de la mise à jour du cadrage photo.');
+    }
+
+    const updatedRecord: BadgeRecord | null = body?.data || null;
+    if (updatedRecord) {
+      setBadges((prev) =>
+        prev.map((b) => (b.driverId === selectedBadge.driverId ? updatedRecord : b))
+      );
+      setSelectedBadge(updatedRecord);
+    } else {
+      await fetchDriverBadges(selectedBadge.driverId);
+    }
+
+    setVerificationFeedback(
+      payload.reset
+        ? `✓ Cadrage portrait réinitialisé (100% centré) pour ${selectedBadge.driverName} — photo originale et QR Ed25519 intacts.`
+        : `✓ Cadrage portrait enregistré pour ${selectedBadge.driverName} — photo originale et signature QR Ed25519 préservées.`
+    );
   };
 
   const handleUpdateDriverSector = async (record: BadgeRecord, newSectorCode: string) => {
@@ -652,6 +692,7 @@ export const BadgeLicenceCenter: React.FC<{ currentUser?: UserContext }> = ({ cu
         commune: selectedBadge.commune,
         expiryDate: selectedBadge.expiryDate,
         photoUrl: currentPortraitUrl,
+        photoFraming: selectedBadge.photoFraming,
         qrCodeDataUrl: selectedBadge.qrCodeDataUrl || null,
         verificationUrl: selectedBadge.verificationUrl || null,
         signaturePreview: selectedBadge.signaturePreview,
@@ -1715,6 +1756,7 @@ export const BadgeLicenceCenter: React.FC<{ currentUser?: UserContext }> = ({ cu
                     sectorGeomLightHex={selectedBadge.sectorGeomLightHex}
                     activitySector={selectedBadge.activitySector}
                     photoUrl={currentPortraitUrl}
+                    photoFraming={selectedBadge.photoFraming}
                     qrCodeDataUrl={selectedBadge.qrCodeDataUrl}
                     hasIssuedBadge={selectedBadge.hasIssuedBadge}
                     badgeWorkflowStatus={selectedBadge.badgeWorkflowStatus}
@@ -1818,25 +1860,38 @@ export const BadgeLicenceCenter: React.FC<{ currentUser?: UserContext }> = ({ cu
                         )}
                       </div>
                     </div>
-                    <button
-                      type="button"
-                      disabled={isUploadingPhoto}
-                      onClick={() => photoInputRef.current?.click()}
-                      className={`px-2.5 py-1 rounded-lg text-[10px] font-bold flex items-center space-x-1 flex-shrink-0 transition cursor-pointer ${
-                        currentPortraitUrl
-                          ? 'bg-white dark:bg-slate-800 border border-emerald-300 dark:border-emerald-700 text-emerald-800 dark:text-emerald-200 hover:bg-emerald-50'
-                          : 'bg-amber-600 hover:bg-amber-700 text-white shadow-xs'
-                      }`}
-                    >
-                      <Upload className="w-3 h-3" />
-                      <span>
-                        {isUploadingPhoto
-                          ? 'Envoi...'
-                          : currentPortraitUrl
-                          ? 'Changer photo'
-                          : 'Téléverser photo'}
-                      </span>
-                    </button>
+                    <div className="flex items-center space-x-1.5 flex-shrink-0">
+                      {canEditPhotoFraming && currentPortraitUrl && (
+                        <button
+                          type="button"
+                          onClick={() => setIsCropModalOpen(true)}
+                          className="px-2.5 py-1 rounded-lg text-[10px] font-bold flex items-center space-x-1 transition cursor-pointer bg-blue-600 hover:bg-blue-700 text-white shadow-xs"
+                          title="Recadrer ou zoomer le portrait sur le badge CR80 et le PDF sans modifier la photo originale"
+                        >
+                          <Crop className="w-3 h-3" />
+                          <span>Recadrer</span>
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        disabled={isUploadingPhoto}
+                        onClick={() => photoInputRef.current?.click()}
+                        className={`px-2.5 py-1 rounded-lg text-[10px] font-bold flex items-center space-x-1 transition cursor-pointer ${
+                          currentPortraitUrl
+                            ? 'bg-white dark:bg-slate-800 border border-emerald-300 dark:border-emerald-700 text-emerald-800 dark:text-emerald-200 hover:bg-emerald-50'
+                            : 'bg-amber-600 hover:bg-amber-700 text-white shadow-xs'
+                        }`}
+                      >
+                        <Upload className="w-3 h-3" />
+                        <span>
+                          {isUploadingPhoto
+                            ? 'Envoi...'
+                            : currentPortraitUrl
+                            ? 'Changer photo'
+                            : 'Téléverser photo'}
+                        </span>
+                      </button>
+                    </div>
                   </div>
 
                   {/* Eligibility & Status Explanation Banner */}
@@ -2236,6 +2291,48 @@ export const BadgeLicenceCenter: React.FC<{ currentUser?: UserContext }> = ({ cu
         data={getPrintableData()}
         onDownloadPdf={handleDownloadPdf}
       />
+
+      {/* Non-destructive Badge Photo Crop Modal (CHEF_SERVICE / DIRECTOR / IT) */}
+      {selectedBadge && currentPortraitUrl && (
+        <BadgePhotoCropModal
+          key={`${selectedBadge.driverId}-${selectedBadge.badgeId || 'nobadge'}-${isCropModalOpen}`}
+          isOpen={isCropModalOpen}
+          onClose={() => setIsCropModalOpen(false)}
+          photoUrl={currentPortraitUrl}
+          initialFraming={selectedBadge.photoFraming}
+          badgeCardProps={{
+            badgeNumber: selectedBadge.badgeNumber,
+            registrationNumber: selectedBadge.registrationNumber,
+            driverName: selectedBadge.driverName,
+            firstName: selectedBadge.firstName,
+            lastName: selectedBadge.lastName,
+            dateOfBirth: selectedBadge.dateOfBirth,
+            licenseNumber: selectedBadge.licenseNumber,
+            categories: selectedBadge.categories,
+            commune: selectedBadge.commune,
+            issueDate: selectedBadge.issueDate,
+            expiryDate: selectedBadge.expiryDate,
+            sectorCode: selectedBadge.sectorCode,
+            sectorLabel: selectedBadge.sectorLabel,
+            sectorBadgeTitle: selectedBadge.sectorBadgeTitle,
+            sectorColorHex: selectedBadge.sectorColorHex,
+            sectorTextColorHex: selectedBadge.sectorTextColorHex,
+            sectorGeomDarkHex: selectedBadge.sectorGeomDarkHex,
+            sectorGeomMidHex: selectedBadge.sectorGeomMidHex,
+            sectorGeomLightHex: selectedBadge.sectorGeomLightHex,
+            unionName: selectedBadge.unionName,
+            atrNumber: selectedBadge.atrNumber,
+            aotucLicenseNumber: selectedBadge.aotucLicenseNumber,
+            activitySector: selectedBadge.activitySector,
+            qrCodeDataUrl: selectedBadge.qrCodeDataUrl,
+            hasIssuedBadge: selectedBadge.hasIssuedBadge,
+            badgeWorkflowStatus: selectedBadge.badgeWorkflowStatus,
+            status: selectedBadge.status,
+            isPaymentConfirmed: selectedBadge.isPaymentConfirmed,
+          }}
+          onSave={handleSaveBadgePhotoFraming}
+        />
+      )}
     </div>
   );
 };

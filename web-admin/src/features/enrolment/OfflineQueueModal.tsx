@@ -16,6 +16,7 @@ import {
   WifiOff,
 } from 'lucide-react';
 import { OfflineDraftRecord } from '../../utils/offlineStore';
+import type { SyncProgressSnapshot } from '../../utils/offlineSyncManager';
 
 interface OfflineQueueModalProps {
   isOpen: boolean;
@@ -23,7 +24,9 @@ interface OfflineQueueModalProps {
   drafts: OfflineDraftRecord[];
   isSyncing: boolean;
   isOnline: boolean;
+  syncProgress?: SyncProgressSnapshot | null;
   onTriggerSync: () => void;
+  onRecoverStuck?: () => void;
   onDeleteDraft: (clientGeneratedId: string) => void;
   onClearSynced: () => void;
 }
@@ -34,15 +37,21 @@ export const OfflineQueueModal: React.FC<OfflineQueueModalProps> = ({
   drafts,
   isSyncing,
   isOnline,
+  syncProgress,
   onTriggerSync,
+  onRecoverStuck,
   onDeleteDraft,
   onClearSynced,
 }) => {
   if (!isOpen) return null;
 
   const pendingCount = drafts.filter((d) => d.syncStatus === 'PENDING').length;
-  const syncedCount = drafts.filter((d) => d.syncStatus === 'SYNCED').length;
+  const syncingCount = drafts.filter((d) => d.syncStatus === 'SYNCING').length;
+  const stuckSyncingCount = !isSyncing ? syncingCount : 0;
+  const syncedCount = drafts.filter((d) => d.syncStatus === 'SYNCED' || d.syncStatus === 'DUPLICATE').length;
+  const retryableFailedCount = drafts.filter((d) => d.syncStatus === 'FAILED').length;
   const failedCount = drafts.filter((d) => d.syncStatus === 'FAILED' || d.syncStatus === 'CONFLICT').length;
+  const actionableCount = pendingCount + retryableFailedCount + stuckSyncingCount;
 
   const getEntityIcon = (type: string) => {
     switch (type) {
@@ -69,7 +78,12 @@ export const OfflineQueueModal: React.FC<OfflineQueueModalProps> = ({
           </span>
         );
       case 'SYNCING':
-        return (
+        return !isSyncing ? (
+          <span className="inline-flex items-center px-2 py-0.5 rounded text-[11px] font-bold bg-amber-100 text-amber-900 border border-amber-300">
+            <AlertTriangle className="w-3 h-3 mr-1" />
+            Bloqué (SYNCING)
+          </span>
+        ) : (
           <span className="inline-flex items-center px-2 py-0.5 rounded text-[11px] font-bold bg-blue-100 text-blue-800 animate-pulse">
             <RefreshCw className="w-3 h-3 mr-1 animate-spin" />
             Synchronisation...
@@ -154,8 +168,16 @@ export const OfflineQueueModal: React.FC<OfflineQueueModalProps> = ({
             </span>
           </div>
 
-          <div className="flex items-center space-x-3 font-semibold shrink-0">
+          <div className="flex flex-wrap items-center gap-2 font-semibold shrink-0">
             <span className="text-amber-700">{pendingCount} en attente</span>
+            {stuckSyncingCount > 0 && (
+              <>
+                <span className="text-slate-300">•</span>
+                <span className="text-amber-900 bg-amber-100 px-1.5 py-0.5 rounded">
+                  {stuckSyncingCount} bloqué(s) SYNCING
+                </span>
+              </>
+            )}
             <span className="text-slate-300">•</span>
             <span className="text-emerald-700">{syncedCount} synchronisé(s)</span>
             {failedCount > 0 && (
@@ -166,6 +188,25 @@ export const OfflineQueueModal: React.FC<OfflineQueueModalProps> = ({
             )}
           </div>
         </div>
+
+        {/* Live per-item progress bar during active synchronization */}
+        {isSyncing && syncProgress && syncProgress.total > 0 && (
+          <div className="bg-blue-50 border-b border-blue-200 px-5 py-2.5 text-xs text-blue-900">
+            <div className="flex items-center justify-between font-bold mb-1">
+              <span>
+                Progression : {syncProgress.processed} / {syncProgress.total} dossier(s)
+                {syncProgress.currentLabel ? ` — ${syncProgress.currentLabel}` : ''}
+              </span>
+              <span>{Math.round((syncProgress.processed / syncProgress.total) * 100)}%</span>
+            </div>
+            <div className="w-full bg-blue-200 rounded-full h-1.5 overflow-hidden">
+              <div
+                className="bg-blue-600 h-1.5 transition-all duration-200"
+                style={{ width: `${Math.min(100, Math.round((syncProgress.processed / syncProgress.total) * 100))}%` }}
+              />
+            </div>
+          </div>
+        )}
 
         {/* Content Body */}
         <div className="p-5 max-h-[60vh] overflow-y-auto">
@@ -204,12 +245,18 @@ export const OfflineQueueModal: React.FC<OfflineQueueModalProps> = ({
                         </div>
                         <p className="text-xs text-slate-500 mt-1">{draft.summary.subtitle}</p>
 
-                        <div className="flex items-center space-x-3 text-[11px] text-slate-400 mt-2">
+                        <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] text-slate-400 mt-2">
                           <span>Commune : <strong className="text-slate-600">{draft.summary.commune || 'Non spécifiée'}</strong></span>
                           <span>•</span>
                           <span>Enregistré le : {new Date(draft.createdAt).toLocaleString('fr-FR')}</span>
                           <span>•</span>
                           <span>{draft.documents.length} document(s)/photo(s)</span>
+                          {draft.retryCount > 0 && (
+                            <>
+                              <span>•</span>
+                              <span className="text-amber-700 font-semibold">{draft.retryCount} tentative(s)</span>
+                            </>
+                          )}
                         </div>
                       </div>
                     </div>
@@ -220,7 +267,7 @@ export const OfflineQueueModal: React.FC<OfflineQueueModalProps> = ({
                       <button
                         type="button"
                         onClick={() => onDeleteDraft(draft.clientGeneratedId)}
-                        disabled={draft.syncStatus === 'SYNCING'}
+                        disabled={isSyncing && draft.syncStatus === 'SYNCING'}
                         className="text-xs text-slate-400 hover:text-red-600 p-1 rounded hover:bg-red-50 transition-colors"
                         title="Supprimer cet enregistrement local"
                       >
@@ -236,7 +283,7 @@ export const OfflineQueueModal: React.FC<OfflineQueueModalProps> = ({
                     </div>
                   )}
 
-                  {draft.serverRecordId && draft.syncStatus === 'SYNCED' && (
+                  {draft.serverRecordId && (draft.syncStatus === 'SYNCED' || draft.syncStatus === 'DUPLICATE') && (
                     <div className="mt-2 text-[11px] text-emerald-700 font-semibold">
                       ID Serveur PostgreSQL : {draft.serverRecordId}
                     </div>
@@ -249,7 +296,7 @@ export const OfflineQueueModal: React.FC<OfflineQueueModalProps> = ({
 
         {/* Footer Actions */}
         <div className="bg-slate-50 border-t border-slate-200 p-4 flex flex-col sm:flex-row items-center justify-between gap-3">
-          <div>
+          <div className="flex flex-wrap items-center gap-3">
             {syncedCount > 0 && (
               <button
                 type="button"
@@ -257,6 +304,15 @@ export const OfflineQueueModal: React.FC<OfflineQueueModalProps> = ({
                 className="text-xs text-slate-600 hover:text-slate-900 font-bold hover:underline"
               >
                 Vider les dossiers synchronisés ({syncedCount})
+              </button>
+            )}
+            {stuckSyncingCount > 0 && onRecoverStuck && !isSyncing && (
+              <button
+                type="button"
+                onClick={onRecoverStuck}
+                className="text-xs text-amber-800 hover:text-amber-950 font-bold underline"
+              >
+                Débloquer en attente ({stuckSyncingCount})
               </button>
             )}
           </div>
@@ -273,7 +329,7 @@ export const OfflineQueueModal: React.FC<OfflineQueueModalProps> = ({
             <button
               type="button"
               onClick={onTriggerSync}
-              disabled={isSyncing || pendingCount === 0 || !isOnline}
+              disabled={isSyncing || actionableCount === 0 || !isOnline}
               className="px-4 py-2 bg-emerald-600 hover:bg-emerald-700 disabled:bg-slate-300 disabled:cursor-not-allowed text-white text-xs font-bold rounded-xl shadow-sm flex items-center space-x-2 transition-all"
             >
               <RefreshCw className={`w-3.5 h-3.5 ${isSyncing ? 'animate-spin' : ''}`} />
@@ -282,7 +338,7 @@ export const OfflineQueueModal: React.FC<OfflineQueueModalProps> = ({
                   ? 'Synchronisation en cours...'
                   : !isOnline
                   ? 'Hors-Ligne (Non disponible)'
-                  : `Synchroniser maintenant (${pendingCount})`}
+                  : `Synchroniser maintenant (${actionableCount})`}
               </span>
             </button>
           </div>

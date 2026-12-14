@@ -7,6 +7,12 @@ import CryptoSignatureService from '../../services/cryptoSignatureService.js';
 import PdfBadgeService from '../../services/pdfBadgeService.js';
 import DocumentStorageService from '../../services/documentStorageService.js';
 import { allocateDriverAotucBadgeNumber } from '../../services/aotucBadgeNumberGenerator.js';
+import { recordAuditEvent } from '../../utils/auditHelper.js';
+import {
+  DEFAULT_BADGE_PHOTO_FRAMING,
+  normalizeBadgePhotoFraming,
+  resolveDriverBadgePhotoFraming,
+} from '../../utils/badgePhotoFraming.js';
 import {
   AOTUC_SECTOR_LIST,
   matchTransportSector,
@@ -319,6 +325,10 @@ export class BadgeService {
             ? 'Paiement Chauffeur Confirmé'
             : audit.action === 'DRIVER_BADGE_PRINTED'
             ? 'Badge Imprimé / PDF Généré'
+            : audit.action === 'DRIVER_BADGE_PHOTO_FRAMING_UPDATED'
+            ? 'Cadrage Portrait Badge Modifié'
+            : audit.action === 'DRIVER_BADGE_PHOTO_FRAMING_RESET'
+            ? 'Cadrage Portrait Badge Réinitialisé'
             : audit.action,
         actorName,
         actorRole,
@@ -458,6 +468,7 @@ export class BadgeService {
       photoUrl:
         (includePortraitData && photoDataUrl) ||
         (portraitDoc && hasResolvedPhoto ? `/api/v1/documents/${portraitDoc.id}/stream` : null),
+      photoFraming: resolveDriverBadgePhotoFraming(driver, latestBadge),
       printCount: latestBadge?.printCount || 0,
       printedAt: latestBadge?.printedAt || null,
       validationHistory: history,
@@ -1055,7 +1066,12 @@ export class BadgeService {
         }
       }
 
-      // Create new badge preserving permanent driver badgeNumber
+      // Create new badge preserving permanent driver badgeNumber and pre-configured portrait framing
+      const initialFraming = normalizeBadgePhotoFraming({
+        zoom: lockedDriver.badgePhotoZoom,
+        offsetX: lockedDriver.badgePhotoOffsetX,
+        offsetY: lockedDriver.badgePhotoOffsetY,
+      });
       const createdBadge = await tx.driverBadge.create({
         data: {
           driverId: lockedDriver.id,
@@ -1068,6 +1084,11 @@ export class BadgeService {
           status: 'ACTIF',
           isPaymentConfirmed: lockedDriver.isPaymentConfirmed ?? true,
           replacesBadgeId,
+          photoZoom: initialFraming.zoom,
+          photoOffsetX: initialFraming.offsetX,
+          photoOffsetY: initialFraming.offsetY,
+          photoCropUpdatedAt: lockedDriver.badgePhotoCropUpdatedAt || null,
+          photoCropUpdatedByUserId: lockedDriver.badgePhotoCropUpdatedByUserId || null,
         },
         include: {
           driver: {
@@ -1387,6 +1408,197 @@ export class BadgeService {
       personId: driver.personId,
     });
 
+    await prisma.$transaction([
+      prisma.driver.update({
+        where: { id: driver.id },
+        data: {
+          badgePhotoZoom: 1.0,
+          badgePhotoOffsetX: 0.5,
+          badgePhotoOffsetY: 0.5,
+          badgePhotoCropUpdatedAt: null,
+          badgePhotoCropUpdatedByUserId: null,
+        },
+      }),
+      prisma.driverBadge.updateMany({
+        where: { driverId: driver.id },
+        data: {
+          photoZoom: 1.0,
+          photoOffsetX: 0.5,
+          photoOffsetY: 0.5,
+          photoCropUpdatedAt: null,
+          photoCropUpdatedByUserId: null,
+        },
+      }),
+    ]);
+
+    return await this.getDriverBadgeDetails(driver.id, actorUser);
+  }
+
+  /**
+   * Non-destructively updates portrait crop/zoom/offset metadata on an existing badge
+   * (and driver preset) WITHOUT modifying or replacing the original PHOTO_PORTRAIT document,
+   * badge number, or Ed25519 QR signature.
+   * Allowed exclusively for CHEF_SERVICE, DIRECTOR, and IT.
+   */
+  static async updateBadgePhotoFraming(
+    driverOrBadgeId,
+    payload = {},
+    actorUser,
+    { ipAddress = null, userAgent = null } = {}
+  ) {
+    const userRoles = actorUser?.roles || [];
+    const isChef = userRoles.includes('CHEF_SERVICE');
+    const isDirector = userRoles.includes('DIRECTOR');
+    const isIT = userRoles.includes('IT');
+
+    if (!isChef && !isDirector && !isIT) {
+      throw new AppError(
+        'Permissions insuffisantes : seul CHEF_SERVICE, DIRECTOR ou IT peut ajuster le cadrage d un badge.',
+        403,
+        'FORBIDDEN_ROLE'
+      );
+    }
+
+    const isIntercommunal = isDirector || isIT || isChef;
+
+    // Resolve target badge (prefer exact DriverBadge ID, fallback to Driver's latest ACTIF/SUSPENDU badge)
+    let targetBadge = await prisma.driverBadge.findUnique({
+      where: { id: driverOrBadgeId },
+      include: {
+        driver: {
+          include: {
+            person: { include: { commune: true, documents: { orderBy: { createdAt: 'desc' } } } },
+          },
+        },
+      },
+    });
+
+    let driver = targetBadge?.driver || null;
+
+    if (targetBadge && ['REVOQUE', 'REMPLACE', 'EXPIRE'].includes(targetBadge.status)) {
+      throw new AppError(
+        'Cadrage impossible : ce titre est révoqué, remplacé ou expiré.',
+        400,
+        'BADGE_NOT_EDITABLE'
+      );
+    }
+
+    if (!driver) {
+      driver = await prisma.driver.findUnique({
+        where: { id: driverOrBadgeId },
+        include: {
+          person: { include: { commune: true, documents: { orderBy: { createdAt: 'desc' } } } },
+          badges: { orderBy: { createdAt: 'desc' } },
+        },
+      });
+      if (driver) {
+        targetBadge =
+          (driver.badges || []).find((b) => b.status === 'ACTIF') ||
+          (driver.badges || []).find((b) => b.status === 'SUSPENDU') ||
+          null;
+      }
+    }
+
+    if (!driver || !driver.personId) {
+      throw new AppError('Chauffeur ou badge introuvable.', 404, 'BADGE_NOT_FOUND');
+    }
+
+    if (driver.isArchived) {
+      throw new AppError(
+        'Opération impossible : ce conducteur est archivé et doit être restauré par IT au préalable.',
+        400,
+        'RECORD_ARCHIVED'
+      );
+    }
+
+    if (
+      !isIntercommunal &&
+      actorUser?.communeId &&
+      driver.person?.communeId &&
+      actorUser.communeId !== driver.person.communeId
+    ) {
+      throw new AppError(
+        'Accès refusé : ce chauffeur est rattaché à une autre commune.',
+        403,
+        'FORBIDDEN_COMMUNE_SCOPE'
+      );
+    }
+
+    const previousFraming = resolveDriverBadgePhotoFraming(driver, targetBadge);
+    const nextFraming = payload.reset
+      ? { ...DEFAULT_BADGE_PHOTO_FRAMING }
+      : normalizeBadgePhotoFraming(payload);
+    const now = new Date();
+    const latestPortraitDoc = (driver.person?.documents || []).find(
+      (d) => d.category === 'PHOTO_PORTRAIT'
+    );
+    const auditAction = payload.reset
+      ? 'DRIVER_BADGE_PHOTO_FRAMING_RESET'
+      : 'DRIVER_BADGE_PHOTO_FRAMING_UPDATED';
+
+    await prisma.$transaction(async (tx) => {
+      if (targetBadge) {
+        await tx.driverBadge.update({
+          where: { id: targetBadge.id },
+          data: {
+            photoZoom: nextFraming.zoom,
+            photoOffsetX: nextFraming.offsetX,
+            photoOffsetY: nextFraming.offsetY,
+            photoCropUpdatedAt: now,
+            photoCropUpdatedByUserId: actorUser.id,
+          },
+        });
+      }
+
+      await tx.driver.update({
+        where: { id: driver.id },
+        data: {
+          badgePhotoZoom: nextFraming.zoom,
+          badgePhotoOffsetX: nextFraming.offsetX,
+          badgePhotoOffsetY: nextFraming.offsetY,
+          badgePhotoCropUpdatedAt: now,
+          badgePhotoCropUpdatedByUserId: actorUser.id,
+        },
+      });
+
+      await recordAuditEvent({
+        db: tx,
+        actorId: actorUser.id,
+        actorRole: userRoles.join(','),
+        action: auditAction,
+        targetModule: 'BADGES',
+        targetEntityType: 'DRIVER_BADGE',
+        targetRecordId: targetBadge ? targetBadge.id : driver.id,
+        communeId: driver.person?.communeId || null,
+        communeName: driver.person?.commune?.name || null,
+        previousValues: {
+          badgeId: targetBadge?.id || null,
+          driverId: driver.id,
+          zoom: previousFraming.zoom,
+          offsetX: previousFraming.offsetX,
+          offsetY: previousFraming.offsetY,
+        },
+        newValues: {
+          badgeId: targetBadge?.id || null,
+          badgeNumber: targetBadge?.badgeNumber || driver.officialBadgeNumber || null,
+          driverId: driver.id,
+          zoom: nextFraming.zoom,
+          offsetX: nextFraming.offsetX,
+          offsetY: nextFraming.offsetY,
+          photoDocumentId: latestPortraitDoc?.id || null,
+          originalPhotoPreserved: true,
+        },
+        reason: payload.reason
+          ? String(payload.reason).trim()
+          : payload.reset
+          ? 'Réinitialisation du cadrage portrait sur badge'
+          : 'Ajustement du cadrage portrait sur badge',
+        outcome: 'SUCCESS',
+        ipAddress,
+        userAgent,
+      });
+    }, { maxWait: 10000, timeout: 25000 });
+
     return await this.getDriverBadgeDetails(driver.id, actorUser);
   }
 
@@ -1612,6 +1824,7 @@ export class BadgeService {
       qrPayload: verificationUrl,
       rawQrPayload: badge.qrPayload,
       photoBuffer,
+      photoFraming: resolveDriverBadgePhotoFraming(badge.driver, badge),
     });
 
     // Increment print count

@@ -523,6 +523,7 @@ export const IT_GLOBAL_MODULES = {
           'PERMIS_CONDUIRE_RECTO',
           'PERMIS_CONDUIRE_VERSO',
           'CARTE_GRISE',
+          'CARTE_GRISE_VERSO',
           'VISITE_TECHNIQUE',
           'PHOTO_VEHICULE_AVANT',
           'PHOTO_VEHICULE_ARRIERE',

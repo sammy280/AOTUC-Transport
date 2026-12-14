@@ -10,6 +10,7 @@ import {
   AlertTriangle,
 } from 'lucide-react';
 import ChauffeurBadgeCard from './ChauffeurBadgeCard';
+import type { BadgePhotoFraming } from '../../utils/badgeFraming';
 
 export interface PrintableBadgeData {
   type: 'BADGE';
@@ -38,6 +39,7 @@ export interface PrintableBadgeData {
   commune: string;
   expiryDate: string;
   photoUrl?: string | null;
+  photoFraming?: Partial<BadgePhotoFraming> | null;
   qrCodeDataUrl?: string | null;
   verificationUrl?: string | null;
   signaturePreview: string;
@@ -470,6 +472,7 @@ function renderBadgeRecto(badge: PrintableBadgeData, isPrintMode = false) {
       aotucLicenseNumber={badge.aotucLicenseNumber}
       activitySector={badge.activitySector}
       photoUrl={badge.photoUrl}
+      photoFraming={badge.photoFraming}
       qrCodeDataUrl={badge.qrCodeDataUrl}
       hasIssuedBadge={!badge.signaturePreview.startsWith('APERÇU')}
       status={badge.status}
@@ -510,6 +513,7 @@ function renderBadgeVerso(badge: PrintableBadgeData, isPrintMode = false) {
       aotucLicenseNumber={badge.aotucLicenseNumber}
       activitySector={badge.activitySector}
       photoUrl={badge.photoUrl}
+      photoFraming={badge.photoFraming}
       qrCodeDataUrl={badge.qrCodeDataUrl}
       hasIssuedBadge={!badge.signaturePreview.startsWith('APERÇU')}
       status={badge.status}

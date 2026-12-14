@@ -15,6 +15,7 @@ export const STATUS_GOVERNED_DOC_CATEGORIES = new Set([
   'PERMIS_CONDUIRE_RECTO',
   'PERMIS_CONDUIRE_VERSO',
   'CARTE_GRISE',
+  'CARTE_GRISE_VERSO',
 ]);
 
 export const DOC_CATEGORY_LABELS = {
@@ -24,7 +25,8 @@ export const DOC_CATEGORY_LABELS = {
   PERMIS_CONDUIRE_VERSO: 'Permis de conduire (Verso)',
   CNI_RECTO: 'CNI (Recto)',
   CNI_VERSO: 'CNI (Verso)',
-  CARTE_GRISE: 'Carte grise du véhicule',
+  CARTE_GRISE: 'Carte grise du véhicule (Recto)',
+  CARTE_GRISE_VERSO: 'Carte grise du véhicule (Verso)',
   VISITE_TECHNIQUE: 'Visite technique',
   PHOTO_VEHICULE_AVANT: 'Photo du véhicule (Vue avant)',
   PHOTO_VEHICULE_ARRIERE: 'Photo du véhicule (Vue arrière)',

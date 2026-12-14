@@ -298,6 +298,11 @@ model Driver {
   licenseExpirationDate DateTime?    @map("license_expiration_date")
   status                DriverStatus @default(EN_ATTENTE_VALIDATION)
   isPaymentConfirmed    Boolean      @default(true) @map("is_payment_confirmed")
+  badgePhotoZoom        Float        @default(1.0) @map("badge_photo_zoom")
+  badgePhotoOffsetX     Float        @default(0.5) @map("badge_photo_offset_x")
+  badgePhotoOffsetY     Float        @default(0.5) @map("badge_photo_offset_y")
+  badgePhotoCropUpdatedAt       DateTime? @map("badge_photo_crop_updated_at")
+  badgePhotoCropUpdatedByUserId String?   @map("badge_photo_crop_updated_by_user_id")
 
   // Emergency Contact Information (Nullable for backward compatibility with existing drivers)
   emergencyContactName     String?   @map("emergency_contact_name")
@@ -577,6 +582,7 @@ enum DocumentCategory {
   PERMIS_CONDUIRE_RECTO
   PERMIS_CONDUIRE_VERSO
   CARTE_GRISE
+  CARTE_GRISE_VERSO
   VISITE_TECHNIQUE
   PHOTO_VEHICULE_AVANT
   PHOTO_VEHICULE_ARRIERE
@@ -743,6 +749,11 @@ model DriverBadge {
   printCount       Int              @default(0) @map("print_count")
   isPaymentConfirmed Boolean        @default(true) @map("is_payment_confirmed")
   paymentReference   String?        @map("payment_reference")
+  photoZoom          Float          @default(1.0) @map("photo_zoom")
+  photoOffsetX       Float          @default(0.5) @map("photo_offset_x")
+  photoOffsetY       Float          @default(0.5) @map("photo_offset_y")
+  photoCropUpdatedAt       DateTime? @map("photo_crop_updated_at")
+  photoCropUpdatedByUserId String?   @map("photo_crop_updated_by_user_id")
 
   createdAt DateTime @default(now()) @map("created_at")
   updatedAt DateTime @updatedAt @map("updated_at")

@@ -547,8 +547,9 @@ async function compressImageDataUrlWithCanvas(
     let quality = 0.82;
     let outUrl = canvas.toDataURL('image/jpeg', quality);
     let approxBytes = Math.floor((outUrl.length - 'data:image/jpeg;base64,'.length) * 0.75);
-    if (approxBytes > targetMaxBytes) {
-      quality = 0.68;
+    for (const nextQuality of [0.7, 0.58]) {
+      if (approxBytes <= targetMaxBytes) break;
+      quality = nextQuality;
       outUrl = canvas.toDataURL('image/jpeg', quality);
       approxBytes = Math.floor((outUrl.length - 'data:image/jpeg;base64,'.length) * 0.75);
     }
@@ -558,6 +559,76 @@ async function compressImageDataUrlWithCanvas(
       URL.revokeObjectURL(objectUrl);
     }
   }
+}
+
+export async function computeSha256HexFromDataUrl(dataUrlOrBase64: string): Promise<string | null> {
+  try {
+    if (typeof crypto === 'undefined' || !crypto.subtle) return null;
+    const raw = String(dataUrlOrBase64 || '').trim();
+    const commaIdx = raw.indexOf(',');
+    const b64 = commaIdx >= 0 ? raw.slice(commaIdx + 1) : raw;
+    if (!b64) return null;
+    const bin = atob(b64);
+    const bytes = new Uint8Array(bin.length);
+    for (let i = 0; i < bin.length; i++) {
+      bytes[i] = bin.charCodeAt(i);
+    }
+    const digest = await crypto.subtle.digest('SHA-256', bytes);
+    return Array.from(new Uint8Array(digest))
+      .map((b) => b.toString(16).padStart(2, '0'))
+      .join('');
+  } catch (_) {
+    return null;
+  }
+}
+
+/**
+ * Compresses an existing Data URL strictly in memory for HTTP transport without mutating
+ * the original file persisted in IndexedDB.
+ */
+export async function optimizeImageDataUrlForTransport(
+  rawDataUrl: string,
+  {
+    maxDimension = 1200,
+    targetMaxBytes = 380 * 1024,
+  }: { maxDimension?: number; targetMaxBytes?: number } = {}
+): Promise<{ dataUrl: string; mimeType: string; sizeBytes: number; fileHashSha256: string | null } | null> {
+  if (!rawDataUrl || typeof document === 'undefined' || typeof Image === 'undefined') return null;
+  const normalized = rawDataUrl.trim();
+  if (!normalized.startsWith('data:image/')) return null;
+
+  const canvas = document.createElement('canvas');
+  if (!canvas || typeof canvas.getContext !== 'function') return null;
+  const ctx = canvas.getContext('2d');
+  if (!ctx) return null;
+
+  const img = await new Promise<HTMLImageElement>((resolve, reject) => {
+    const el = new Image();
+    el.onload = () => resolve(el);
+    el.onerror = () => reject(new Error('Décodage image impossible.'));
+    el.src = normalized;
+  });
+
+  const srcW = img.naturalWidth || img.width || 0;
+  const srcH = img.naturalHeight || img.height || 0;
+  if (srcW <= 0 || srcH <= 0) return null;
+
+  const scale = Math.min(1, maxDimension / Math.max(srcW, srcH));
+  canvas.width = Math.max(1, Math.round(srcW * scale));
+  canvas.height = Math.max(1, Math.round(srcH * scale));
+  ctx.fillStyle = '#FFFFFF';
+  ctx.fillRect(0, 0, canvas.width, canvas.height);
+  ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+
+  let outUrl = canvas.toDataURL('image/jpeg', 0.78);
+  let approxBytes = Math.floor((outUrl.length - 'data:image/jpeg;base64,'.length) * 0.75);
+  for (const nextQuality of [0.66, 0.54]) {
+    if (approxBytes <= targetMaxBytes) break;
+    outUrl = canvas.toDataURL('image/jpeg', nextQuality);
+    approxBytes = Math.floor((outUrl.length - 'data:image/jpeg;base64,'.length) * 0.75);
+  }
+  const fileHashSha256 = await computeSha256HexFromDataUrl(outUrl);
+  return { dataUrl: outUrl, mimeType: 'image/jpeg', sizeBytes: approxBytes, fileHashSha256 };
 }
 
 /**
@@ -612,7 +683,7 @@ export async function prepareUploadDocumentFile(
 
   const rawDataUrl = await readFileAsDataUrl(file);
   const needsTranscodeOrResize =
-    file.size > 650 * 1024 ||
+    file.size > 450 * 1024 ||
     !['image/jpeg', 'image/png'].includes(mimeType);
 
   let finalDataUrl = rawDataUrl;
@@ -621,7 +692,7 @@ export async function prepareUploadDocumentFile(
 
   if (needsTranscodeOrResize) {
     try {
-      const compressed = await compressImageDataUrlWithCanvas(file, rawDataUrl, maxDimension);
+      const compressed = await compressImageDataUrlWithCanvas(file, rawDataUrl, maxDimension, 450 * 1024);
       if (compressed && compressed.dataUrl.startsWith('data:image/jpeg;base64,')) {
         finalDataUrl = compressed.dataUrl;
         finalMime = 'image/jpeg';

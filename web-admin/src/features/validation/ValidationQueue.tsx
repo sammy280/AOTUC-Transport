@@ -286,6 +286,13 @@ export const ValidationQueue: React.FC<ValidationQueueProps> = ({ currentUser })
         file: null,
       };
     }
+    if (selectedItem.entityType === 'VEHICLE_ENROLMENT' && !nextDocEdits['CARTE_GRISE_VERSO']) {
+      nextDocEdits['CARTE_GRISE_VERSO'] = {
+        status: 'PAS_DISPONIBLE',
+        statusNote: '',
+        file: null,
+      };
+    }
     setEditDocEdits(nextDocEdits);
 
     if (selectedItem.entityType === 'DRIVER_ENROLMENT') {
@@ -366,18 +373,33 @@ export const ValidationQueue: React.FC<ValidationQueueProps> = ({ currentUser })
             correctionReason: editForm.correctionReason.trim() || null,
           };
 
-      const docPayload = Object.entries(editDocEdits).map(([category, info]) => ({
-        category,
-        status: info.status,
-        statusNote: info.statusNote.trim() || null,
-        ...(info.file
-          ? {
-              originalName: info.file.originalName,
-              mimeType: info.file.mimeType,
-              base64Data: info.file.base64Data,
-            }
-          : {}),
-      }));
+      const existingCategories = new Set(
+        (selectedItem.documents || []).map((d) => String(d.category || '').toUpperCase())
+      );
+      const docPayload = Object.entries(editDocEdits)
+        .filter(([category, info]) => {
+          if (existingCategories.has(category)) return true;
+          if (category === 'CARTE_GRISE_VERSO') {
+            return (
+              Boolean(info.file) ||
+              info.status !== 'PAS_DISPONIBLE' ||
+              Boolean(info.statusNote.trim())
+            );
+          }
+          return true;
+        })
+        .map(([category, info]) => ({
+          category,
+          status: info.status,
+          statusNote: info.statusNote.trim() || null,
+          ...(info.file
+            ? {
+                originalName: info.file.originalName,
+                mimeType: info.file.mimeType,
+                base64Data: info.file.base64Data,
+              }
+            : {}),
+        }));
       if (docPayload.length > 0) {
         payload.documents = docPayload;
       }
@@ -1885,7 +1907,13 @@ export const ValidationQueue: React.FC<ValidationQueueProps> = ({ currentUser })
                       className="p-2.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900/50 space-y-2"
                     >
                       <div className="flex flex-wrap items-center justify-between gap-2">
-                        <span className="font-semibold text-slate-800 dark:text-slate-200">{cat}</span>
+                        <span className="font-semibold text-slate-800 dark:text-slate-200">
+                          {cat === 'CARTE_GRISE'
+                            ? 'Carte Grise (Recto)'
+                            : cat === 'CARTE_GRISE_VERSO'
+                            ? 'Carte Grise (Verso — Optionnel)'
+                            : cat}
+                        </span>
                         <select
                           value={info.status}
                           onChange={(e) =>

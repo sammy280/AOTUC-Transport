@@ -113,6 +113,8 @@ class _EnrolmentFormViewState extends State<EnrolmentFormView> {
   final _vehCardCtrl = TextEditingController();
   String _vehCardStatus = 'VALIDE';
   final _vehCardStatusNoteCtrl = TextEditingController();
+  String _vehCardVersoStatus = '';
+  final _vehCardVersoStatusNoteCtrl = TextEditingController();
   final _vehVinCtrl = TextEditingController();
   final _vehAtrCtrl = TextEditingController();
   final _vehAotucLicCtrl = TextEditingController();
@@ -200,6 +202,7 @@ class _EnrolmentFormViewState extends State<EnrolmentFormView> {
     _vehPlateCtrl.dispose();
     _vehCardCtrl.dispose();
     _vehCardStatusNoteCtrl.dispose();
+    _vehCardVersoStatusNoteCtrl.dispose();
     _vehVinCtrl.dispose();
     _vehAtrCtrl.dispose();
     _vehAotucLicCtrl.dispose();
@@ -711,7 +714,16 @@ class _EnrolmentFormViewState extends State<EnrolmentFormView> {
       setState(() {
         _statusIsError = true;
         _statusMessage =
-            'La photo de la carte grise est obligatoire lorsque son statut est VALIDE.';
+            'La photo de la carte grise (recto) est obligatoire lorsque son statut est VALIDE.';
+      });
+      return;
+    }
+
+    if (_vehCardVersoStatus == 'VALIDE' && !_vehicleDocs.containsKey('CARTE_GRISE_VERSO')) {
+      setState(() {
+        _statusIsError = true;
+        _statusMessage =
+            'La photo du verso de la carte grise est obligatoire lorsque vous sélectionnez le statut VALIDE.';
       });
       return;
     }
@@ -726,12 +738,23 @@ class _EnrolmentFormViewState extends State<EnrolmentFormView> {
     final vehicleDocumentsJson = <Map<String, dynamic>>[];
     for (final entry in _vehicleDocs.entries) {
       final isCarteGrise = entry.key == 'CARTE_GRISE';
+      final isCarteGriseVerso = entry.key == 'CARTE_GRISE_VERSO';
+      final resolvedStatus = isCarteGrise
+          ? _vehCardStatus
+          : (isCarteGriseVerso
+              ? (_vehCardVersoStatus.isNotEmpty ? _vehCardVersoStatus : 'VALIDE')
+              : 'VALIDE');
+      final resolvedNote = isCarteGrise
+          ? (_vehCardStatusNoteCtrl.text.trim().isNotEmpty
+              ? _vehCardStatusNoteCtrl.text.trim()
+              : null)
+          : (isCarteGriseVerso && _vehCardVersoStatusNoteCtrl.text.trim().isNotEmpty
+              ? _vehCardVersoStatusNoteCtrl.text.trim()
+              : null);
       vehicleDocumentsJson.add(
         entry.value.toJson(
-          overrideStatus: isCarteGrise ? _vehCardStatus : 'VALIDE',
-          overrideStatusNote: isCarteGrise && _vehCardStatusNoteCtrl.text.trim().isNotEmpty
-              ? _vehCardStatusNoteCtrl.text.trim()
-              : null,
+          overrideStatus: resolvedStatus,
+          overrideStatusNote: resolvedNote,
         ),
       );
     }
@@ -742,6 +765,16 @@ class _EnrolmentFormViewState extends State<EnrolmentFormView> {
         'status': _vehCardStatus,
         if (_vehCardStatusNoteCtrl.text.trim().isNotEmpty)
           'statusNote': _vehCardStatusNoteCtrl.text.trim(),
+      });
+    }
+    if (_vehCardVersoStatus.isNotEmpty &&
+        _vehCardVersoStatus != 'VALIDE' &&
+        !vehicleDocumentsJson.any((d) => d['category'] == 'CARTE_GRISE_VERSO')) {
+      vehicleDocumentsJson.add({
+        'category': 'CARTE_GRISE_VERSO',
+        'status': _vehCardVersoStatus,
+        if (_vehCardVersoStatusNoteCtrl.text.trim().isNotEmpty)
+          'statusNote': _vehCardVersoStatusNoteCtrl.text.trim(),
       });
     }
 
@@ -815,6 +848,8 @@ class _EnrolmentFormViewState extends State<EnrolmentFormView> {
           _selectedLineId = null;
           _vehCardStatus = 'VALIDE';
           _vehCardStatusNoteCtrl.clear();
+          _vehCardVersoStatus = '';
+          _vehCardVersoStatusNoteCtrl.clear();
           _vehicleDocs.clear();
           _previewBytesCache.clear();
         }
@@ -2509,7 +2544,7 @@ class _EnrolmentFormViewState extends State<EnrolmentFormView> {
                   isExpanded: true,
                   initialValue: _vehCardStatus,
                   decoration: const InputDecoration(
-                    labelText: 'Statut Carte Grise',
+                    labelText: 'Statut Carte Grise (Recto)',
                     border: OutlineInputBorder(),
                     contentPadding: EdgeInsets.symmetric(horizontal: 10, vertical: 8),
                   ),
@@ -2555,8 +2590,65 @@ class _EnrolmentFormViewState extends State<EnrolmentFormView> {
             docsMap: _vehicleDocs,
             category: 'CARTE_GRISE',
             label: _vehCardStatus == 'VALIDE'
-                ? 'Carte Grise d Immatriculation (Photo obligatoire)'
-                : 'Carte Grise d Immatriculation (Photo optionnelle)',
+                ? 'Carte Grise (Recto — Photo obligatoire)'
+                : 'Carte Grise (Recto — Photo optionnelle)',
+          ),
+          const SizedBox(height: 6),
+          Row(
+            children: [
+              Expanded(
+                child: DropdownButtonFormField<String>(
+                  key: const Key('vehicle_card_verso_status_dropdown'),
+                  isExpanded: true,
+                  initialValue: _vehCardVersoStatus,
+                  decoration: const InputDecoration(
+                    labelText: 'Statut Carte Grise (Verso — Optionnel)',
+                    border: OutlineInputBorder(),
+                    contentPadding: EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+                  ),
+                  items: const [
+                    DropdownMenuItem(
+                      value: '',
+                      child: Text('Non renseigné (optionnel)', overflow: TextOverflow.ellipsis, style: TextStyle(fontSize: 12)),
+                    ),
+                    DropdownMenuItem(
+                      value: 'VALIDE',
+                      child: Text('VALIDE (Photo requise)', overflow: TextOverflow.ellipsis, style: TextStyle(fontSize: 12)),
+                    ),
+                    DropdownMenuItem(
+                      value: 'NON_VALIDE',
+                      child: Text('NON VALIDE (Optionnel)', overflow: TextOverflow.ellipsis, style: TextStyle(fontSize: 12)),
+                    ),
+                    DropdownMenuItem(
+                      value: 'PAS_DISPONIBLE',
+                      child: Text('PAS DISPONIBLE (Optionnel)', overflow: TextOverflow.ellipsis, style: TextStyle(fontSize: 12)),
+                    ),
+                  ],
+                  onChanged: (v) {
+                    if (v != null) setState(() => _vehCardVersoStatus = v);
+                  },
+                ),
+              ),
+              const SizedBox(width: 8),
+              Expanded(
+                child: TextFormField(
+                  controller: _vehCardVersoStatusNoteCtrl,
+                  decoration: const InputDecoration(
+                    labelText: 'Note Verso (optionnel)',
+                    border: OutlineInputBorder(),
+                    contentPadding: EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+                  ),
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 6),
+          _buildDocumentCaptureRow(
+            docsMap: _vehicleDocs,
+            category: 'CARTE_GRISE_VERSO',
+            label: _vehCardVersoStatus == 'VALIDE'
+                ? 'Carte Grise (Verso — Photo obligatoire)'
+                : 'Carte Grise (Verso — Optionnel)',
           ),
           _buildDocumentCaptureRow(
             docsMap: _vehicleDocs,

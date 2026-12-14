@@ -48,6 +48,7 @@ interface VerificationResult {
   photoUrl?: string | null;
   photoDataUrl?: string | null;
   hasPhoto?: boolean;
+  photoFraming?: { zoom?: number; offsetX?: number; offsetY?: number } | null;
   sectorCode?: string;
   sectorLabel?: string;
   sectorBadgeTitle?: string;
@@ -500,6 +501,7 @@ export const PublicVerificationView: React.FC<{
                                 sectorGeomMidHex={result.sectorGeomMidHex}
                                 sectorGeomLightHex={result.sectorGeomLightHex}
                                 photoUrl={portraitSrc}
+                                photoFraming={result.photoFraming}
                                 qrCodeDataUrl={result.qrCodeDataUrl}
                                 hasIssuedBadge={result.status === 'VALID'}
                                 status={result.status}

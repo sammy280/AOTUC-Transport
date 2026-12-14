@@ -6,6 +6,10 @@ import { fileURLToPath } from 'url';
 import { AOTUC_BRANDING } from '../config/branding.js';
 import { resolveDriverTransportSector } from '../config/sectorColors.js';
 import {
+  detectJpegExifOrientation,
+  renderPdfSquarePortrait,
+} from '../utils/badgePhotoFraming.js';
+import {
   CONAKRY_PENINSULA_COASTLINE,
   CONAKRY_ISLANDS_COASTLINES,
   CONAKRY_TRUNK_ROADS,
@@ -49,6 +53,7 @@ export class PdfBadgeService {
     expiresAt = new Date('2028-02-15'),
     qrPayload = 'AOTUC1.ed25519_2026_01.bdg-001.BADGE.DRIVER_Bah',
     photoBuffer = null,
+    photoFraming = null,
   }) {
     const resolvedSector = resolveDriverTransportSector({
       transportSector: sectorCode || sectorBadgeTitle || sectorLabel,
@@ -405,14 +410,14 @@ export class PdfBadgeService {
           if (imgInput && imgInput.length > 24) {
             const openedImg = doc.openImage(imgInput);
             if (openedImg && openedImg.width > 0 && openedImg.height > 0) {
-              doc.save();
-              doc.roundedRect(px + 2, py + 2, pSize - 4, pSize - 4, 2.8).clip();
-              doc.image(openedImg, px + 2, py + 2, {
-                cover: [pSize - 4, pSize - 4],
-                align: 'center',
-                valign: 'top',
+              const exifOrientation = detectJpegExifOrientation(imgInput);
+              renderPdfSquarePortrait(doc, openedImg, exifOrientation, {
+                x: px + 2,
+                y: py + 2,
+                size: pSize - 4,
+                borderRadius: 2.8,
+                framing: photoFraming,
               });
-              doc.restore();
               doc
                 .roundedRect(px + 1, py + 1, pSize - 2, pSize - 2, 3.5)
                 .strokeColor('#FFFFFF')
