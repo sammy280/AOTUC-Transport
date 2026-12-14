@@ -56,7 +56,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
     { id: 'field', label: 'Opérations de Terrain', icon: Compass },
     {
       id: 'validation',
-      label: 'Validation Multi-Niveaux',
+      label: 'Dossiers de validation',
       icon: ClipboardCheck,
       badge: pendingCount > 0 ? pendingCount : null,
     },

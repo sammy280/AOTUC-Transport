@@ -317,6 +317,7 @@ export const App: React.FC = () => {
   const [notifications, setNotifications] = useState<NotificationItem[]>(INITIAL_NOTIFICATIONS);
   const [toasts, setToasts] = useState<ToastMessage[]>([]);
   const [chatUnreadCount, setChatUnreadCount] = useState<number>(0);
+  const [validationPendingCount, setValidationPendingCount] = useState<number>(0);
   const prevUnreadCountRef = React.useRef<number>(0);
 
   const showToast = (type: ToastMessage['type'], title: string, message: string) => {
@@ -371,6 +372,59 @@ export const App: React.FC = () => {
       window.clearInterval(timerId);
     };
   }, [isAuthenticated, currentUser?.id, isOfflineSession, currentTab]);
+
+  React.useEffect(() => {
+    if (
+      !isAuthenticated ||
+      !currentUser?.id ||
+      isOfflineSession ||
+      !isTabAllowed(currentUser.role, 'validation', false)
+    ) {
+      setValidationPendingCount(0);
+      return;
+    }
+    if (typeof navigator !== 'undefined' && !navigator.onLine) return;
+
+    let cancelled = false;
+    const pollValidationPending = async () => {
+      const token = getStoredAuthToken();
+      if (!token) return;
+      try {
+        const res = await fetch(buildApiUrl('/api/v1/validation/requests?limit=1'), {
+          headers: { Authorization: `Bearer ${token}` },
+        });
+        if (!res.ok || cancelled) return;
+        const body = await res.json().catch(() => null);
+        const s = body?.data?.summary ?? body?.summary ?? {};
+        const n2 = Number(s.SOUMIS_NIVEAU2 || 0);
+        const n3 = Number(s.EN_ATTENTE_NIVEAU3 || 0);
+        const returned = Number(s.RETOURNE_POUR_CORRECTION || 0);
+        if (currentUser.role === 'CHEF_SERVICE') {
+          setValidationPendingCount(n2);
+        } else if (currentUser.role === 'DIRECTOR') {
+          setValidationPendingCount(n3);
+        } else if (currentUser.role === 'AGENT_TERRAIN') {
+          setValidationPendingCount(returned);
+        } else {
+          setValidationPendingCount(n2 + n3);
+        }
+      } catch {
+        // Keep last known count on transient offline state
+      }
+    };
+
+    pollValidationPending();
+    const handleValidationUpdated = () => {
+      void pollValidationPending();
+    };
+    window.addEventListener('aotuc:validation-updated', handleValidationUpdated);
+    const timerId = window.setInterval(pollValidationPending, 30000);
+    return () => {
+      cancelled = true;
+      window.removeEventListener('aotuc:validation-updated', handleValidationUpdated);
+      window.clearInterval(timerId);
+    };
+  }, [isAuthenticated, currentUser?.id, currentUser?.role, isOfflineSession]);
 
   const handleDismissToast = (id: string) => {
     setToasts((prev) => prev.filter((t) => t.id !== id));
@@ -596,7 +650,7 @@ export const App: React.FC = () => {
             setCurrentTab(tab);
             setIsMobileMenuOpen(false);
           }}
-          pendingCount={notifications.filter((n) => !n.isRead && n.category === 'VALIDATION').length}
+          pendingCount={validationPendingCount}
           chatUnreadCount={chatUnreadCount}
           currentUser={currentUser}
           isOpenMobile={isMobileMenuOpen}
@@ -638,11 +692,17 @@ export const App: React.FC = () => {
               )}
 
               {currentTab === 'validation' && (
-                <ValidationQueue currentUser={currentUser} />
+                <ValidationQueue
+                  currentUser={currentUser}
+                  onNavigateTab={setCurrentTab}
+                />
               )}
 
               {currentTab === 'enrolment' && (
-                <RegistrationDesk currentUser={currentUser} />
+                <RegistrationDesk
+                  currentUser={currentUser}
+                  onOpenValidationQueue={() => setCurrentTab('validation')}
+                />
               )}
 
               {currentTab === 'unions' && (
@@ -658,7 +718,10 @@ export const App: React.FC = () => {
               )}
 
               {(currentTab === 'badges' || currentTab === 'licences') && (
-                <BadgeLicenceCenter currentUser={currentUser} />
+                <BadgeLicenceCenter
+                  currentUser={currentUser}
+                  initialTab={currentTab === 'licences' ? 'licences' : 'badges'}
+                />
               )}
 
               {currentTab === 'ticketing' && (

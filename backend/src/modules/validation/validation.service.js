@@ -24,6 +24,18 @@ const DOCUMENT_METADATA_SELECT = {
 };
 
 const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const VALIDATION_READ_ROLES = ['SUPER_ADMIN', 'DIRECTOR', 'IT', 'CHEF_SERVICE', 'AGENT_TERRAIN'];
+
+function assertValidationReadRole(actorUser) {
+  const roles = Array.isArray(actorUser?.roles) ? actorUser.roles : [];
+  if (!roles.some((r) => VALIDATION_READ_ROLES.includes(r))) {
+    throw new AppError(
+      'Accès refusé. Votre rôle ne vous autorise pas à consulter les dossiers de validation.',
+      403,
+      'FORBIDDEN_ROLE'
+    );
+  }
+}
 
 function formatValidationDocuments(rawDocs = []) {
   return summarizeDocumentsByCategory(rawDocs).map((doc) => ({
@@ -74,7 +86,9 @@ export class ValidationService {
         `${targetEntity.person?.firstName || ''} ${targetEntity.person?.lastName || ''}`.trim() ||
         'Chauffeur';
       applicantPhone = targetEntity.person?.phoneNumber || 'N/A';
-      targetDetails = `Permis ${targetEntity.licenseCategory || 'B'} • N° ${targetEntity.drivingLicenseNumber || 'Non renseigné'} • ${targetEntity.union ? targetEntity.union.name : 'Indépendant'}`;
+      const activeVehicle = targetEntity.assignments?.[0]?.vehicle;
+      const vehicleHint = activeVehicle?.plateNumber ? ` • Véhicule ${activeVehicle.plateNumber}` : '';
+      targetDetails = `Permis ${targetEntity.licenseCategory || 'B'} • N° ${targetEntity.drivingLicenseNumber || 'Non renseigné'} • ${targetEntity.union ? targetEntity.union.name : 'Indépendant'}${vehicleHint}`;
       resolvedCommuneId = request.communeId || targetEntity.person?.communeId || null;
       communeName = request.commune?.name || targetEntity.person?.commune?.name || 'Conakry';
       documents = formatValidationDocuments(targetEntity.person?.documents);
@@ -160,6 +174,20 @@ export class ValidationService {
             },
           },
           union: true,
+          assignments: {
+            where: {
+              isActive: true,
+              vehicle: { isArchived: false, owner: { isArchived: false } },
+            },
+            include: {
+              vehicle: {
+                include: {
+                  owner: { include: { person: true } },
+                },
+              },
+              transportLine: true,
+            },
+          },
         },
       });
     } else if (request.entityType === 'VEHICLE_ENROLMENT') {
@@ -526,6 +554,7 @@ export class ValidationService {
    * Retrieves a validation request with complete history steps and hydrated target entity.
    */
   static async getRequestById(requestId, actorUser) {
+    assertValidationReadRole(actorUser);
     const request = await prisma.validationRequest.findUnique({
       where: { id: requestId },
       include: {
@@ -577,12 +606,24 @@ export class ValidationService {
   }
 
   /**
-   * List validation requests with scope, status, entityType, commune, search and pagination filters.
+   * List validation requests with scope, status, entityType, commune, submitter, submission date, search and pagination filters.
    */
   static async listRequests(
-    { page = 1, limit = 50, status = null, entityType = null, search = '', level = null, communeId = null },
+    {
+      page = 1,
+      limit = 50,
+      status = null,
+      entityType = null,
+      search = '',
+      level = null,
+      communeId = null,
+      submitterId = null,
+      dateFrom = null,
+      dateTo = null,
+    },
     actorUser
   ) {
+    assertValidationReadRole(actorUser);
     const safePage = Math.max(1, Number(page) || 1);
     const safeLimit = Math.min(200, Math.max(1, Number(limit) || 50));
 
@@ -598,6 +639,7 @@ export class ValidationService {
     if (!isGlobal && !actorUser?.communeId) {
       return {
         items: [],
+        submitters: [],
         summary: {
           ALL: 0,
           SOUMIS_NIVEAU2: 0,
@@ -605,6 +647,7 @@ export class ValidationService {
           VALIDE: 0,
           RETOURNE_POUR_CORRECTION: 0,
           REJETE: 0,
+          REJECTED_OR_RETURNED: 0,
         },
         pagination: { page: safePage, limit: safeLimit, total: 0, totalPages: 1 },
       };
@@ -626,7 +669,16 @@ export class ValidationService {
     const rawItems = await prisma.validationRequest.findMany({
       where: baseWhere,
       include: {
-        submitter: { select: { id: true, firstName: true, lastName: true, email: true, phoneNumber: true } },
+        submitter: {
+          select: {
+            id: true,
+            firstName: true,
+            lastName: true,
+            email: true,
+            phoneNumber: true,
+            commune: { select: { name: true } },
+          },
+        },
         commune: true,
         steps: {
           orderBy: { decidedAt: 'desc' },
@@ -658,12 +710,26 @@ export class ValidationService {
             include: {
               person: { include: { commune: true, documents: { select: DOCUMENT_METADATA_SELECT } } },
               union: true,
+              assignments: {
+                where: {
+                  isActive: true,
+                  vehicle: { isArchived: false, owner: { isArchived: false } },
+                },
+                include: {
+                  vehicle: { include: { owner: { include: { person: true } } } },
+                  transportLine: true,
+                },
+              },
             },
           })
         : Promise.resolve([]),
       vehicleIds.length > 0 && typeof prisma.vehicle?.findMany === 'function'
         ? prisma.vehicle.findMany({
-            where: { id: { in: vehicleIds }, isArchived: false },
+            where: {
+              id: { in: vehicleIds },
+              isArchived: false,
+              owner: { isArchived: false },
+            },
             include: {
               owner: { include: { person: { include: { commune: true } } } },
               documents: { select: DOCUMENT_METADATA_SELECT },
@@ -708,9 +774,76 @@ export class ValidationService {
       hydratedValid.push(enriched);
     }
 
+    // Distinct scoped submitting agents (extracted before submitter/date/status narrowing for filter dropdown)
+    const submitterMap = new Map();
+    for (const item of hydratedValid) {
+      if (!item.submitterId || submitterMap.has(item.submitterId)) continue;
+      submitterMap.set(item.submitterId, {
+        id: item.submitterId,
+        name: item.submitterName || 'Agent Enrôleur',
+        communeName: item.submitter?.commune?.name || item.communeName || null,
+      });
+    }
+    const submitters = Array.from(submitterMap.values()).sort((a, b) =>
+      a.name.localeCompare(b.name, 'fr')
+    );
+
+    // Filter by submitting agent if requested
+    const normalizedSubmitterId =
+      submitterId && String(submitterId).trim() && String(submitterId).trim() !== 'ALL'
+        ? String(submitterId).trim()
+        : null;
+    const submitterFiltered = normalizedSubmitterId
+      ? hydratedValid.filter((item) => item.submitterId === normalizedSubmitterId)
+      : hydratedValid;
+
+    // Filter by submission date range (submittedAt / createdAt fallback)
+    let parsedDateFrom = null;
+    if (dateFrom && String(dateFrom).trim()) {
+      const candidateFrom = new Date(String(dateFrom).trim());
+      if (!Number.isNaN(candidateFrom.getTime())) {
+        parsedDateFrom = candidateFrom;
+      }
+    }
+    let parsedDateTo = null;
+    if (dateTo && String(dateTo).trim()) {
+      const trimmedTo = String(dateTo).trim();
+      const candidateTo = new Date(trimmedTo);
+      if (!Number.isNaN(candidateTo.getTime())) {
+        if (/^\d{4}-\d{2}-\d{2}$/.test(trimmedTo)) {
+          candidateTo.setUTCHours(23, 59, 59, 999);
+        }
+        parsedDateTo = candidateTo;
+      }
+    }
+
+    const dateFiltered =
+      parsedDateFrom || parsedDateTo
+        ? submitterFiltered.filter((item) => {
+            const rawDt = item.submittedAt || item.createdAt;
+            if (!rawDt) return false;
+            const dt = new Date(rawDt);
+            if (Number.isNaN(dt.getTime())) return false;
+            if (parsedDateFrom && dt < parsedDateFrom) return false;
+            if (parsedDateTo && dt > parsedDateTo) return false;
+            return true;
+          })
+        : submitterFiltered;
+
     const normalizedSearch = String(search || '').trim().toLowerCase();
     const searchFiltered = normalizedSearch
-      ? hydratedValid.filter((item) => {
+      ? dateFiltered.filter((item) => {
+          const linkedVehicleStrings = Array.isArray(item.targetEntity?.assignments)
+            ? item.targetEntity.assignments.flatMap((a) => [
+                a.vehicle?.plateNumber,
+                a.vehicle?.chassisVin,
+                a.vehicle?.make,
+                a.vehicle?.model,
+                a.driver?.person?.firstName,
+                a.driver?.person?.lastName,
+                a.driver?.drivingLicenseNumber,
+              ])
+            : [];
           const haystack = [
             item.requestNumber,
             item.applicantName,
@@ -723,28 +856,45 @@ export class ValidationService {
             item.targetEntity?.plateNumber,
             item.targetEntity?.chassisVin,
             item.targetEntity?.atrNumber,
+            item.targetEntity?.owner?.person?.firstName,
+            item.targetEntity?.owner?.person?.lastName,
+            item.targetEntity?.owner?.businessName,
+            ...linkedVehicleStrings,
           ]
             .filter(Boolean)
             .join(' ')
             .toLowerCase();
           return haystack.includes(normalizedSearch);
         })
-      : hydratedValid;
+      : dateFiltered;
 
     // Status summary counts computed before status filter so UI tabs show accurate counts
+    const rejCount = searchFiltered.filter((i) => i.currentStatus === 'REJETE').length;
+    const corrCount = searchFiltered.filter((i) => i.currentStatus === 'RETOURNE_POUR_CORRECTION').length;
     const summary = {
       ALL: searchFiltered.length,
       SOUMIS_NIVEAU2: searchFiltered.filter((i) => i.currentStatus === 'SOUMIS_NIVEAU2').length,
       EN_ATTENTE_NIVEAU3: searchFiltered.filter((i) => i.currentStatus === 'EN_ATTENTE_NIVEAU3').length,
       VALIDE: searchFiltered.filter((i) => i.currentStatus === 'VALIDE').length,
-      RETOURNE_POUR_CORRECTION: searchFiltered.filter((i) => i.currentStatus === 'RETOURNE_POUR_CORRECTION').length,
-      REJETE: searchFiltered.filter((i) => i.currentStatus === 'REJETE').length,
+      RETOURNE_POUR_CORRECTION: corrCount,
+      REJETE: rejCount,
+      REJECTED_OR_RETURNED: rejCount + corrCount,
     };
 
-    const statusFiltered =
-      status && status !== 'ALL'
-        ? searchFiltered.filter((item) => item.currentStatus === status)
-        : searchFiltered;
+    let statusFiltered = searchFiltered;
+    if (status && status !== 'ALL') {
+      const normalizedStatus = String(status).trim().toUpperCase();
+      if (normalizedStatus === 'REJECTED_OR_RETURNED' || normalizedStatus === 'REJETE_ET_A_CORRIGER') {
+        statusFiltered = searchFiltered.filter((item) =>
+          item.currentStatus === 'REJETE' || item.currentStatus === 'RETOURNE_POUR_CORRECTION'
+        );
+      } else if (normalizedStatus.includes(',')) {
+        const statusSet = new Set(normalizedStatus.split(',').map((s) => s.trim()).filter(Boolean));
+        statusFiltered = searchFiltered.filter((item) => statusSet.has(item.currentStatus));
+      } else {
+        statusFiltered = searchFiltered.filter((item) => item.currentStatus === normalizedStatus);
+      }
+    }
 
     const total = statusFiltered.length;
     const totalPages = Math.max(1, Math.ceil(total / safeLimit));
@@ -753,6 +903,7 @@ export class ValidationService {
 
     return {
       items,
+      submitters,
       summary,
       pagination: {
         page: safePage,

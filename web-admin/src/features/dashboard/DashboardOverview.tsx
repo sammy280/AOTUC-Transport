@@ -18,6 +18,7 @@ import {
 } from 'lucide-react';
 import { UserContext } from '../../types';
 import { buildApiUrl, getStoredAuthToken } from '../../utils/api';
+import { hasRolePermission, isTabAllowed, PERMISSIONS } from '../../utils/permissions';
 import ConakryMapWidget from '../mapping/ConakryMapWidget';
 import DirectorAuthoritiesWidget from './DirectorAuthoritiesWidget';
 import DualBranding from '../../components/DualBranding';
@@ -41,6 +42,10 @@ export const DashboardOverview: React.FC<DashboardOverviewProps> = ({
     rejetes: number;
     driversTotal: number | null;
     vehiclesTotal: number | null;
+    authoritiesTotal: number | null;
+    authoritiesActive: number | null;
+    authoritiesPending: number | null;
+    institutionsCount: number | null;
   }>({
     soumisN2: 0,
     attenteN3: 0,
@@ -49,27 +54,48 @@ export const DashboardOverview: React.FC<DashboardOverviewProps> = ({
     rejetes: 0,
     driversTotal: null,
     vehiclesTotal: null,
+    authoritiesTotal: null,
+    authoritiesActive: null,
+    authoritiesPending: null,
+    institutionsCount: null,
   });
+
+  const canReadValidation = isTabAllowed(currentUser.role, 'validation', false);
+  const canReadDrivers = hasRolePermission(currentUser.role, PERMISSIONS.DRIVERS_READ);
+  const canReadAuthorities = hasRolePermission(currentUser.role, PERMISSIONS.AUTHORITIES_READ);
 
   useEffect(() => {
     const token = getStoredAuthToken();
     if (!token) return;
+    if (!canReadValidation && !canReadDrivers && !canReadAuthorities) return;
 
     const headers = { Authorization: `Bearer ${token}` };
     Promise.all([
-      fetch(buildApiUrl('/api/v1/validation/requests?limit=1'), { headers })
-        .then((r) => (r.ok ? r.json() : null))
-        .catch(() => null),
-      fetch(buildApiUrl('/api/v1/registration/drivers?limit=1'), { headers })
-        .then((r) => (r.ok ? r.json() : null))
-        .catch(() => null),
-      fetch(buildApiUrl('/api/v1/registration/vehicles?limit=1'), { headers })
-        .then((r) => (r.ok ? r.json() : null))
-        .catch(() => null),
-    ]).then(([valRes, drvRes, vehRes]) => {
+      canReadValidation
+        ? fetch(buildApiUrl('/api/v1/validation/requests?limit=1'), { headers })
+            .then((r) => (r.ok ? r.json() : null))
+            .catch(() => null)
+        : Promise.resolve(null),
+      canReadDrivers
+        ? fetch(buildApiUrl('/api/v1/registration/drivers?limit=1'), { headers })
+            .then((r) => (r.ok ? r.json() : null))
+            .catch(() => null)
+        : Promise.resolve(null),
+      canReadDrivers
+        ? fetch(buildApiUrl('/api/v1/registration/vehicles?limit=1'), { headers })
+            .then((r) => (r.ok ? r.json() : null))
+            .catch(() => null)
+        : Promise.resolve(null),
+      canReadAuthorities && currentUser.role === 'AUTHORITY'
+        ? fetch(buildApiUrl('/api/v1/authorities/kpis'), { headers })
+            .then((r) => (r.ok ? r.json() : null))
+            .catch(() => null)
+        : Promise.resolve(null),
+    ]).then(([valRes, drvRes, vehRes, authRes]) => {
       const s = valRes?.data?.summary ?? valRes?.summary ?? {};
       const drvTotal = drvRes?.data?.pagination?.total ?? drvRes?.pagination?.total;
       const vehTotal = vehRes?.data?.pagination?.total ?? vehRes?.pagination?.total;
+      const authKpis = authRes?.data ?? null;
       setLiveSummary({
         soumisN2: Number(s.SOUMIS_NIVEAU2 || 0),
         attenteN3: Number(s.EN_ATTENTE_NIVEAU3 || 0),
@@ -78,9 +104,21 @@ export const DashboardOverview: React.FC<DashboardOverviewProps> = ({
         rejetes: Number(s.REJETE || 0),
         driversTotal: typeof drvTotal === 'number' ? drvTotal : null,
         vehiclesTotal: typeof vehTotal === 'number' ? vehTotal : null,
+        authoritiesTotal: typeof authKpis?.total === 'number' ? authKpis.total : null,
+        authoritiesActive: typeof authKpis?.active === 'number' ? authKpis.active : null,
+        authoritiesPending: typeof authKpis?.pending === 'number' ? authKpis.pending : null,
+        institutionsCount:
+          typeof authKpis?.institutionsCount === 'number' ? authKpis.institutionsCount : null,
       });
     });
-  }, [currentUser.id, currentUser.role, currentUser.communeId]);
+  }, [
+    currentUser.id,
+    currentUser.role,
+    currentUser.communeId,
+    canReadValidation,
+    canReadDrivers,
+    canReadAuthorities,
+  ]);
   // Navigation helper
   const navigateTo = (tab: string) => {
     if (onNavigateTab) {
@@ -348,38 +386,47 @@ export const DashboardOverview: React.FC<DashboardOverviewProps> = ({
   // ROLE 4: FIELD AGENT (L1 - INTERCOMMUNAL) DASHBOARD
   // --------------------------------------------------------------------------
   if (currentUser.role === 'AGENT_TERRAIN') {
+    const totalValidationDossiers =
+      liveSummary.soumisN2 +
+      liveSummary.attenteN3 +
+      liveSummary.valides +
+      liveSummary.retournes +
+      liveSummary.rejetes;
     const agentStats = [
       {
-        title: 'Mes Enrôlements Soumis',
-        value: '18 Dossiers',
-        subtitle: 'Chauffeurs enregistrés',
+        title: 'Enrôlements Enregistrés',
+        value: liveSummary.driversTotal !== null ? `${liveSummary.driversTotal} Chauffeurs` : `${totalValidationDossiers} Dossiers`,
+        subtitle: 'Registre opérationnel central',
         icon: UserPlus,
         color: 'text-blue-600',
         bgColor: 'bg-blue-50',
       },
       {
-        title: 'En Cours d Instruction L2',
-        value: '4 Dossiers',
-        subtitle: 'En attente avis Chef des Agents',
+        title: 'En Attente Chef / Directeur',
+        value: `${liveSummary.soumisN2 + liveSummary.attenteN3} Dossier(s)`,
+        subtitle: `N2 : ${liveSummary.soumisN2} • N3 : ${liveSummary.attenteN3}`,
         icon: Clock,
         color: 'text-amber-600',
         bgColor: 'bg-amber-50',
+        action: onOpenValidationQueue,
       },
       {
-        title: 'Nécessitant Correction',
-        value: '1 Dossier',
-        subtitle: 'Prêt pour resoumission',
+        title: 'Rejetés / À Corriger',
+        value: `${liveSummary.retournes + liveSummary.rejetes} Dossier(s)`,
+        subtitle: `${liveSummary.retournes} à corriger • ${liveSummary.rejetes} rejeté(s)`,
         icon: AlertTriangle,
         color: 'text-rose-600',
         bgColor: 'bg-rose-50',
+        action: onOpenValidationQueue,
       },
       {
-        title: 'Badges Validés & Prêts',
-        value: '13 Titres',
-        subtitle: 'Disponibles pour délivrance',
+        title: 'Dossiers Validés (N3)',
+        value: `${liveSummary.valides} Dossier(s)`,
+        subtitle: 'Approuvés définitivement',
         icon: IdCard,
         color: 'text-emerald-600',
         bgColor: 'bg-emerald-50',
+        action: onOpenValidationQueue,
       },
     ];
 
@@ -399,16 +446,25 @@ export const DashboardOverview: React.FC<DashboardOverviewProps> = ({
                 Espace Opérationnel Agent — {currentUser.name}
               </h1>
               <p className="text-xs text-slate-500 dark:text-slate-400">
-                Enregistrement des chauffeurs, téléversement des pièces justificatives avec contrôle magic-bytes et soumission.
+                Enregistrement des chauffeurs, téléversement des pièces justificatives avec contrôle magic-bytes et suivi dans Dossiers de validation.
               </p>
             </div>
-            <button
-              onClick={() => navigateTo('enrolment')}
-              className="w-full sm:w-auto justify-center flex items-center space-x-2 bg-[#CE1126] hover:bg-red-700 text-white text-xs font-bold px-4 py-2.5 rounded-xl shadow-md transition cursor-pointer min-h-[44px]"
-            >
-              <UserPlus className="w-4 h-4" />
-              <span>Nouvel Enrôlement Chauffeur</span>
-            </button>
+            <div className="flex flex-col sm:flex-row gap-2 w-full sm:w-auto">
+              <button
+                onClick={onOpenValidationQueue}
+                className="w-full sm:w-auto justify-center flex items-center space-x-2 bg-slate-900 hover:bg-slate-800 text-white text-xs font-bold px-4 py-2.5 rounded-xl shadow-sm transition cursor-pointer min-h-[44px]"
+              >
+                <Clock className="w-4 h-4" />
+                <span>Dossiers de validation</span>
+              </button>
+              <button
+                onClick={() => navigateTo('enrolment')}
+                className="w-full sm:w-auto justify-center flex items-center space-x-2 bg-[#CE1126] hover:bg-red-700 text-white text-xs font-bold px-4 py-2.5 rounded-xl shadow-md transition cursor-pointer min-h-[44px]"
+              >
+                <UserPlus className="w-4 h-4" />
+                <span>Nouvel Enrôlement Chauffeur</span>
+              </button>
+            </div>
           </div>
         </div>
 
@@ -417,7 +473,13 @@ export const DashboardOverview: React.FC<DashboardOverviewProps> = ({
           {agentStats.map((st, idx) => {
             const Icon = st.icon;
             return (
-              <div key={idx} className="p-4 rounded-xl border border-slate-200 bg-white shadow-sm flex flex-col justify-between">
+              <div
+                key={idx}
+                onClick={st.action}
+                className={`p-4 rounded-xl border border-slate-200 bg-white shadow-sm flex flex-col justify-between ${
+                  st.action ? 'cursor-pointer hover:border-blue-400' : ''
+                }`}
+              >
                 <div className="flex items-center justify-between">
                   <span className="text-xs font-semibold text-slate-600">{st.title}</span>
                   <div className={`p-2 rounded-lg ${st.bgColor} ${st.color}`}>
@@ -555,6 +617,7 @@ export const DashboardOverview: React.FC<DashboardOverviewProps> = ({
   // ROLE 1: DIRECTOR GENERAL (L3) & AUTHORITY MINISTERIAL STRATEGIC DASHBOARD
   // --------------------------------------------------------------------------
   const isAuthority = currentUser.role === 'AUTHORITY';
+  const isSyndicat = currentUser.role === 'SYNDICAT';
 
   const directorStats = [
     {
@@ -592,9 +655,54 @@ export const DashboardOverview: React.FC<DashboardOverviewProps> = ({
       color: 'text-amber-600',
       bgColor: 'bg-amber-50',
       borderColor: 'border-amber-100',
-      action: !isAuthority ? onOpenValidationQueue : undefined,
+      action: !isAuthority && canReadValidation ? onOpenValidationQueue : undefined,
     },
   ];
+
+  const authorityStats: typeof directorStats = [
+    {
+      title: 'Autorités Enregistrées',
+      value: liveSummary.authoritiesTotal !== null ? String(liveSummary.authoritiesTotal) : '—',
+      subtitle: 'Hautes Autorités & Ministère répertoriés',
+      icon: Shield,
+      color: 'text-blue-600',
+      bgColor: 'bg-blue-50',
+      borderColor: 'border-blue-100',
+    },
+    {
+      title: 'Autorités Actives',
+      value: liveSummary.authoritiesActive !== null ? String(liveSummary.authoritiesActive) : '—',
+      subtitle: 'Statut institutionnel actif',
+      icon: CheckCircle2,
+      color: 'text-emerald-600',
+      bgColor: 'bg-emerald-50',
+      borderColor: 'border-emerald-100',
+    },
+    {
+      title: 'Institutions Représentées',
+      value: liveSummary.institutionsCount !== null ? String(liveSummary.institutionsCount) : '—',
+      subtitle: 'Ministères et organismes partenaires',
+      icon: Users,
+      color: 'text-purple-600',
+      bgColor: 'bg-purple-50',
+      borderColor: 'border-purple-100',
+    },
+    {
+      title: 'Accréditations en Attente',
+      value: liveSummary.authoritiesPending !== null ? String(liveSummary.authoritiesPending) : '—',
+      subtitle: 'Supervision exécutive en lecture seule',
+      icon: Clock,
+      color: 'text-amber-600',
+      bgColor: 'bg-amber-50',
+      borderColor: 'border-amber-100',
+    },
+  ];
+
+  const visibleExecutiveStats = isAuthority
+    ? authorityStats
+    : isSyndicat
+    ? directorStats.slice(0, 2)
+    : directorStats;
 
   const communeData = [
     { name: 'Matoto', count: 320, percentage: 22, color: 'bg-emerald-500' },
@@ -675,9 +783,9 @@ export const DashboardOverview: React.FC<DashboardOverviewProps> = ({
             </p>
           </div>
           <div className="flex items-center space-x-2 w-full sm:w-auto">
-            {isAuthority ? (
+            {isAuthority || !canReadValidation ? (
               <span className="px-3 py-1.5 rounded-full text-xs font-bold bg-slate-100 text-slate-600 border border-slate-200">
-                Accès Consultation Exécutive
+                {isAuthority ? 'Accès Consultation Exécutive' : 'Vue Consultation Transport'}
               </span>
             ) : (
               <button
@@ -694,7 +802,7 @@ export const DashboardOverview: React.FC<DashboardOverviewProps> = ({
 
       {/* 4 Key Metric Cards */}
       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
-        {directorStats.map((stat, idx) => {
+        {visibleExecutiveStats.map((stat, idx) => {
           const Icon = stat.icon;
           return (
             <div
@@ -748,7 +856,9 @@ export const DashboardOverview: React.FC<DashboardOverviewProps> = ({
             <div className="p-3.5 bg-amber-50/50 border border-amber-200 rounded-lg">
               <div className="text-[11px] font-bold text-amber-700 uppercase tracking-wider">Niveau 2 : Commune</div>
               <div className="text-sm font-bold text-slate-900 mt-1">Chefs de Service</div>
-              <div className="text-2xl font-extrabold text-amber-600 mt-2">{liveSummary.soumisN2} en cours</div>
+              <div className="text-2xl font-extrabold text-amber-600 mt-2">
+                {canReadValidation ? `${liveSummary.soumisN2} en cours` : 'Contrôle N2'}
+              </div>
               <p className="text-[11px] text-slate-500 mt-1">
                 Examen territorial, conformité permis, contrôle anti-doublon.
               </p>
@@ -759,7 +869,9 @@ export const DashboardOverview: React.FC<DashboardOverviewProps> = ({
               <div className="text-[11px] font-bold text-emerald-700 uppercase tracking-wider">Niveau 3 : Direction</div>
               <div className="text-sm font-bold text-slate-900 mt-1">Directeur Général</div>
               <div className="text-2xl font-extrabold text-emerald-600 mt-2">
-                {liveSummary.attenteN3} à statuer / {liveSummary.valides} validés
+                {canReadValidation
+                  ? `${liveSummary.attenteN3} à statuer / ${liveSummary.valides} validés`
+                  : 'Agrément N3'}
               </div>
               <p className="text-[11px] text-slate-500 mt-1">
                 Agrément officiel et ordonnance de signature QR cryptographique.

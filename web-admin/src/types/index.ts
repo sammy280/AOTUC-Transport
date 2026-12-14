@@ -59,6 +59,7 @@ export interface ValidationItem {
   submitterId?: string;
   targetEntityId?: string;
   submittedAt: string;
+  finalDecisionAt?: string | null;
   submitterName: string;
   documents: {
     id?: string;

@@ -64,9 +64,12 @@ export class ValidationController {
       const search = req.query.search || '';
       const level = req.query.level ? parseInt(req.query.level, 10) : null;
       const communeId = req.query.communeId || req.query.commune || null;
+      const submitterId = req.query.submitterId || req.query.agentId || null;
+      const dateFrom = req.query.dateFrom || null;
+      const dateTo = req.query.dateTo || null;
 
       const result = await ValidationService.listRequests(
-        { page, limit, status, entityType, search, level, communeId },
+        { page, limit, status, entityType, search, level, communeId, submitterId, dateFrom, dateTo },
         req.user
       );
 

@@ -176,6 +176,7 @@ interface VehicleRecord {
 
 interface RegistrationDeskProps {
   currentUser?: UserContext & { commune?: string };
+  onOpenValidationQueue?: () => void;
 }
 
 const VEHICLE_TYPE_LABELS: Record<string, string> = {
@@ -187,7 +188,10 @@ const VEHICLE_TYPE_LABELS: Record<string, string> = {
   AUTRE: 'Autre',
 };
 
-export const RegistrationDesk: React.FC<RegistrationDeskProps> = ({ currentUser }) => {
+export const RegistrationDesk: React.FC<RegistrationDeskProps> = ({
+  currentUser,
+  onOpenValidationQueue,
+}) => {
   const rawCommuneName =
     typeof (currentUser as any)?.commune === 'string'
       ? (currentUser as any).commune
@@ -770,6 +774,7 @@ export const RegistrationDesk: React.FC<RegistrationDeskProps> = ({ currentUser 
       if (selectedVehicle && !isDriver && selectedVehicle.id === editModal.record.id) {
         setSelectedVehicle(body.data);
       }
+      window.dispatchEvent(new CustomEvent('aotuc:validation-updated'));
       fetchAllRegistrationData();
     } catch (err: any) {
       setEditModal((prev) =>
@@ -1314,6 +1319,7 @@ export const RegistrationDesk: React.FC<RegistrationDeskProps> = ({ currentUser 
       setShowSuccessBanner(
         `✓ Conducteur "${persistedDriver.person?.firstName || trimmedFirst} ${persistedDriver.person?.lastName || trimmedLast}" enregistré dans PostgreSQL (ID : ${persistedDriver.id.slice(0, 8).toUpperCase()})`
       );
+      window.dispatchEvent(new CustomEvent('aotuc:validation-updated'));
 
       // Refresh live list from PostgreSQL
       await fetchAllRegistrationData();
@@ -1697,6 +1703,7 @@ export const RegistrationDesk: React.FC<RegistrationDeskProps> = ({ currentUser 
       setShowSuccessBanner(
         `✓ Véhicule "${persistedVehicle.plateNumber}" enregistré dans PostgreSQL (ID : ${persistedVehicle.id.slice(0, 8).toUpperCase()})`
       );
+      window.dispatchEvent(new CustomEvent('aotuc:validation-updated'));
 
       await fetchAllRegistrationData();
     } catch (err: any) {
@@ -3639,6 +3646,17 @@ export const RegistrationDesk: React.FC<RegistrationDeskProps> = ({ currentUser 
             </div>
 
             <div className="flex flex-col sm:flex-row flex-wrap items-stretch sm:items-center gap-2">
+              {onOpenValidationQueue && (
+                <button
+                  type="button"
+                  onClick={onOpenValidationQueue}
+                  className="inline-flex items-center justify-center space-x-1.5 px-3 py-1.5 bg-blue-50 hover:bg-blue-100 text-blue-800 border border-blue-200 rounded-lg text-xs font-bold transition-colors cursor-pointer"
+                  title="Ouvrir l'espace dédié Dossiers de validation"
+                >
+                  <Shield className="w-3.5 h-3.5 text-blue-600" />
+                  <span>Dossiers de validation</span>
+                </button>
+              )}
               <div className="relative flex-1 sm:flex-initial">
                 <Search className="w-4 h-4 text-slate-400 absolute left-3 top-2.5" />
                 <input
@@ -4438,7 +4456,14 @@ export const RegistrationDesk: React.FC<RegistrationDeskProps> = ({ currentUser 
                 )}
 
                 <div className="space-y-1 sm:space-y-1.5 min-w-0 flex-1">
-                  <div>{renderStatusBadge(selectedDriver.status, selectedDriver.rejectionReason)}</div>
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    {renderStatusBadge(selectedDriver.status, selectedDriver.rejectionReason)}
+                    {selectedDriver.validationRequest?.requestNumber && (
+                      <span className="text-[10px] font-mono font-bold px-2 py-0.5 rounded bg-blue-50 text-blue-800 border border-blue-200">
+                        {selectedDriver.validationRequest.requestNumber}
+                      </span>
+                    )}
+                  </div>
                   <div className="text-xs font-mono text-slate-600 truncate">
                     <strong>ID Base :</strong> {selectedDriver.id}
                   </div>
@@ -4732,6 +4757,19 @@ export const RegistrationDesk: React.FC<RegistrationDeskProps> = ({ currentUser 
                     <span>Corriger le dossier</span>
                   </button>
                 )}
+                {onOpenValidationQueue && selectedDriver.validationRequest && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      handleCloseDriverDetails();
+                      onOpenValidationQueue();
+                    }}
+                    className="px-4 py-2 bg-blue-600 hover:bg-blue-700 text-white text-xs font-bold rounded-lg inline-flex items-center space-x-1.5"
+                  >
+                    <Shield className="w-3.5 h-3.5" />
+                    <span>Suivre la validation</span>
+                  </button>
+                )}
                 <button
                   type="button"
                   onClick={handleCloseDriverDetails}
@@ -4805,11 +4843,16 @@ export const RegistrationDesk: React.FC<RegistrationDeskProps> = ({ currentUser 
                 )}
 
                 <div className="space-y-1 sm:space-y-1.5 flex-1 min-w-0">
-                  <div className="flex items-center space-x-2">
+                  <div className="flex flex-wrap items-center gap-2">
                     {renderStatusBadge(selectedVehicle.status, selectedVehicle.rejectionReason)}
                     <span className="text-xs font-bold text-slate-700 bg-slate-100 px-2 py-0.5 rounded truncate">
                       {VEHICLE_TYPE_LABELS[selectedVehicle.vehicleType] || selectedVehicle.vehicleType}
                     </span>
+                    {selectedVehicle.validationRequest?.requestNumber && (
+                      <span className="text-[10px] font-mono font-bold px-2 py-0.5 rounded bg-blue-50 text-blue-800 border border-blue-200">
+                        {selectedVehicle.validationRequest.requestNumber}
+                      </span>
+                    )}
                   </div>
                   <div className="text-xs font-mono text-slate-600 truncate">
                     <strong>Plaque :</strong> {selectedVehicle.plateNumber}
@@ -5098,6 +5141,19 @@ export const RegistrationDesk: React.FC<RegistrationDeskProps> = ({ currentUser 
                   >
                     <Edit3 className="w-3.5 h-3.5" />
                     <span>Corriger le dossier</span>
+                  </button>
+                )}
+                {onOpenValidationQueue && selectedVehicle.validationRequest && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      handleCloseVehicleDetails();
+                      onOpenValidationQueue();
+                    }}
+                    className="px-4 py-2 bg-blue-600 hover:bg-blue-700 text-white text-xs font-bold rounded-lg inline-flex items-center space-x-1.5"
+                  >
+                    <Shield className="w-3.5 h-3.5" />
+                    <span>Suivre la validation</span>
                   </button>
                 )}
                 <button

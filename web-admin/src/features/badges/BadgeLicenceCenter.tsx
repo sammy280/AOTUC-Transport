@@ -196,8 +196,17 @@ const INITIAL_LICENCES: LicenceRecord[] = [
   },
 ];
 
-export const BadgeLicenceCenter: React.FC<{ currentUser?: UserContext }> = ({ currentUser }) => {
-  const [activeTab, setActiveTab] = useState<'badges' | 'licences'>('badges');
+export const BadgeLicenceCenter: React.FC<{
+  currentUser?: UserContext;
+  initialTab?: 'badges' | 'licences';
+}> = ({ currentUser, initialTab }) => {
+  const [activeTab, setActiveTab] = useState<'badges' | 'licences'>(initialTab || 'badges');
+
+  useEffect(() => {
+    if (initialTab) {
+      setActiveTab(initialTab);
+    }
+  }, [initialTab]);
   const [badges, setBadges] = useState<BadgeRecord[]>([]);
   const [licences, setLicences] = useState<LicenceRecord[]>(INITIAL_LICENCES);
   const [selectedBadge, setSelectedBadge] = useState<BadgeRecord | null>(null);
