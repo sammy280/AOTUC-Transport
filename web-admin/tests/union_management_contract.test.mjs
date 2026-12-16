@@ -74,4 +74,41 @@ assert.equal(
   'Fonction label must not display required asterisk'
 );
 
-console.log('✅ All Web Admin Syndicat Registration contract checks passed!');
+// 3. Adherent Statistics KPI cards, enriched Affilies column, and >50 drawer fix
+const typesTs = readRel('src/types/index.ts');
+assert.ok(typesTs.includes('interface UnionMemberStats'), 'types/index.ts must define UnionMemberStats');
+assert.ok(typesTs.includes('interface UnionGlobalStatsSummary'), 'types/index.ts must define UnionGlobalStatsSummary');
+assert.ok(typesTs.includes('memberStats?: UnionMemberStats'), 'TransportUnionRecord must include optional memberStats');
+
+assert.ok(unionView.includes('data-testid="union-kpi-cards"'), 'UnionManagementView must render the 4 KPI summary cards');
+assert.ok(unionView.includes('Total des adhérents uniques'), 'KPI 1 label must be present');
+assert.ok(unionView.includes('Chauffeurs affiliés'), 'KPI 2 label must be present');
+assert.ok(unionView.includes('Propriétaires rattachés'), 'KPI 3 label must be present');
+assert.ok(unionView.includes('Organisations syndicales'), 'KPI 4 label must be present');
+
+// Server-computed summary & per-union stats (never client-side summation of unions array)
+assert.ok(unionView.includes('unionSummary'), 'UnionManagementView must store server-computed unionSummary');
+assert.ok(unionView.includes('body.data?.summary || body.summary'), 'UnionManagementView must read summary from backend API response');
+assert.ok(unionView.includes('getUnionMemberStats'), 'UnionManagementView must extract per-union memberStats cleanly');
+assert.equal(
+  /unions\.reduce\s*\([^)]*(?:uniqueAdherents|driversCount|ownersCount|members)/.test(unionView),
+  false,
+  'Frontend must NOT sum paginated union rows for national adherent totals'
+);
+
+// Details drawer must NOT use truncated .members.length ahead of server counts (>50 members fix)
+assert.ok(
+  unionView.includes('detailedUnion.memberStats?.driversCount ?? detailedUnion._count?.members'),
+  'Drivers drawer tab badge must prioritize server driversCount/_count over truncated members.length'
+);
+assert.ok(
+  unionView.includes('detailedUnion.memberStats?.ownersCount ?? detailedUnion._count?.owners'),
+  'Owners drawer tab badge must prioritize server ownersCount/_count over truncated owners.length'
+);
+assert.equal(
+  unionView.includes('detailedUnion.members?.length ?? detailedUnion._count?.members'),
+  false,
+  'Deprecated 50-item cap pattern detailedUnion.members?.length ?? ... must not remain'
+);
+
+console.log('✅ All Web Admin Syndicat Registration & Statistics contract checks passed!');

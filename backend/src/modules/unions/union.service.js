@@ -73,6 +73,168 @@ async function saveInlineDocuments(documents, { actorUserId, unionId }) {
   return saved;
 }
 
+const OFFICIAL_DRIVER_EXCLUDE_STATUS = 'BROUILLON';
+
+function createEmptyMemberStats() {
+  return {
+    uniqueAdherents: 0,
+    validatedAdherents: 0,
+    activeDrivers: 0,
+    pendingDrivers: 0,
+    inactiveDrivers: 0,
+    draftDrivers: 0,
+    driversCount: 0,
+    ownersCount: 0,
+    dualRoleCount: 0,
+  };
+}
+
+function createAdherentBucket() {
+  return {
+    officialDriverPersons: new Set(),
+    activeDriverPersons: new Set(),
+    ownerPersons: new Set(),
+    activeDrivers: 0,
+    pendingDrivers: 0,
+    inactiveDrivers: 0,
+    draftDrivers: 0,
+  };
+}
+
+function tallyDriverInBucket(bucket, driver) {
+  if (!bucket || !driver) return;
+  if (driver.status === OFFICIAL_DRIVER_EXCLUDE_STATUS) {
+    bucket.draftDrivers++;
+    return;
+  }
+  bucket.officialDriverPersons.add(driver.personId);
+  if (driver.status === 'ACTIF') {
+    bucket.activeDrivers++;
+    bucket.activeDriverPersons.add(driver.personId);
+  } else if (driver.status === 'EN_ATTENTE_VALIDATION') {
+    bucket.pendingDrivers++;
+  } else {
+    bucket.inactiveDrivers++;
+  }
+}
+
+function finalizeAdherentBucket(bucket) {
+  const uniqueSet = new Set([...bucket.officialDriverPersons, ...bucket.ownerPersons]);
+  const validatedSet = new Set([...bucket.activeDriverPersons, ...bucket.ownerPersons]);
+  let dualRoleCount = 0;
+  for (const pid of bucket.officialDriverPersons) {
+    if (bucket.ownerPersons.has(pid)) dualRoleCount++;
+  }
+  const driversCount = bucket.activeDrivers + bucket.pendingDrivers + bucket.inactiveDrivers;
+
+  return {
+    uniqueAdherents: uniqueSet.size,
+    validatedAdherents: validatedSet.size,
+    activeDrivers: bucket.activeDrivers,
+    pendingDrivers: bucket.pendingDrivers,
+    inactiveDrivers: bucket.inactiveDrivers,
+    draftDrivers: bucket.draftDrivers,
+    driversCount,
+    ownersCount: bucket.ownerPersons.size,
+    dualRoleCount,
+  };
+}
+
+/**
+ * Computes deduplicated adherent metrics per union from non-archived Driver & Owner rows.
+ * Excludes BROUILLON from official adherent totals while preserving draftDrivers separately.
+ */
+async function computePerUnionMemberStats(unionIds = []) {
+  const buckets = new Map();
+  if (!Array.isArray(unionIds) || unionIds.length === 0) {
+    return buckets;
+  }
+
+  for (const id of unionIds) {
+    buckets.set(id, createAdherentBucket());
+  }
+
+  const [drivers, owners] = await Promise.all([
+    prisma.driver.findMany({
+      where: { unionId: { in: unionIds }, isArchived: false },
+      select: { unionId: true, personId: true, status: true },
+    }),
+    prisma.owner.findMany({
+      where: { unionId: { in: unionIds }, isArchived: false },
+      select: { unionId: true, personId: true },
+    }),
+  ]);
+
+  for (const d of drivers) {
+    tallyDriverInBucket(buckets.get(d.unionId), d);
+  }
+  for (const o of owners) {
+    const bucket = buckets.get(o.unionId);
+    if (bucket) bucket.ownerPersons.add(o.personId);
+  }
+
+  const result = new Map();
+  for (const [id, bucket] of buckets.entries()) {
+    result.set(id, finalizeAdherentBucket(bucket));
+  }
+  return result;
+}
+
+/**
+ * Computes global pagination-independent union and adherent summary across the whole platform.
+ * Deduplicates by personId so dual-role individuals (Driver + Owner) count once nationally.
+ */
+async function computeGlobalUnionSummary() {
+  const [unionStatusCounts, drivers, owners] = await Promise.all([
+    prisma.transportUnion.groupBy({
+      by: ['status'],
+      _count: { _all: true },
+    }),
+    prisma.driver.findMany({
+      where: { unionId: { not: null }, isArchived: false },
+      select: { personId: true, status: true },
+    }),
+    prisma.owner.findMany({
+      where: { unionId: { not: null }, isArchived: false },
+      select: { personId: true },
+    }),
+  ]);
+
+  let totalUnions = 0;
+  let activeUnions = 0;
+  let pendingUnions = 0;
+  for (const row of unionStatusCounts) {
+    const count = row._count?._all ?? 0;
+    totalUnions += count;
+    if (row.status === 'ACTIF') activeUnions += count;
+    if (row.status === 'EN_ATTENTE_VALIDATION') pendingUnions += count;
+  }
+
+  const globalBucket = createAdherentBucket();
+  for (const d of drivers) {
+    tallyDriverInBucket(globalBucket, d);
+  }
+  for (const o of owners) {
+    globalBucket.ownerPersons.add(o.personId);
+  }
+
+  const finalized = finalizeAdherentBucket(globalBucket);
+  return {
+    totalUnions,
+    activeUnions,
+    pendingUnions,
+    totalUniqueAdherents: finalized.uniqueAdherents,
+    validatedUniqueAdherents: finalized.validatedAdherents,
+    activeDriversTotal: finalized.activeDrivers,
+    pendingDriversTotal: finalized.pendingDrivers,
+    inactiveDriversTotal: finalized.inactiveDrivers,
+    draftDriversTotal: finalized.draftDrivers,
+    driversTotal: finalized.driversCount,
+    ownersTotal: finalized.ownersCount,
+    dualRoleCrossUnionCount: finalized.dualRoleCount,
+  };
+}
+
 export class UnionService {
   /**
    * Register a new transport union (Syndicat).
@@ -306,7 +468,7 @@ export class UnionService {
         : {}),
     };
 
-    const [items, total] = await Promise.all([
+    const [rawItems, total, summary] = await Promise.all([
       prisma.transportUnion.findMany({
         where,
         skip,
@@ -315,7 +477,12 @@ export class UnionService {
         include: {
           commune: { select: { id: true, code: true, name: true } },
           _count: {
-            select: { members: true, owners: true, users: true, documents: true },
+            select: {
+              members: { where: { isArchived: false, status: { not: OFFICIAL_DRIVER_EXCLUDE_STATUS } } },
+              owners: { where: { isArchived: false } },
+              users: { where: { isArchived: false } },
+              documents: true,
+            },
           },
           documents: {
             where: { category: { in: ['PHOTO_PORTRAIT', 'CNI_RECTO', 'CNI_VERSO'] } },
@@ -332,10 +499,18 @@ export class UnionService {
         },
       }),
       prisma.transportUnion.count({ where }),
+      computeGlobalUnionSummary(),
     ]);
+
+    const perUnionStats = await computePerUnionMemberStats(rawItems.map((u) => u.id));
+    const items = rawItems.map((u) => ({
+      ...u,
+      memberStats: perUnionStats.get(u.id) || createEmptyMemberStats(),
+    }));
 
     return {
       items,
+      summary,
       pagination: {
         total,
         page,
@@ -349,67 +524,80 @@ export class UnionService {
    * Get single union by ID with its affiliated drivers, owners, and official documents.
    */
   static async getUnionById(actorUser, id) {
-    const union = await prisma.transportUnion.findUnique({
-      where: { id },
-      include: {
-        commune: { select: { id: true, code: true, name: true } },
-        _count: {
-          select: { members: true, owners: true, users: true, documents: true },
-        },
-        members: {
-          take: 50,
-          orderBy: { createdAt: 'desc' },
-          include: {
-            person: {
-              select: {
-                id: true,
-                firstName: true,
-                lastName: true,
-                nin: true,
-                phoneNumber: true,
-                documents: { where: { category: 'PHOTO_PORTRAIT' }, take: 1 },
-                commune: { select: { id: true, name: true } },
+    const [union, perUnionStats] = await Promise.all([
+      prisma.transportUnion.findUnique({
+        where: { id },
+        include: {
+          commune: { select: { id: true, code: true, name: true } },
+          _count: {
+            select: {
+              members: { where: { isArchived: false, status: { not: OFFICIAL_DRIVER_EXCLUDE_STATUS } } },
+              owners: { where: { isArchived: false } },
+              users: { where: { isArchived: false } },
+              documents: true,
+            },
+          },
+          members: {
+            where: { isArchived: false, status: { not: OFFICIAL_DRIVER_EXCLUDE_STATUS } },
+            take: 50,
+            orderBy: { createdAt: 'desc' },
+            include: {
+              person: {
+                select: {
+                  id: true,
+                  firstName: true,
+                  lastName: true,
+                  nin: true,
+                  phoneNumber: true,
+                  documents: { where: { category: 'PHOTO_PORTRAIT' }, take: 1 },
+                  commune: { select: { id: true, name: true } },
+                },
               },
             },
           },
-        },
-        owners: {
-          take: 50,
-          orderBy: { createdAt: 'desc' },
-          include: {
-            person: {
-              select: {
-                id: true,
-                firstName: true,
-                lastName: true,
-                nin: true,
-                phoneNumber: true,
-                commune: { select: { id: true, name: true } },
+          owners: {
+            where: { isArchived: false },
+            take: 50,
+            orderBy: { createdAt: 'desc' },
+            include: {
+              person: {
+                select: {
+                  id: true,
+                  firstName: true,
+                  lastName: true,
+                  nin: true,
+                  phoneNumber: true,
+                  commune: { select: { id: true, name: true } },
+                },
               },
             },
           },
-        },
-        documents: {
-          take: 50,
-          orderBy: { createdAt: 'desc' },
-          select: {
-            id: true,
-            fileName: true,
-            originalName: true,
-            mimeType: true,
-            category: true,
-            fileSizeBytes: true,
-            createdAt: true,
+          documents: {
+            take: 50,
+            orderBy: { createdAt: 'desc' },
+            select: {
+              id: true,
+              fileName: true,
+              originalName: true,
+              mimeType: true,
+              category: true,
+              fileSizeBytes: true,
+              createdAt: true,
+            },
           },
         },
-      },
-    });
+      }),
+      computePerUnionMemberStats([id]),
+    ]);
 
     if (!union) {
       throw new AppError('Syndicat ou organisation professionnelle introuvable.', 404, 'UNION_NOT_FOUND');
     }
 
-    return union;
+    return {
+      ...union,
+      memberStats: perUnionStats.get(union.id) || createEmptyMemberStats(),
+    };
   }
 
   /**

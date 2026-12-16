@@ -599,4 +599,225 @@ describe('AOTUC Transport Unions / Syndicats Management & Affiliation Suite', ()
       }
     }
   });
+
+  // ---------------------------------------------------------------------------
+  // 10. DEDUPLICATED ADHERENT STATS, ARCHIVE/DRAFT EXCLUSION, >50 DRAWER & PAGINATION SUMMARY
+  // ---------------------------------------------------------------------------
+  test('Scenario 10: Deduplicates dual-role & cross-union persons, excludes archived & BROUILLON, handles >50 members and limit=1 summary', async () => {
+    const tag = `ST${Date.now().toString().slice(-6)}`;
+    const cleanup = {
+      driverIds: [],
+      ownerIds: [],
+      personIds: [],
+      userIds: [],
+      unionIds: [],
+    };
+
+    try {
+      const baselineRes = await request(app)
+        .get('/api/v1/unions?limit=50')
+        .set('Authorization', `Bearer ${superAdminToken}`);
+      expect(baselineRes.status).toBe(200);
+      const baseSummary = baselineRes.body.summary;
+      expect(baseSummary).toBeDefined();
+
+      // Create 2 unions: U1 (ACTIF) and U2 (EN_ATTENTE_VALIDATION)
+      const u1Res = await request(app)
+        .post('/api/v1/unions')
+        .set('Authorization', `Bearer ${superAdminToken}`)
+        .send({ name: `Syndicat Alpha Stats ${tag}`, code: `U1${tag.slice(-4)}`, status: 'ACTIF' });
+      expect(u1Res.status).toBe(201);
+      const u1Id = u1Res.body.data.id;
+      cleanup.unionIds.push(u1Id);
+
+      const u2Res = await request(app)
+        .post('/api/v1/unions')
+        .set('Authorization', `Bearer ${superAdminToken}`)
+        .send({ name: `Syndicat Beta Stats ${tag}`, code: `U2${tag.slice(-4)}`, status: 'EN_ATTENTE_VALIDATION' });
+      expect(u2Res.status).toBe(201);
+      const u2Id = u2Res.body.data.id;
+      cleanup.unionIds.push(u2Id);
+
+      const mkPerson = async (idx) => {
+        const p = await prisma.person.create({
+          data: {
+            firstName: `StatP${idx}`,
+            lastName: `${tag}_${idx}`,
+            phoneNumber: `+22469${tag.slice(-4)}${String(idx).padStart(3, '0')}`,
+          },
+        });
+        cleanup.personIds.push(p.id);
+        return p;
+      };
+
+      // A. Same person Driver(ACTIF) + Owner in U1 -> counted ONCE in U1 unique & validated
+      const pSameUnionDual = await mkPerson(1);
+      const dSame = await prisma.driver.create({
+        data: { personId: pSameUnionDual.id, unionId: u1Id, status: 'ACTIF', isArchived: false },
+      });
+      const oSame = await prisma.owner.create({
+        data: { personId: pSameUnionDual.id, unionId: u1Id, ownerType: 'INDIVIDU', isArchived: false },
+      });
+      cleanup.driverIds.push(dSame.id);
+      cleanup.ownerIds.push(oSame.id);
+
+      // B. Cross-union person: Driver(ACTIF) in U1 + Owner in U2 -> 1 in U1, 1 in U2, ONCE nationally
+      const pCross = await mkPerson(2);
+      const dCross = await prisma.driver.create({
+        data: { personId: pCross.id, unionId: u1Id, status: 'ACTIF', isArchived: false },
+      });
+      const oCross = await prisma.owner.create({
+        data: { personId: pCross.id, unionId: u2Id, ownerType: 'INDIVIDU', isArchived: false },
+      });
+      cleanup.driverIds.push(dCross.id);
+      cleanup.ownerIds.push(oCross.id);
+
+      // C. Status breakdown in U1: 1 EN_ATTENTE_VALIDATION, 1 SUSPENDU, 1 INACTIF, 1 BROUILLON (excluded)
+      const pPending = await mkPerson(3);
+      const pSusp = await mkPerson(4);
+      const pInact = await mkPerson(5);
+      const pDraft = await mkPerson(6);
+      const dPend = await prisma.driver.create({ data: { personId: pPending.id, unionId: u1Id, status: 'EN_ATTENTE_VALIDATION' } });
+      const dSusp = await prisma.driver.create({ data: { personId: pSusp.id, unionId: u1Id, status: 'SUSPENDU' } });
+      const dInact = await prisma.driver.create({ data: { personId: pInact.id, unionId: u1Id, status: 'INACTIF' } });
+      const dDraft = await prisma.driver.create({ data: { personId: pDraft.id, unionId: u1Id, status: 'BROUILLON' } });
+      cleanup.driverIds.push(dPend.id, dSusp.id, dInact.id, dDraft.id);
+
+      // D. Archived records attached to U1 -> strictly excluded from all counts
+      const pArchDrv = await mkPerson(7);
+      const pArchOwn = await mkPerson(8);
+      const dArch = await prisma.driver.create({
+        data: { personId: pArchDrv.id, unionId: u1Id, status: 'ACTIF', isArchived: true },
+      });
+      const oArch = await prisma.owner.create({
+        data: { personId: pArchOwn.id, unionId: u1Id, ownerType: 'INDIVIDU', isArchived: true },
+      });
+      cleanup.driverIds.push(dArch.id);
+      cleanup.ownerIds.push(oArch.id);
+
+      // E. Portal User linked to U1 via unionId -> MUST NOT count as field adherent
+      const uPortal = await prisma.user.create({
+        data: {
+          firstName: 'Syndic',
+          lastName: `User_${tag}`,
+          phoneNumber: `+22468${tag.slice(-6)}9`,
+          email: `portal.${tag}@aotuc.test`,
+          passwordHash: 'hash-placeholder',
+          unionId: u1Id,
+          isActive: true,
+        },
+      });
+      cleanup.userIds.push(uPortal.id);
+
+      // F. Create 53 active drivers in U2 (>50 preview cap check)
+      for (let i = 10; i < 63; i++) {
+        const px = await mkPerson(i);
+        const dx = await prisma.driver.create({
+          data: { personId: px.id, unionId: u2Id, status: 'ACTIF', isArchived: false },
+        });
+        cleanup.driverIds.push(dx.id);
+      }
+
+      // 1. Check U1 & U2 in paginated list with limit=1 (summary stays exact nationally)
+      const listLimit1 = await request(app)
+        .get('/api/v1/unions?limit=1&page=1')
+        .set('Authorization', `Bearer ${superAdminToken}`);
+      expect(listLimit1.status).toBe(200);
+      expect(listLimit1.body.items.length).toBe(1);
+      const sum1 = listLimit1.body.summary;
+      expect(sum1.totalUnions).toBe(baseSummary.totalUnions + 2);
+      expect(sum1.activeUnions).toBe(baseSummary.activeUnions + 1);
+      expect(sum1.pendingUnions).toBe(baseSummary.pendingUnions + 1);
+      // Added official drivers: dSame(ACTIF), dCross(ACTIF), dPend, dSusp, dInact, + 53 U2 = 58
+      expect(sum1.driversTotal).toBe(baseSummary.driversTotal + 58);
+      expect(sum1.activeDriversTotal).toBe(baseSummary.activeDriversTotal + 55);
+      expect(sum1.pendingDriversTotal).toBe(baseSummary.pendingDriversTotal + 1);
+      expect(sum1.inactiveDriversTotal).toBe(baseSummary.inactiveDriversTotal + 2);
+      expect(sum1.draftDriversTotal).toBe(baseSummary.draftDriversTotal + 1);
+      // Added official owners: oSame, oCross = 2 (archived excluded)
+      expect(sum1.ownersTotal).toBe(baseSummary.ownersTotal + 2);
+      // Dual role count incremented by 2 (pSameUnionDual + pCross)
+      expect(sum1.dualRoleCrossUnionCount).toBe(baseSummary.dualRoleCrossUnionCount + 2);
+      // Unique adherents added: 58 drivers + 2 owners - 2 dual-role overlaps = 58 unique persons!
+      expect(sum1.totalUniqueAdherents).toBe(baseSummary.totalUniqueAdherents + 58);
+      // Validated unique adherents added: 55 active drivers + 2 owners - 2 dual-role overlaps = 55!
+      expect(sum1.validatedUniqueAdherents).toBe(baseSummary.validatedUniqueAdherents + 55);
+
+      // 2. Check U1 & U2 individually via search
+      const listSearch = await request(app)
+        .get(`/api/v1/unions?search=${tag}`)
+        .set('Authorization', `Bearer ${superAdminToken}`);
+      expect(listSearch.status).toBe(200);
+      expect(listSearch.body.summary).toEqual(sum1);
+
+      const u1Item = listSearch.body.items.find((x) => x.id === u1Id);
+      const u2Item = listSearch.body.items.find((x) => x.id === u2Id);
+      expect(u1Item.memberStats).toEqual({
+        uniqueAdherents: 5, // pSameUnionDual, pCross, pPending, pSusp, pInact (draft & archived & User excluded)
+        validatedAdherents: 2, // pSameUnionDual, pCross
+        activeDrivers: 2,
+        pendingDrivers: 1,
+        inactiveDrivers: 2,
+        draftDrivers: 1,
+        driversCount: 5,
+        ownersCount: 1,
+        dualRoleCount: 1,
+      });
+      expect(u1Item._count.members).toBe(5);
+      expect(u1Item._count.owners).toBe(1);
+      expect(u1Item._count.users).toBe(1);
+
+      expect(u2Item.memberStats).toEqual({
+        uniqueAdherents: 54, // 53 ACTIF drivers + 1 Owner (pCross)
+        validatedAdherents: 54,
+        activeDrivers: 53,
+        pendingDrivers: 0,
+        inactiveDrivers: 0,
+        draftDrivers: 0,
+        driversCount: 53,
+        ownersCount: 1,
+        dualRoleCount: 0,
+      });
+
+      // 3. Check getUnionById for >50 members (preview capped at 50, exact counters preserved at 53/54)
+      const u2Detail = await request(app)
+        .get(`/api/v1/unions/${u2Id}`)
+        .set('Authorization', `Bearer ${superAdminToken}`);
+      expect(u2Detail.status).toBe(200);
+      expect(u2Detail.body.data.members.length).toBe(50);
+      expect(u2Detail.body.data._count.members).toBe(53);
+      expect(u2Detail.body.data._count.owners).toBe(1);
+      expect(u2Detail.body.data.memberStats.driversCount).toBe(53);
+      expect(u2Detail.body.data.memberStats.uniqueAdherents).toBe(54);
+
+      // 4. Permissions preserved
+      const distribList = await request(app)
+        .get('/api/v1/unions')
+        .set('Authorization', `Bearer ${distributeurToken}`);
+      expect(distribList.status).toBe(403);
+
+      const agentList = await request(app)
+        .get(`/api/v1/unions/${u1Id}`)
+        .set('Authorization', `Bearer ${agentTerrainToken}`);
+      expect(agentList.status).toBe(200);
+      expect(agentList.body.data.memberStats.uniqueAdherents).toBe(5);
+    } finally {
+      if (cleanup.driverIds.length > 0) {
+        await prisma.driver.deleteMany({ where: { id: { in: cleanup.driverIds } } }).catch(() => {});
+      }
+      if (cleanup.ownerIds.length > 0) {
+        await prisma.owner.deleteMany({ where: { id: { in: cleanup.ownerIds } } }).catch(() => {});
+      }
+      if (cleanup.personIds.length > 0) {
+        await prisma.person.deleteMany({ where: { id: { in: cleanup.personIds } } }).catch(() => {});
+      }
+      if (cleanup.userIds.length > 0) {
+        await prisma.user.deleteMany({ where: { id: { in: cleanup.userIds } } }).catch(() => {});
+      }
+      for (const uid of cleanup.unionIds) {
+        await prisma.auditLog.deleteMany({ where: { targetRecordId: uid } }).catch(() => {});
+        await prisma.transportUnion.delete({ where: { id: uid } }).catch(() => {});
+      }
+    }
+  });
 });

@@ -473,6 +473,33 @@ export type UnionStatus =
   | 'EN_ATTENTE_VALIDATION'
   | 'REJETE';
 
+export interface UnionMemberStats {
+  uniqueAdherents: number;
+  validatedAdherents: number;
+  activeDrivers: number;
+  pendingDrivers: number;
+  inactiveDrivers: number;
+  draftDrivers: number;
+  driversCount: number;
+  ownersCount: number;
+  dualRoleCount: number;
+}
+
+export interface UnionGlobalStatsSummary {
+  totalUnions: number;
+  activeUnions: number;
+  pendingUnions: number;
+  totalUniqueAdherents: number;
+  validatedUniqueAdherents: number;
+  activeDriversTotal: number;
+  pendingDriversTotal: number;
+  inactiveDriversTotal?: number;
+  draftDriversTotal?: number;
+  driversTotal: number;
+  ownersTotal: number;
+  dualRoleCrossUnionCount: number;
+}
+
 export interface TransportUnionRecord {
   id: string;
   code: string;
@@ -509,6 +536,7 @@ export interface TransportUnionRecord {
     users: number;
     documents?: number;
   };
+  memberStats?: UnionMemberStats;
   members?: Array<{
     id: string;
     drivingLicenseNumber: string;

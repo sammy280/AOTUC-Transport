@@ -28,7 +28,7 @@ import {
   CreditCard,
   Briefcase,
 } from 'lucide-react';
-import { UserContext, TransportUnionRecord, UnionStatus } from '../../types';
+import { UserContext, TransportUnionRecord, UnionGlobalStatsSummary, UnionMemberStats, UnionStatus } from '../../types';
 import { hasRolePermission, PERMISSIONS } from '../../utils/permissions';
 import { buildApiUrl, parseApiResponse, getStoredAuthToken } from '../../utils/api';
 import { CONAKRY_COMMUNES } from '../../config/communes';
@@ -63,8 +63,28 @@ const OFFICIAL_FONCTIONS = [
 
 type CameraTarget = 'portrait' | 'cni_recto' | 'cni_verso';
 
+function getUnionMemberStats(union: TransportUnionRecord): UnionMemberStats {
+  if (union.memberStats) {
+    return union.memberStats;
+  }
+  const driversCount = union._count?.members ?? 0;
+  const ownersCount = union._count?.owners ?? 0;
+  return {
+    uniqueAdherents: driversCount + ownersCount,
+    validatedAdherents: 0,
+    activeDrivers: 0,
+    pendingDrivers: 0,
+    inactiveDrivers: 0,
+    draftDrivers: 0,
+    driversCount,
+    ownersCount,
+    dualRoleCount: 0,
+  };
+}
+
 export const UnionManagementView: React.FC<UnionManagementViewProps> = ({ currentUser }) => {
   const [unions, setUnions] = useState<TransportUnionRecord[]>([]);
+  const [unionSummary, setUnionSummary] = useState<UnionGlobalStatsSummary | null>(null);
   const [isLoading, setIsLoading] = useState<boolean>(true);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [successMessage, setSuccessMessage] = useState<string | null>(null);
@@ -172,7 +192,7 @@ export const UnionManagementView: React.FC<UnionManagementViewProps> = ({ curren
         throw new Error('Jeton d’accès manquant. Veuillez vous reconnecter.');
       }
 
-      const res = await fetch(buildApiUrl('/api/v1/unions?limit=100'), {
+      const res = await fetch(buildApiUrl('/api/v1/unions?limit=200'), {
         headers: {
           Authorization: `Bearer ${token}`,
           Accept: 'application/json',
@@ -185,6 +205,7 @@ export const UnionManagementView: React.FC<UnionManagementViewProps> = ({ curren
       }
 
       setUnions(body.data?.items || body.items || []);
+      setUnionSummary(body.data?.summary || body.summary || null);
     } catch (err: any) {
       setErrorMessage(err.message || 'Impossible de contacter le serveur.');
     } finally {
@@ -757,6 +778,96 @@ export const UnionManagementView: React.FC<UnionManagementViewProps> = ({ curren
         </div>
       </div>
 
+      {/* Global KPI Summary Cards (Server-Computed & Deduplicated) */}
+      <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4" data-testid="union-kpi-cards">
+        {/* KPI 1: Total des adhérents uniques */}
+        <div className="bg-white dark:bg-slate-900 p-4 rounded-xl border border-slate-200 dark:border-slate-800 shadow-xs space-y-1.5">
+          <div className="flex items-center justify-between text-xs font-semibold text-slate-500 dark:text-slate-400">
+            <span>Total des adhérents uniques</span>
+            <Users className="w-4 h-4 text-emerald-600" />
+          </div>
+          <div className="text-2xl font-extrabold text-slate-900 dark:text-white">
+            {unionSummary ? unionSummary.totalUniqueAdherents : '—'}
+          </div>
+          <div className="text-[11px] text-slate-500 dark:text-slate-400 flex flex-wrap gap-x-2 gap-y-0.5">
+            <span className="text-emerald-700 dark:text-emerald-400 font-semibold">
+              {unionSummary?.validatedUniqueAdherents ?? 0} validé(s)
+            </span>
+            <span>•</span>
+            <span className="text-blue-700 dark:text-blue-400 font-semibold">
+              {unionSummary?.pendingDriversTotal ?? 0} en attente
+            </span>
+          </div>
+          {(unionSummary?.dualRoleCrossUnionCount ?? 0) > 0 && (
+            <div className="text-[10px] text-slate-400">
+              {unionSummary?.dualRoleCrossUnionCount} double rôle chauffeur/propriétaire dédupliqué
+            </div>
+          )}
+        </div>
+
+        {/* KPI 2: Chauffeurs affiliés */}
+        <div className="bg-white dark:bg-slate-900 p-4 rounded-xl border border-slate-200 dark:border-slate-800 shadow-xs space-y-1.5">
+          <div className="flex items-center justify-between text-xs font-semibold text-slate-500 dark:text-slate-400">
+            <span>Chauffeurs affiliés</span>
+            <Users className="w-4 h-4 text-sky-600" />
+          </div>
+          <div className="text-2xl font-extrabold text-slate-900 dark:text-white">
+            {unionSummary ? unionSummary.driversTotal : '—'}
+          </div>
+          <div className="text-[11px] flex flex-wrap gap-x-2 gap-y-0.5">
+            <span className="text-emerald-700 dark:text-emerald-400 font-semibold">
+              Actifs : {unionSummary?.activeDriversTotal ?? 0}
+            </span>
+            <span className="text-slate-300">•</span>
+            <span className="text-blue-700 dark:text-blue-400 font-semibold">
+              En attente : {unionSummary?.pendingDriversTotal ?? 0}
+            </span>
+            {(unionSummary?.inactiveDriversTotal ?? 0) > 0 && (
+              <>
+                <span className="text-slate-300">•</span>
+                <span className="text-amber-700 dark:text-amber-400 font-semibold">
+                  Suspendus/Inactifs : {unionSummary?.inactiveDriversTotal}
+                </span>
+              </>
+            )}
+          </div>
+        </div>
+
+        {/* KPI 3: Propriétaires rattachés */}
+        <div className="bg-white dark:bg-slate-900 p-4 rounded-xl border border-slate-200 dark:border-slate-800 shadow-xs space-y-1.5">
+          <div className="flex items-center justify-between text-xs font-semibold text-slate-500 dark:text-slate-400">
+            <span>Propriétaires rattachés</span>
+            <Car className="w-4 h-4 text-amber-600" />
+          </div>
+          <div className="text-2xl font-extrabold text-slate-900 dark:text-white">
+            {unionSummary ? unionSummary.ownersTotal : '—'}
+          </div>
+          <div className="text-[11px] text-slate-500 dark:text-slate-400">
+            Exploitants & propriétaires non archivés
+          </div>
+        </div>
+
+        {/* KPI 4: Organisations syndicales */}
+        <div className="bg-white dark:bg-slate-900 p-4 rounded-xl border border-slate-200 dark:border-slate-800 shadow-xs space-y-1.5">
+          <div className="flex items-center justify-between text-xs font-semibold text-slate-500 dark:text-slate-400">
+            <span>Organisations syndicales</span>
+            <Building2 className="w-4 h-4 text-emerald-600" />
+          </div>
+          <div className="text-2xl font-extrabold text-slate-900 dark:text-white">
+            {unionSummary ? unionSummary.totalUnions : '—'}
+          </div>
+          <div className="text-[11px] flex flex-wrap gap-x-2 gap-y-0.5">
+            <span className="text-emerald-700 dark:text-emerald-400 font-semibold">
+              Actives : {unionSummary?.activeUnions ?? 0}
+            </span>
+            <span className="text-slate-300">•</span>
+            <span className="text-blue-700 dark:text-blue-400 font-semibold">
+              En attente : {unionSummary?.pendingUnions ?? 0}
+            </span>
+          </div>
+        </div>
+      </div>
+
       {/* Notifications */}
       {successMessage && (
         <div className="p-4 bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-800 text-emerald-800 dark:text-emerald-300 rounded-xl text-xs flex items-center justify-between shadow-xs">
@@ -857,6 +968,7 @@ export const UnionManagementView: React.FC<UnionManagementViewProps> = ({ curren
               {filteredUnions.map((u) => {
                 const portraitDoc = u.documents?.find((d) => d.category === 'PHOTO_PORTRAIT');
                 const photoSrc = u.photoUrl || (portraitDoc ? getDocumentStreamUrl(portraitDoc.id) : null);
+                const stats = getUnionMemberStats(u);
 
                 return (
                   <div key={u.id} className="p-4 space-y-3 hover:bg-slate-50 dark:hover:bg-slate-800/40 transition">
@@ -913,20 +1025,27 @@ export const UnionManagementView: React.FC<UnionManagementViewProps> = ({ curren
                     </div>
 
                     {/* Commune & Affiliates stats */}
-                    <div className="flex items-center justify-between text-xs text-slate-500 dark:text-slate-400">
-                      <div className="flex items-center space-x-1 truncate">
-                        <MapPin className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
-                        <span className="truncate">{u.commune?.name || 'Toutes communes'}</span>
+                    <div className="flex flex-col gap-1.5 text-xs text-slate-500 dark:text-slate-400">
+                      <div className="flex items-center justify-between">
+                        <div className="flex items-center space-x-1 truncate">
+                          <MapPin className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
+                          <span className="truncate">{u.commune?.name || 'Toutes communes'}</span>
+                        </div>
+                        <span className="font-bold text-slate-900 dark:text-white text-[11px] bg-slate-100 dark:bg-slate-800 px-2 py-0.5 rounded-full">
+                          {stats.uniqueAdherents} adhérent{stats.uniqueAdherents > 1 ? 's' : ''} unique{stats.uniqueAdherents > 1 ? 's' : ''}
+                        </span>
                       </div>
-                      <div className="flex items-center space-x-2 shrink-0 text-[11px]">
-                        <span className="flex items-center space-x-0.5">
-                          <Users className="w-3 h-3 text-slate-400" />
-                          <span className="font-bold">{u._count?.members || 0}</span>
+                      <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-[10px]">
+                        <span className="text-emerald-700 dark:text-emerald-400 font-semibold">
+                          {stats.activeDrivers} chauf. actif{stats.activeDrivers > 1 ? 's' : ''}
                         </span>
                         <span>•</span>
-                        <span className="flex items-center space-x-0.5">
-                          <Car className="w-3 h-3 text-slate-400" />
-                          <span className="font-bold">{u._count?.owners || 0}</span>
+                        <span className="text-blue-700 dark:text-blue-400 font-semibold">
+                          {stats.pendingDrivers} en attente
+                        </span>
+                        <span>•</span>
+                        <span className="text-slate-700 dark:text-slate-300 font-semibold">
+                          {stats.ownersCount} propriétaire{stats.ownersCount > 1 ? 's' : ''}
                         </span>
                       </div>
                     </div>
@@ -986,6 +1105,7 @@ export const UnionManagementView: React.FC<UnionManagementViewProps> = ({ curren
                   {filteredUnions.map((u) => {
                     const portraitDoc = u.documents?.find((d) => d.category === 'PHOTO_PORTRAIT');
                     const photoSrc = u.photoUrl || (portraitDoc ? getDocumentStreamUrl(portraitDoc.id) : null);
+                    const stats = getUnionMemberStats(u);
 
                     return (
                       <tr
@@ -1073,17 +1193,29 @@ export const UnionManagementView: React.FC<UnionManagementViewProps> = ({ curren
                           </div>
                         </td>
 
-                        <td className="py-3 px-4 text-center">
-                          <div className="inline-flex items-center space-x-2 text-[11px]">
-                            <span className="flex items-center space-x-0.5 text-slate-600 dark:text-slate-400" title="Chauffeurs membres">
-                              <Users className="w-3 h-3 text-slate-400" />
-                              <span className="font-bold">{u._count?.members || 0}</span>
+                        <td className="py-3 px-4">
+                          <div className="flex flex-col items-center space-y-1 text-[11px]">
+                            <span className="inline-flex items-center px-2 py-0.5 rounded-full font-bold bg-slate-100 dark:bg-slate-800 text-slate-900 dark:text-white border border-slate-200 dark:border-slate-700">
+                              {stats.uniqueAdherents} adhérent{stats.uniqueAdherents > 1 ? 's' : ''}
                             </span>
-                            <span className="text-slate-300">•</span>
-                            <span className="flex items-center space-x-0.5 text-slate-600 dark:text-slate-400" title="Propriétaires">
-                              <Car className="w-3 h-3 text-slate-400" />
-                              <span className="font-bold">{u._count?.owners || 0}</span>
-                            </span>
+                            <div className="flex flex-wrap items-center justify-center gap-x-1.5 gap-y-0.5 text-[10px]">
+                              <span className="text-emerald-700 dark:text-emerald-400 font-semibold" title="Chauffeurs validés ACTIF">
+                                {stats.activeDrivers} actif{stats.activeDrivers > 1 ? 's' : ''}
+                              </span>
+                              <span className="text-slate-300">•</span>
+                              <span className="text-blue-700 dark:text-blue-400 font-semibold" title="Chauffeurs en attente de validation">
+                                {stats.pendingDrivers} en attente
+                              </span>
+                              <span className="text-slate-300">•</span>
+                              <span className="text-slate-600 dark:text-slate-300 font-semibold" title="Propriétaires rattachés">
+                                {stats.ownersCount} prop.
+                              </span>
+                            </div>
+                            {stats.dualRoleCount > 0 && (
+                              <span className="text-[9px] text-slate-400">
+                                dont {stats.dualRoleCount} double profil
+                              </span>
+                            )}
                           </div>
                         </td>
 
@@ -2096,7 +2228,7 @@ export const UnionManagementView: React.FC<UnionManagementViewProps> = ({ curren
               >
                 <span>Chauffeurs</span>
                 <span className="px-1.5 py-0.2 bg-slate-200 dark:bg-slate-700 text-[10px] rounded-full">
-                  {detailedUnion.members?.length ?? detailedUnion._count?.members ?? 0}
+                  {detailedUnion.memberStats?.driversCount ?? detailedUnion._count?.members ?? detailedUnion.members?.length ?? 0}
                 </span>
               </button>
               <button
@@ -2109,7 +2241,7 @@ export const UnionManagementView: React.FC<UnionManagementViewProps> = ({ curren
               >
                 <span>Propriétaires</span>
                 <span className="px-1.5 py-0.2 bg-slate-200 dark:bg-slate-700 text-[10px] rounded-full">
-                  {detailedUnion.owners?.length ?? detailedUnion._count?.owners ?? 0}
+                  {detailedUnion.memberStats?.ownersCount ?? detailedUnion._count?.owners ?? detailedUnion.owners?.length ?? 0}
                 </span>
               </button>
             </div>
@@ -2203,23 +2335,45 @@ export const UnionManagementView: React.FC<UnionManagementViewProps> = ({ curren
                   </div>
 
                   {/* Synthesis Stats */}
-                  <div className="bg-slate-50 dark:bg-slate-800/40 p-4 rounded-xl border border-slate-200 dark:border-slate-800 space-y-2">
-                    <div className="text-[11px] font-bold uppercase tracking-wider text-slate-500">Synthèse des Affiliations</div>
-                    <div className="grid grid-cols-2 gap-3 pt-1">
-                      <div className="p-3 bg-white dark:bg-slate-800 rounded-lg border border-slate-200 dark:border-slate-700 text-center">
-                        <div className="text-lg font-extrabold text-slate-900 dark:text-white">
-                          {detailedUnion.members?.length ?? detailedUnion._count?.members ?? 0}
+                  {(() => {
+                    const drawerStats = getUnionMemberStats(detailedUnion);
+                    return (
+                      <div className="bg-slate-50 dark:bg-slate-800/40 p-4 rounded-xl border border-slate-200 dark:border-slate-800 space-y-2">
+                        <div className="text-[11px] font-bold uppercase tracking-wider text-slate-500">Synthèse des Affiliations</div>
+                        <div className="grid grid-cols-3 gap-2.5 pt-1">
+                          <div className="p-3 bg-white dark:bg-slate-800 rounded-lg border border-slate-200 dark:border-slate-700 text-center">
+                            <div className="text-lg font-extrabold text-emerald-700 dark:text-emerald-400">
+                              {drawerStats.uniqueAdherents}
+                            </div>
+                            <div className="text-[10px] text-slate-500 font-medium">Adhérents Uniques</div>
+                            <div className="text-[9px] text-slate-400 mt-0.5">
+                              {drawerStats.validatedAdherents} validé(s)
+                            </div>
+                          </div>
+                          <div className="p-3 bg-white dark:bg-slate-800 rounded-lg border border-slate-200 dark:border-slate-700 text-center">
+                            <div className="text-lg font-extrabold text-slate-900 dark:text-white">
+                              {drawerStats.driversCount}
+                            </div>
+                            <div className="text-[10px] text-slate-500 font-medium">Chauffeurs Enrôlés</div>
+                            <div className="text-[9px] text-slate-400 mt-0.5">
+                              {drawerStats.activeDrivers} actif(s) • {drawerStats.pendingDrivers} attente
+                            </div>
+                          </div>
+                          <div className="p-3 bg-white dark:bg-slate-800 rounded-lg border border-slate-200 dark:border-slate-700 text-center">
+                            <div className="text-lg font-extrabold text-slate-900 dark:text-white">
+                              {drawerStats.ownersCount}
+                            </div>
+                            <div className="text-[10px] text-slate-500 font-medium">Propriétaires Rattachés</div>
+                            {drawerStats.dualRoleCount > 0 && (
+                              <div className="text-[9px] text-slate-400 mt-0.5">
+                                {drawerStats.dualRoleCount} double profil
+                              </div>
+                            )}
+                          </div>
                         </div>
-                        <div className="text-[10px] text-slate-500 font-medium">Chauffeurs Enrôlés</div>
                       </div>
-                      <div className="p-3 bg-white dark:bg-slate-800 rounded-lg border border-slate-200 dark:border-slate-700 text-center">
-                        <div className="text-lg font-extrabold text-slate-900 dark:text-white">
-                          {detailedUnion.owners?.length ?? detailedUnion._count?.owners ?? 0}
-                        </div>
-                        <div className="text-[10px] text-slate-500 font-medium">Propriétaires Rattachés</div>
-                      </div>
-                    </div>
-                  </div>
+                    );
+                  })()}
                 </div>
               )}
 
@@ -2374,8 +2528,13 @@ export const UnionManagementView: React.FC<UnionManagementViewProps> = ({ curren
               {/* DRIVERS SUB-TAB */}
               {detailsTab === 'drivers' && (
                 <div className="space-y-3">
-                  <div className="text-xs font-semibold text-slate-600 dark:text-slate-300">
-                    Conducteurs enregistrés sous l'égide de {detailedUnion.code} :
+                  <div className="flex items-center justify-between text-xs font-semibold text-slate-600 dark:text-slate-300">
+                    <span>Conducteurs enregistrés sous l'égide de {detailedUnion.code} :</span>
+                    {(detailedUnion.memberStats?.driversCount ?? detailedUnion._count?.members ?? 0) > (detailedUnion.members?.length ?? 0) && (
+                      <span className="text-[10px] text-slate-400 font-normal">
+                        Affichage des {detailedUnion.members?.length ?? 0} derniers sur {detailedUnion.memberStats?.driversCount ?? detailedUnion._count?.members}
+                      </span>
+                    )}
                   </div>
                   {!detailedUnion.members || detailedUnion.members.length === 0 ? (
                     <div className="p-6 text-center text-slate-400 bg-slate-50 dark:bg-slate-800/30 rounded-lg">
@@ -2420,8 +2579,13 @@ export const UnionManagementView: React.FC<UnionManagementViewProps> = ({ curren
               {/* OWNERS SUB-TAB */}
               {detailsTab === 'owners' && (
                 <div className="space-y-3">
-                  <div className="text-xs font-semibold text-slate-600 dark:text-slate-300">
-                    Propriétaires rattachés à {detailedUnion.code} :
+                  <div className="flex items-center justify-between text-xs font-semibold text-slate-600 dark:text-slate-300">
+                    <span>Propriétaires rattachés à {detailedUnion.code} :</span>
+                    {(detailedUnion.memberStats?.ownersCount ?? detailedUnion._count?.owners ?? 0) > (detailedUnion.owners?.length ?? 0) && (
+                      <span className="text-[10px] text-slate-400 font-normal">
+                        Affichage des {detailedUnion.owners?.length ?? 0} derniers sur {detailedUnion.memberStats?.ownersCount ?? detailedUnion._count?.owners}
+                      </span>
+                    )}
                   </div>
                   {!detailedUnion.owners || detailedUnion.owners.length === 0 ? (
                     <div className="p-6 text-center text-slate-400 bg-slate-50 dark:bg-slate-800/30 rounded-lg">
