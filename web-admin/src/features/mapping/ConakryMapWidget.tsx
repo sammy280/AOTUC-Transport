@@ -12,6 +12,7 @@ import {
   Ticket,
 } from 'lucide-react';
 import { UserContext } from '../../types';
+import { hasRolePermission, PERMISSIONS } from '../../utils/permissions';
 import {
   TransportLine,
   TransportStop,
@@ -61,7 +62,11 @@ export const ConakryMapWidget: React.FC<ConakryMapWidgetProps> = ({
   const [filterCommune, setFilterCommune] = useState<string>(defaultFilter);
 
   const isDistributor = currentUser.role === 'DISTRIBUTEUR';
-  const isAdmin = currentUser.role === 'SUPER_ADMIN' || currentUser.role === 'DIRECTOR';
+  const isAdmin =
+    hasRolePermission(currentUser.role, PERMISSIONS.AUTHORITIES_CREATE) ||
+    currentUser.role === 'IT' ||
+    currentUser.role === 'SUPER_ADMIN' ||
+    currentUser.role === 'DIRECTOR';
   const isChefService = currentUser.role === 'CHEF_SERVICE';
 
   // 1. Initialize Leaflet Map

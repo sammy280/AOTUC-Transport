@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
 import {
   UserContext,
+  RoleType,
   NotificationItem,
   ToastMessage,
   NotificationCategory,
@@ -22,7 +23,7 @@ import AuthorityManagementView from './features/authorities/AuthorityManagementV
 import ITManagementView from './features/it/ITManagementView';
 import MessagingView from './features/chat/MessagingView';
 import ToastContainer from './components/ToastContainer';
-import LoginView from './features/auth/LoginView';
+import LoginView, { buildUserContextFromApiUser } from './features/auth/LoginView';
 import AccessDenied from './components/AccessDenied';
 import PublicVerificationView from './features/verification/PublicVerificationView';
 import MaintenanceScreen from './components/MaintenanceScreen';
@@ -38,11 +39,113 @@ import {
   refreshAuthSessionOnce,
   installAuthFetchInterceptor,
   fetchPublicMaintenanceStatus,
+  checkBackendAvailability,
   PublicMaintenanceStatus,
 } from './utils/api';
 import { useTheme } from './context/ThemeContext';
-import { isCurrentSessionOffline, clearActiveOfflineSession } from './utils/offlineAuthService';
+import {
+  isCurrentSessionOffline,
+  clearActiveOfflineSession,
+  enrollUserForOfflineAuth,
+} from './utils/offlineAuthService';
+import { getRegisteredDeviceId } from './utils/offlineStore';
 import { syncManager } from './utils/offlineSyncManager';
+
+export function isOfflinePlaceholderToken(token?: string | null): boolean {
+  return Boolean(token && String(token).trim().startsWith('offline-token-'));
+}
+
+export async function revalidateOnlineSessionWithMe(params: {
+  token: string | null;
+  refreshToken: string | null;
+  fallbackUser: UserContext;
+  isOnline: () => boolean;
+  fetchImpl?: typeof fetch;
+  refreshFn?: () => Promise<string | null>;
+}): Promise<
+  | { status: 'VERIFIED'; user: UserContext; accessToken: string }
+  | { status: 'UNAUTHORIZED' }
+  | { status: 'OFFLINE_TOKEN_REJECTED' }
+  | { status: 'UNAVAILABLE' }
+> {
+  const {
+    token,
+    refreshToken,
+    fallbackUser,
+    isOnline,
+    fetchImpl = fetch,
+    refreshFn,
+  } = params;
+
+  let activeToken = token && !isOfflinePlaceholderToken(token) ? token : null;
+  if (!activeToken && refreshToken && isOnline() && refreshFn) {
+    const rotated = await refreshFn();
+    if (rotated && !isOfflinePlaceholderToken(rotated)) {
+      activeToken = rotated;
+    }
+  }
+
+  if (!activeToken || isOfflinePlaceholderToken(activeToken)) {
+    return { status: 'OFFLINE_TOKEN_REJECTED' };
+  }
+
+  try {
+    let res = await fetchImpl(buildApiUrl('/api/v1/auth/me'), {
+      headers: { Authorization: `Bearer ${activeToken}` },
+    });
+
+    if (res.status === 401 && refreshToken && isOnline() && refreshFn) {
+      const refreshed = await refreshFn();
+      if (refreshed && !isOfflinePlaceholderToken(refreshed)) {
+        activeToken = refreshed;
+        res = await fetchImpl(buildApiUrl('/api/v1/auth/me'), {
+          headers: { Authorization: `Bearer ${activeToken}` },
+        });
+      }
+    }
+
+    if (res.status === 401) {
+      return { status: 'UNAUTHORIZED' };
+    }
+
+    if (!res.ok) {
+      return { status: 'UNAVAILABLE' };
+    }
+
+    const body = await res.json().catch(() => null);
+    const apiUser = body?.data?.user || body?.data;
+    if (!apiUser || !apiUser.id) {
+      return { status: 'UNAVAILABLE' };
+    }
+
+    return {
+      status: 'VERIFIED',
+      user: buildUserContextFromApiUser(apiUser, fallbackUser),
+      accessToken: activeToken,
+    };
+  } catch {
+    return { status: 'UNAVAILABLE' };
+  }
+}
+
+export function resolveRestoredTabAfterOnlineVerification(params: {
+  verifiedRole: RoleType;
+  previousRole: RoleType;
+  currentTab: string;
+  wasOfflineSession: boolean;
+}): string {
+  const { verifiedRole, previousRole, currentTab, wasOfflineSession } = params;
+  if (wasOfflineSession) {
+    return getDefaultTab(verifiedRole, false);
+  }
+  if (!isTabAllowed(verifiedRole, currentTab, false)) {
+    return getDefaultTab(verifiedRole, false);
+  }
+  if (verifiedRole !== previousRole && currentTab === getDefaultTab(previousRole, false)) {
+    return getDefaultTab(verifiedRole, false);
+  }
+  return currentTab;
+}
 
 const INITIAL_NOTIFICATIONS: NotificationItem[] = [
   {
@@ -99,8 +202,17 @@ export const App: React.FC = () => {
   });
 
   const [isOfflineSession, setIsOfflineSession] = useState<boolean>(() => {
-    return isCurrentSessionOffline();
+    return isCurrentSessionOffline() || isOfflinePlaceholderToken(getStoredAuthToken());
   });
+  const [offlineBackendRestored, setOfflineBackendRestored] = useState<boolean>(false);
+  const [showOnlineRecoveryModal, setShowOnlineRecoveryModal] = useState<boolean>(false);
+  const [recoveryPassword, setRecoveryPassword] = useState<string>('');
+  const [recoveryError, setRecoveryError] = useState<string | null>(null);
+  const [isRecoveringOnline, setIsRecoveringOnline] = useState<boolean>(false);
+  const [loginPrefill, setLoginPrefill] = useState<{
+    identifier?: string;
+    notice?: string | null;
+  }>({});
 
   const [maintenanceState, setMaintenanceState] = useState<PublicMaintenanceStatus | null>(null);
   const [checkingMaintenance, setCheckingMaintenance] = useState(false);
@@ -194,7 +306,101 @@ export const App: React.FC = () => {
 
     setUser(currentUser.id);
     syncManager.setAgentUserId(currentUser.id);
-    if (isOfflineSession) return;
+
+    const finalizeVerifiedOnlineSession = (verifiedUser: UserContext, wasOffline: boolean) => {
+      sessionStorage.removeItem('aotuc_offline_session_active');
+      sessionStorage.removeItem('aotuc_is_offline_session');
+      sessionStorage.removeItem('aotuc_offline_user');
+      sessionStorage.setItem('aotuc_session_active', 'true');
+      sessionStorage.setItem('aotuc_user', JSON.stringify(verifiedUser));
+      localStorage.setItem('aotuc_user', JSON.stringify(verifiedUser));
+
+      if (wasOffline) {
+        setIsOfflineSession(false);
+        setOfflineBackendRestored(false);
+        setShowOnlineRecoveryModal(false);
+      }
+
+      setCurrentTab((prevTab) => {
+        const nextTab = resolveRestoredTabAfterOnlineVerification({
+          verifiedRole: verifiedUser.role,
+          previousRole: currentUser.role,
+          currentTab: prevTab,
+          wasOfflineSession: wasOffline,
+        });
+        sessionStorage.setItem('aotuc_current_tab', nextTab);
+        return nextTab;
+      });
+
+      setCurrentUser(verifiedUser);
+      setUser(verifiedUser.id);
+      syncManager.setAgentUserId(verifiedUser.id);
+      if (wasOffline) {
+        showToast(
+          'success',
+          'Session en ligne rétablie',
+          `Accès complet restauré pour ${verifiedUser.name} (${verifiedUser.roleLabel}). Vos dossiers hors ligne locaux sont conservés.`
+        );
+      }
+    };
+
+    if (isOfflineSession) {
+      let cancelledOffline = false;
+
+      const probeAndRecoverOnline = async () => {
+        if (typeof navigator !== 'undefined' && !navigator.onLine) {
+          setOfflineBackendRestored(false);
+          return;
+        }
+        const health = await checkBackendAvailability(5000);
+        if (cancelledOffline) return;
+        if (health.status !== 'ONLINE') {
+          setOfflineBackendRestored(false);
+          return;
+        }
+
+        // Attempt silent recovery ONLY if a real non-offline JWT/refreshToken exists and validates against /auth/me
+        const storedToken = getStoredAuthToken();
+        const storedRefresh = getStoredRefreshToken();
+        const verification = await revalidateOnlineSessionWithMe({
+          token: storedToken,
+          refreshToken: storedRefresh,
+          fallbackUser: currentUser,
+          isOnline: () => (typeof navigator !== 'undefined' ? navigator.onLine : true),
+          refreshFn: () => refreshAuthSessionOnce(),
+        });
+
+        if (cancelledOffline) return;
+        if (verification.status === 'VERIFIED') {
+          finalizeVerifiedOnlineSession(verification.user, true);
+        } else {
+          // Never clear isOfflineSession while holding an offline placeholder token; prompt explicit re-auth
+          setOfflineBackendRestored(true);
+        }
+      };
+
+      void probeAndRecoverOnline();
+      const handleOnlineRestored = () => {
+        void probeAndRecoverOnline();
+      };
+      const handleVisibilityOffline = () => {
+        if (document.visibilityState === 'visible') {
+          void probeAndRecoverOnline();
+        }
+      };
+      window.addEventListener('online', handleOnlineRestored);
+      document.addEventListener('visibilitychange', handleVisibilityOffline);
+      const offlineProbeInterval = window.setInterval(() => {
+        void probeAndRecoverOnline();
+      }, 15000);
+
+      return () => {
+        cancelledOffline = true;
+        window.removeEventListener('online', handleOnlineRestored);
+        document.removeEventListener('visibilitychange', handleVisibilityOffline);
+        window.clearInterval(offlineProbeInterval);
+      };
+    }
 
     let cancelled = false;
 
@@ -202,58 +408,43 @@ export const App: React.FC = () => {
       let token = getStoredAuthToken();
       if (!token) return;
 
+      // Never trust an offline placeholder token as an online session
+      if (isOfflinePlaceholderToken(token)) {
+        setIsOfflineSession(true);
+        return;
+      }
+
       // Proactively rotate if token is already expired or within 30 minutes of expiry
       if (isJwtExpiringSoon(token, 1800) && getStoredRefreshToken() && navigator.onLine) {
         const refreshed = await refreshAuthSessionOnce();
         if (refreshed) token = refreshed;
       }
 
-      try {
-        let res = await fetch(buildApiUrl('/api/v1/auth/me'), {
-          headers: { Authorization: `Bearer ${token}` },
-        });
+      const verification = await revalidateOnlineSessionWithMe({
+        token,
+        refreshToken: getStoredRefreshToken(),
+        fallbackUser: currentUser,
+        isOnline: () => (typeof navigator !== 'undefined' ? navigator.onLine : true),
+        refreshFn: () => refreshAuthSessionOnce(),
+      });
 
-        if (res.status === 401 && getStoredRefreshToken() && navigator.onLine) {
-          const refreshed = await refreshAuthSessionOnce();
-          if (refreshed) {
-            res = await fetch(buildApiUrl('/api/v1/auth/me'), {
-              headers: { Authorization: `Bearer ${refreshed}` },
-            });
-          }
-        }
+      if (cancelled) return;
 
-        if (cancelled) return;
+      if (verification.status === 'OFFLINE_TOKEN_REJECTED') {
+        setIsOfflineSession(true);
+        return;
+      }
 
-        if (res.status === 401 && typeof navigator !== 'undefined' && navigator.onLine) {
-          clearStoredAuthSession();
-          setIsAuthenticated(false);
-          setUser(null);
-          return;
-        }
+      if (verification.status === 'UNAUTHORIZED' && typeof navigator !== 'undefined' && navigator.onLine) {
+        clearStoredAuthSession();
+        setIsAuthenticated(false);
+        setUser(null);
+        return;
+      }
 
-        if (res.ok) {
-          const body = await res.json().catch(() => null);
-          const apiUser = body?.data?.user || body?.data;
-          if (apiUser && apiUser.id) {
-            setCurrentUser((prev) => {
-              const updated: UserContext = {
-                ...prev,
-                id: apiUser.id,
-                name: `${apiUser.firstName || ''} ${apiUser.lastName || ''}`.trim() || prev.name,
-                email: apiUser.email || prev.email,
-                phoneNumber: apiUser.phoneNumber || prev.phoneNumber,
-                jobTitle: apiUser.jobTitle || prev.jobTitle,
-                avatarUrl: apiUser.avatarUrl ?? prev.avatarUrl ?? null,
-                communeId: apiUser.communeId ?? prev.communeId ?? null,
-                communeName: apiUser.commune?.name || prev.communeName,
-              };
-              sessionStorage.setItem('aotuc_user', JSON.stringify(updated));
-              localStorage.setItem('aotuc_user', JSON.stringify(updated));
-              return updated;
-            });
-          }
-        }
-      } catch (_) {}
+      if (verification.status === 'VERIFIED') {
+        finalizeVerifiedOnlineSession(verification.user, false);
+      }
     };
 
     syncProfileAndSession();
@@ -305,7 +496,7 @@ export const App: React.FC = () => {
         return savedTab;
       }
     }
-    return getDefaultTab(currentUser.role);
+    return getDefaultTab(currentUser.role, isOfflineSession);
   });
 
   React.useEffect(() => {
@@ -431,26 +622,33 @@ export const App: React.FC = () => {
   };
 
   const handleLoginSuccess = (user: UserContext, token?: string, isOffline?: boolean, refreshToken?: string) => {
-    const offlineMode = isOffline !== undefined ? isOffline : isCurrentSessionOffline();
+    const requestedOffline = isOffline !== undefined ? isOffline : isCurrentSessionOffline();
+    const resolvedToken = token ?? getStoredAuthToken();
+    const offlineMode = requestedOffline || !resolvedToken || isOfflinePlaceholderToken(resolvedToken);
     setIsOfflineSession(offlineMode);
+    setOfflineBackendRestored(false);
+    setShowOnlineRecoveryModal(false);
+    setRecoveryPassword('');
+    setRecoveryError(null);
+    setLoginPrefill({});
     sessionStorage.setItem('aotuc_session_active', 'true');
     sessionStorage.setItem('aotuc_user', JSON.stringify(user));
-    if (!offlineMode) {
+    if (!offlineMode && resolvedToken) {
+      sessionStorage.removeItem('aotuc_offline_session_active');
+      sessionStorage.removeItem('aotuc_is_offline_session');
+      sessionStorage.removeItem('aotuc_offline_user');
       localStorage.setItem('aotuc_user', JSON.stringify(user));
       if (!localStorage.getItem('aotuc_session_expires_at')) {
         localStorage.setItem('aotuc_session_expires_at', String(Date.now() + 8 * 3600 * 1000));
       }
-    }
-    if (offlineMode) {
-      sessionStorage.setItem('aotuc_is_offline_session', 'true');
     } else {
-      sessionStorage.removeItem('aotuc_is_offline_session');
+      sessionStorage.setItem('aotuc_is_offline_session', 'true');
     }
     if (token) {
       storeAuthToken(token, !offlineMode);
     }
-    if (refreshToken) {
-      storeRefreshToken(refreshToken, !offlineMode);
+    if (refreshToken && !offlineMode) {
+      storeRefreshToken(refreshToken, true);
     }
     setCurrentUser(user);
     setUser(user.id);
@@ -461,11 +659,140 @@ export const App: React.FC = () => {
     if (offlineMode) {
       showToast(
         'warning',
-        'Session Hors Ligne Active',
-        `Authentification locale validée pour ${user.name}. Accès restreint à l'enrôlement et aux opérations de terrain.`
+        'Session Hors Ligne Restreinte Active',
+        `Authentification locale validée pour ${user.name}. Accès restreint à 3 modules (Tableau de bord, Terrain, Enrôlement).`
       );
     } else {
       showToast('success', 'Authentification Réussie', `Bienvenue ${user.name} (${user.roleLabel}).`);
+    }
+  };
+
+  const handleSwitchToOnlineLogin = () => {
+    const rememberedIdentifier = currentUser.email || currentUser.phoneNumber || '';
+    // Only clear auth/offline session tokens; preserve all local offline_drafts in IndexedDB!
+    clearActiveOfflineSession();
+    clearStoredAuthSession();
+    setIsOfflineSession(false);
+    setOfflineBackendRestored(false);
+    setShowOnlineRecoveryModal(false);
+    setRecoveryPassword('');
+    setRecoveryError(null);
+    setLoginPrefill({
+      identifier: rememberedIdentifier,
+      notice:
+        'Connexion au serveur AOTUC rétablie. Authentifiez-vous pour restaurer tous les modules de votre rôle — vos enregistrements hors ligne non synchronisés sont conservés.',
+    });
+    setUser(null);
+    setIsAuthenticated(false);
+  };
+
+  const handleInlineOnlineRecovery = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const cleanIdentifier = (currentUser.email || currentUser.phoneNumber || '').trim();
+    const cleanPassword = recoveryPassword.trim();
+    if (!cleanIdentifier || !cleanPassword) {
+      setRecoveryError('Veuillez saisir votre mot de passe pour rétablir la session en ligne.');
+      return;
+    }
+
+    setIsRecoveringOnline(true);
+    setRecoveryError(null);
+    try {
+      const deviceId = getRegisteredDeviceId();
+      const deviceName =
+        typeof navigator !== 'undefined' && navigator.userAgent
+          ? `Web Admin (${navigator.userAgent.slice(0, 70)})`
+          : 'Web Admin Browser';
+
+      const loginRes = await fetch(buildApiUrl('/api/v1/auth/login'), {
+        method: 'POST',
+        cache: 'no-store',
+        headers: {
+          'Content-Type': 'application/json',
+          'X-Device-Id': deviceId,
+        },
+        body: JSON.stringify({
+          identifier: cleanIdentifier,
+          password: cleanPassword,
+          deviceId,
+          deviceName,
+        }),
+      });
+
+      const loginPayload = await loginRes.json().catch(() => ({}));
+      if (!loginRes.ok || !loginPayload?.success || !loginPayload?.data?.accessToken) {
+        setRecoveryError(
+          loginPayload?.message || 'Mot de passe incorrect ou échec de validation serveur.'
+        );
+        return;
+      }
+
+      const accessToken = loginPayload.data.accessToken as string;
+      const refreshToken = loginPayload.data.refreshToken as string | undefined;
+      const expiresInSeconds = Number(loginPayload.data.expiresInSeconds) || 8 * 3600;
+      const fallbackUser = buildUserContextFromApiUser(loginPayload.data.user, currentUser);
+
+      // Revalidate immediately via /api/v1/auth/me before leaving offline containment
+      const meVerification = await revalidateOnlineSessionWithMe({
+        token: accessToken,
+        refreshToken: refreshToken || null,
+        fallbackUser,
+        isOnline: () => true,
+      });
+
+      if (meVerification.status !== 'VERIFIED') {
+        setRecoveryError(
+          "Impossible de revalider votre profil via /api/v1/auth/me. Réessayez dans un instant."
+        );
+        return;
+      }
+
+      const verifiedUser = meVerification.user;
+      sessionStorage.removeItem('aotuc_offline_session_active');
+      sessionStorage.removeItem('aotuc_is_offline_session');
+      sessionStorage.removeItem('aotuc_offline_user');
+      storeAuthToken(meVerification.accessToken, true);
+      if (refreshToken) {
+        storeRefreshToken(refreshToken, true);
+      }
+      localStorage.setItem(
+        'aotuc_session_expires_at',
+        String(Date.now() + Math.max(4 * 3600, expiresInSeconds) * 1000)
+      );
+      sessionStorage.setItem('aotuc_session_active', 'true');
+      sessionStorage.setItem('aotuc_user', JSON.stringify(verifiedUser));
+      localStorage.setItem('aotuc_user', JSON.stringify(verifiedUser));
+
+      try {
+        await enrollUserForOfflineAuth(verifiedUser, cleanPassword);
+      } catch (_) {}
+
+      setCurrentUser(verifiedUser);
+      setUser(verifiedUser.id);
+      syncManager.setAgentUserId(verifiedUser.id);
+      setIsOfflineSession(false);
+      setOfflineBackendRestored(false);
+      setShowOnlineRecoveryModal(false);
+      setRecoveryPassword('');
+
+      const restoredTab = resolveRestoredTabAfterOnlineVerification({
+        verifiedRole: verifiedUser.role,
+        previousRole: currentUser.role,
+        currentTab,
+        wasOfflineSession: true,
+      });
+      setCurrentTab(restoredTab);
+      sessionStorage.setItem('aotuc_current_tab', restoredTab);
+
+      showToast(
+        'success',
+        'Session en ligne rétablie',
+        `Accès complet restauré pour ${verifiedUser.name} (${verifiedUser.roleLabel}). Vos dossiers hors ligne locaux sont préservés.`
+      );
+    } catch {
+      setRecoveryError('Erreur réseau lors de la reconnexion au serveur AOTUC.');
+    } finally {
+      setIsRecoveringOnline(false);
     }
   };
 
@@ -485,6 +812,11 @@ export const App: React.FC = () => {
     clearActiveOfflineSession();
     clearStoredAuthSession();
     setIsOfflineSession(false);
+    setOfflineBackendRestored(false);
+    setShowOnlineRecoveryModal(false);
+    setRecoveryPassword('');
+    setRecoveryError(null);
+    setLoginPrefill({});
     setChatUnreadCount(0);
     prevUnreadCountRef.current = 0;
     setUser(null);
@@ -510,7 +842,7 @@ export const App: React.FC = () => {
 
   const handleSelectNotification = (item: NotificationItem) => {
     if (item.linkTab) {
-      if (isTabAllowed(currentUser.role, item.linkTab)) {
+      if (isTabAllowed(currentUser.role, item.linkTab, isOfflineSession)) {
         setCurrentTab(item.linkTab);
         showToast('info', 'Navigation AOTUC', `Ouverture du module "${item.title}".`);
       } else {
@@ -599,6 +931,8 @@ export const App: React.FC = () => {
         <LoginView
           onLoginSuccess={handleLoginSuccess}
           onOpenPublicVerification={() => setShowPublicVerification(true)}
+          initialIdentifier={loginPrefill.identifier}
+          recoveryNotice={loginPrefill.notice}
         />
         <ToastContainer toasts={toasts} onDismiss={handleDismissToast} />
       </>
@@ -660,6 +994,96 @@ export const App: React.FC = () => {
         />
 
         <main className="flex-1 p-3 sm:p-5 md:p-6 overflow-y-auto overflow-x-hidden min-w-0">
+          {isOfflineSession && offlineBackendRestored && (
+            <div
+              data-testid="offline-recovery-banner"
+              className="mb-4 p-3.5 rounded-xl bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-300 dark:border-emerald-700/60 flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs text-emerald-950 dark:text-emerald-100 shadow-sm"
+            >
+              <div>
+                <div className="font-bold">
+                  Connexion serveur AOTUC rétablie — Session hors ligne restreinte active
+                </div>
+                <div className="text-[11px] text-emerald-800 dark:text-emerald-300 mt-0.5">
+                  Vos enregistrements hors ligne non synchronisés sont conservés localement. Revalidez votre connexion pour restaurer tous les modules de votre rôle ({currentUser.role}).
+                </div>
+              </div>
+              <div className="flex flex-wrap items-center gap-2 shrink-0">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setRecoveryError(null);
+                    setShowOnlineRecoveryModal(true);
+                  }}
+                  className="px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-[11px] transition cursor-pointer"
+                >
+                  Restaurer la session en ligne
+                </button>
+                <button
+                  type="button"
+                  onClick={handleSwitchToOnlineLogin}
+                  className="px-3 py-1.5 rounded-lg bg-white dark:bg-slate-800 border border-emerald-300 dark:border-emerald-700 text-emerald-900 dark:text-emerald-200 font-semibold text-[11px] hover:bg-emerald-100 transition cursor-pointer"
+                >
+                  Écran de connexion
+                </button>
+              </div>
+            </div>
+          )}
+
+          {showOnlineRecoveryModal && isOfflineSession && (
+            <div className="fixed inset-0 z-50 bg-black/60 backdrop-blur-sm flex items-center justify-center p-4">
+              <form
+                onSubmit={handleInlineOnlineRecovery}
+                className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl max-w-md w-full p-5 space-y-4 shadow-2xl text-xs"
+              >
+                <div className="font-bold text-sm text-slate-900 dark:text-white">
+                  Rétablir la session en ligne AOTUC
+                </div>
+                <p className="text-slate-600 dark:text-slate-300 leading-relaxed">
+                  Compte : <strong>{currentUser.name}</strong> ({currentUser.email || currentUser.phoneNumber}). Vos brouillons et dossiers hors ligne locaux sont préservés et resteront prêts pour la synchronisation.
+                </p>
+                {recoveryError && (
+                  <div className="p-2.5 rounded-lg bg-red-50 dark:bg-red-950/40 border border-red-200 dark:border-red-900 text-red-700 dark:text-red-300">
+                    {recoveryError}
+                  </div>
+                )}
+                <div>
+                  <label className="block font-bold text-slate-700 dark:text-slate-300 uppercase tracking-wider mb-1 text-[11px]">
+                    Mot de passe
+                  </label>
+                  <input
+                    type="password"
+                    value={recoveryPassword}
+                    onChange={(e) => setRecoveryPassword(e.target.value)}
+                    placeholder="••••••••••••"
+                    required
+                    autoFocus
+                    className="w-full px-3 py-2 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-300 dark:border-slate-700 text-slate-900 dark:text-white font-mono"
+                  />
+                </div>
+                <div className="flex items-center justify-end gap-2 pt-1">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setShowOnlineRecoveryModal(false);
+                      setRecoveryPassword('');
+                      setRecoveryError(null);
+                    }}
+                    className="px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 text-slate-700 dark:text-slate-200 font-semibold cursor-pointer"
+                  >
+                    Annuler
+                  </button>
+                  <button
+                    type="submit"
+                    disabled={isRecoveringOnline}
+                    className="px-4 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white font-bold disabled:opacity-50 cursor-pointer"
+                  >
+                    {isRecoveringOnline ? 'Validation en cours...' : 'Valider et restaurer'}
+                  </button>
+                </div>
+              </form>
+            </div>
+          )}
+
           {!isCurrentTabPermitted ? (
             <AccessDenied
               currentUser={currentUser}

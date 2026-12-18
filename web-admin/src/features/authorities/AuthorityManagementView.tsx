@@ -26,6 +26,7 @@ import {
 import { UserContext } from '../../types';
 import { OFFICIAL_COMMUNES } from '../../config/communes';
 import { buildApiUrl, fetchAuthenticatedMediaUrl, getStoredAuthToken } from '../../utils/api';
+import { hasRolePermission, PERMISSIONS } from '../../utils/permissions';
 import DualBranding from '../../components/DualBranding';
 import AuthenticatedImage from '../../components/AuthenticatedImage';
 
@@ -101,7 +102,10 @@ export const AuthorityManagementView: React.FC<AuthorityManagementViewProps> = (
   currentUser,
   initialOpenRegister = false,
 }) => {
-  const canManage = currentUser.role === 'SUPER_ADMIN' || currentUser.role === 'DIRECTOR';
+  const canCreateAuthority = hasRolePermission(currentUser.role, PERMISSIONS.AUTHORITIES_CREATE);
+  const canUpdateAuthority = hasRolePermission(currentUser.role, PERMISSIONS.AUTHORITIES_UPDATE);
+  const canDeleteAuthority = hasRolePermission(currentUser.role, PERMISSIONS.AUTHORITIES_DELETE);
+  const canManage = canCreateAuthority || canUpdateAuthority || canDeleteAuthority;
   const [authorities, setAuthorities] = useState<AuthorityRecord[]>([]);
   const [isLoading, setIsLoading] = useState<boolean>(true);
   const [error, setError] = useState<string | null>(null);
@@ -544,16 +548,18 @@ export const AuthorityManagementView: React.FC<AuthorityManagementViewProps> = (
           </div>
 
           <div className="flex items-center space-x-2 self-start md:self-auto">
-            <button
-              onClick={() => {
-                resetForm();
-                setIsRegisterModalOpen(true);
-              }}
-              className="flex items-center space-x-2 px-4 py-2.5 rounded-xl text-xs font-bold bg-slate-900 hover:bg-slate-800 text-white shadow-md transition cursor-pointer min-h-[44px]"
-          >
-            <UserPlus className="w-4 h-4 text-[#FCD116]" />
-            <span>Enregistrer une Autorité</span>
-          </button>
+            {canCreateAuthority && (
+              <button
+                onClick={() => {
+                  resetForm();
+                  setIsRegisterModalOpen(true);
+                }}
+                className="flex items-center space-x-2 px-4 py-2.5 rounded-xl text-xs font-bold bg-slate-900 hover:bg-slate-800 text-white shadow-md transition cursor-pointer min-h-[44px]"
+              >
+                <UserPlus className="w-4 h-4 text-[#FCD116]" />
+                <span>Enregistrer une Autorité</span>
+              </button>
+            )}
 
           <button
             onClick={fetchAuthorities}
@@ -724,9 +730,11 @@ export const AuthorityManagementView: React.FC<AuthorityManagementViewProps> = (
             <div className="font-semibold text-slate-700 dark:text-slate-300">
               Aucune autorité ne correspond aux critères.
             </div>
-            <p className="text-[11px] text-slate-400 max-w-sm mx-auto">
-              Utilisez le bouton ci-dessus pour enregistrer un nouvel officier ou représentant d’institution.
-            </p>
+            {canCreateAuthority && (
+              <p className="text-[11px] text-slate-400 max-w-sm mx-auto">
+                Utilisez le bouton ci-dessus pour enregistrer un nouvel officier ou représentant d’institution.
+              </p>
+            )}
           </div>
         ) : (
           <div className="overflow-x-auto">
@@ -865,21 +873,25 @@ export const AuthorityManagementView: React.FC<AuthorityManagementViewProps> = (
 
                         {canManage && (
                           <>
-                            <button
-                              onClick={() => handleOpenEdit(auth)}
-                              title="Modifier l'autorité"
-                              className="p-1.5 rounded-lg text-slate-600 hover:text-amber-600 hover:bg-slate-100 dark:hover:bg-slate-800 transition"
-                            >
-                              <Edit2 className="w-4 h-4" />
-                            </button>
+                            {canUpdateAuthority && (
+                              <button
+                                onClick={() => handleOpenEdit(auth)}
+                                title="Modifier l'autorité"
+                                className="p-1.5 rounded-lg text-slate-600 hover:text-amber-600 hover:bg-slate-100 dark:hover:bg-slate-800 transition"
+                              >
+                                <Edit2 className="w-4 h-4" />
+                              </button>
+                            )}
 
-                            <button
-                              onClick={() => handleDeleteAuthority(auth)}
-                              title="Supprimer l'autorité"
-                              className="p-1.5 rounded-lg text-slate-400 hover:text-rose-600 hover:bg-slate-100 dark:hover:bg-slate-800 transition"
-                            >
-                              <Trash2 className="w-4 h-4" />
-                            </button>
+                            {canDeleteAuthority && (
+                              <button
+                                onClick={() => handleDeleteAuthority(auth)}
+                                title="Supprimer l'autorité"
+                                className="p-1.5 rounded-lg text-slate-400 hover:text-rose-600 hover:bg-slate-100 dark:hover:bg-slate-800 transition"
+                              >
+                                <Trash2 className="w-4 h-4" />
+                              </button>
+                            )}
                           </>
                         )}
                       </div>
@@ -1523,41 +1535,45 @@ export const AuthorityManagementView: React.FC<AuthorityManagementViewProps> = (
             {/* Modal Actions */}
             <div className="p-4 bg-slate-50 dark:bg-slate-800/50 border-t border-slate-200 dark:border-slate-800 flex items-center justify-between">
               {/* Quick Status toggle */}
-              <div className="flex items-center space-x-1">
-                {selectedAuthority.status !== 'ACTIF' && (
-                  <button
-                    onClick={() => {
-                      handleChangeStatus(selectedAuthority, 'ACTIF');
-                      setIsDetailModalOpen(false);
-                    }}
-                    className="px-2.5 py-1.5 text-xs font-bold bg-emerald-600 hover:bg-emerald-700 text-white rounded-lg"
-                  >
-                    Activer
-                  </button>
-                )}
-                {selectedAuthority.status === 'ACTIF' && (
-                  <button
-                    onClick={() => {
-                      handleChangeStatus(selectedAuthority, 'SUSPENDU');
-                      setIsDetailModalOpen(false);
-                    }}
-                    className="px-2.5 py-1.5 text-xs font-bold bg-amber-600 hover:bg-amber-700 text-white rounded-lg"
-                  >
-                    Suspendre
-                  </button>
-                )}
-              </div>
+              {canUpdateAuthority && (
+                <div className="flex items-center space-x-1">
+                  {selectedAuthority.status !== 'ACTIF' && (
+                    <button
+                      onClick={() => {
+                        handleChangeStatus(selectedAuthority, 'ACTIF');
+                        setIsDetailModalOpen(false);
+                      }}
+                      className="px-2.5 py-1.5 text-xs font-bold bg-emerald-600 hover:bg-emerald-700 text-white rounded-lg"
+                    >
+                      Activer
+                    </button>
+                  )}
+                  {selectedAuthority.status === 'ACTIF' && (
+                    <button
+                      onClick={() => {
+                        handleChangeStatus(selectedAuthority, 'SUSPENDU');
+                        setIsDetailModalOpen(false);
+                      }}
+                      className="px-2.5 py-1.5 text-xs font-bold bg-amber-600 hover:bg-amber-700 text-white rounded-lg"
+                    >
+                      Suspendre
+                    </button>
+                  )}
+                </div>
+              )}
 
               <div className="flex items-center space-x-2">
-                <button
-                  onClick={() => {
-                    setIsDetailModalOpen(false);
-                    handleOpenEdit(selectedAuthority);
-                  }}
-                  className="px-3 py-1.5 text-xs font-bold bg-slate-200 dark:bg-slate-700 text-slate-800 dark:text-slate-200 rounded-lg hover:bg-slate-300"
-                >
-                  Modifier
-                </button>
+                {canUpdateAuthority && (
+                  <button
+                    onClick={() => {
+                      setIsDetailModalOpen(false);
+                      handleOpenEdit(selectedAuthority);
+                    }}
+                    className="px-3 py-1.5 text-xs font-bold bg-slate-200 dark:bg-slate-700 text-slate-800 dark:text-slate-200 rounded-lg hover:bg-slate-300"
+                  >
+                    Modifier
+                  </button>
+                )}
                 <button
                   onClick={() => setIsDetailModalOpen(false)}
                   className="px-4 py-1.5 text-xs font-bold bg-slate-900 text-white rounded-lg hover:bg-slate-800"
